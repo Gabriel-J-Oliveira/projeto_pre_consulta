@@ -101,3 +101,75 @@ class ContractTests(SimpleTestCase):
         request["sources"][0]["text"] = " " * 3000 + "Informação fictícia."
         request["context_id"] = fingerprint({k: v for k, v in request.items() if k != "context_id"})
         validate_response(FakeAIProvider().build_summary(request), request)
+
+    def test_request_rejects_c0_del_and_c1_controls(self):
+        for codepoint in (*range(0x20), *range(0x7F, 0xA0)):
+            character = chr(codepoint)
+            if character in "\n\t\r":
+                continue
+            for field in ("source_text", "consent_version"):
+                with self.subTest(codepoint=hex(codepoint), field=field):
+                    request = sample_request()
+                    value = "Informação fictícia" + character + "adicional."
+                    if field == "source_text":
+                        request["sources"][0]["text"] = value
+                    else:
+                        request["consent"]["version"] = value
+                    request["context_id"] = fingerprint({k: v for k, v in request.items() if k != "context_id"})
+                    with self.assertRaises(ContractError) as caught:
+                        validate_request(request)
+                    self.assertEqual(caught.exception.code, "invalid_contract")
+
+    def test_response_rejects_controls_in_question_items_and_attention(self):
+        cases = (("next_question", "question"), ("extract_structured", "items"),
+                 ("build_summary", "items"), ("build_summary", "attention_points"))
+        for codepoint in (*range(0x20), *range(0x7F, 0xA0)):
+            character = chr(codepoint)
+            if character in "\n\t\r":
+                continue
+            for operation, field in cases:
+                with self.subTest(codepoint=hex(codepoint), operation=operation, field=field):
+                    request = sample_request(operation)
+                    response = getattr(FakeAIProvider(), operation)(request)
+                    value = "Informação fictícia" + character + "adicional."
+                    if field == "question":
+                        response["result"][field] = value
+                    else:
+                        item = deepcopy(response["result"]["items"][0])
+                        item.update(text=value, basis="derived")
+                        response["result"][field] = [item]
+                    with self.assertRaises(ContractError) as caught:
+                        validate_response(response, request)
+                    self.assertEqual(caught.exception.code, "invalid_contract")
+
+    def test_media_filename_rejects_all_c0_del_and_c1_controls(self):
+        for codepoint in (*range(0x20), *range(0x7F, 0xA0)):
+            for kind in ("audio", "image", "pdf"):
+                with self.subTest(codepoint=hex(codepoint), kind=kind):
+                    request = sample_request(kind=kind)
+                    source = request["sources"][0]
+                    source["media"]["filename"] = "ficticio" + chr(codepoint) + source["media"]["filename"]
+                    request["context_id"] = fingerprint({k: v for k, v in request.items() if k != "context_id"})
+                    with self.assertRaises(ContractError) as caught:
+                        validate_request(request)
+                    self.assertEqual(caught.exception.code, "invalid_contract")
+
+    def test_text_preserves_allowed_whitespace_and_unicode(self):
+        # Includes the permitted whitespace, printable range boundaries and Unicode
+        # format/separator characters, which are outside C0/DEL/C1 and surrogates.
+        value = "Informação\tfictícia\ncom\racentos: café, 🙂, ~\u00a0\u200d\u2028\u2029fim."
+        for operation in ("next_question", "extract_structured", "build_summary"):
+            with self.subTest(operation=operation):
+                request = sample_request(operation)
+                request["sources"][0]["text"] = value
+                request["context_id"] = fingerprint({k: v for k, v in request.items() if k != "context_id"})
+                original = deepcopy(request)
+                validate_request(request)
+                response = getattr(FakeAIProvider(), operation)(request)
+                if operation == "next_question":
+                    response["result"]["question"] = value
+                validated = validate_response(response, request)
+                result_text = (validated["result"]["question"] if operation == "next_question"
+                               else validated["result"]["items"][0]["text"])
+                self.assertEqual(result_text, value)
+                self.assertEqual(request, original)

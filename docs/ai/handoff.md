@@ -25,6 +25,13 @@ publicado/CI desta consolidação constará no [ROADMAP](../planning/ROADMAP.md)
 e nos checks da PR. Antes de começar, os dois desenvolvedores devem acordar um
 SHA limpo/versionado: não consumir uma branch mutável implicitamente.
 
+Revisão local de 22/10/2026: a branch `fix/ai-v1-control-characters`, criada
+sobre `5cc1f8b47b31583b9c9480c4f6004edabc9fc0f9`, corrige a aceitação indevida
+de DEL/C1 no validador. A política textual exata e a errata estão no contrato;
+o harness mantém as mesmas operações/DTOs. Revisar essa correção e acordar seu
+SHA final antes de registrar a aprovação. Evidências locais e a CI da base são
+registradas no ROADMAP; a correção local ainda não tem CI publicada.
+
 Único contrato normativo: [README ai.v1](README.md), com validação executável em
 [ai_contract.py](../../preconsultas/ai_contract.py). Não criar DTO alternativo.
 O port está em [ai_provider.py](../../preconsultas/ai_provider.py); fixtures e
