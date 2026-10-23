@@ -1,7 +1,7 @@
 # Roadmap de execução Pré-IA
 
 Referência oficial de planejamento, resultados e próximo passo. Atualização:
-17/10/2026 (histórico original em 14/10/2026). Base auditada: `main`, SHA
+22/10/2026 (histórico original em 14–17/10/2026). Base auditada originalmente: `main`, SHA
 `1e199b4577d8a6c64b30c3744d4bea4adfd308bf`, confirmado igual ao remoto.
 Árvore inicial limpa; origem: `Gabriel-J-Oliveira/projeto_pre_consulta`.
 
@@ -637,7 +637,7 @@ o grafo atual é simulador e `load_demo` sobrescreve fixtures. Arquivos de mídi
 são locais, não upload/armazenamento privado de produção. Hardening e deploy
 ainda faltam; ver [auditoria conceitual](README.md) e [pendências operacionais](../deploy.md).
 
-Próximo passo desta execução: conferir CI PostgreSQL do HEAD documental final
+Próximo passo registrado na execução original PR 06: conferir CI PostgreSQL do HEAD documental final
 da PR #14, empilhada sobre #13. Depois PARAR para
 revisão do outro desenvolvedor, incluindo aprovação explícita do contrato/handoff
 em SHA acordado. #8–#13 e main intactas, nenhum merge autorizado. Trabalho IA
@@ -654,3 +654,78 @@ revisados e próximo passo. Campos inexistentes devem permanecer explicitamente
 “não criado/não executado”; nenhuma funcionalidade concluída sem evidência.
 Política permanente: [CONTRIBUTING](../../CONTRIBUTING.md); instruções do agente:
 [AGENTS](../../AGENTS.md).
+
+## 15. Revisão do contrato e correção de controles — 22/10/2026
+
+Estado: correção implementada e validada localmente, aguardando revisão humana.
+O solicitante autorizou neste chat seguir a recomendação de conferir a CI,
+corrigir a divergência dos controles com testes e apresentar o contrato para
+aprovação. Isso não registra aprovação do contrato em nome do outro desenvolvedor.
+
+Base imutável: `5cc1f8b47b31583b9c9480c4f6004edabc9fc0f9`, branch original
+`chore/pre-ai-handoff`. Branch local da correção: `fix/ai-v1-control-characters`.
+Commit de implementação: `6dea139b244411995eae13ce2c0ebc5db5b688e7`.
+Este registro documental é posterior à implementação; a revisão deve identificar
+o SHA final que contenha ambos. Nenhuma PR da correção foi criada, nenhum push
+ou merge foi feito, e a CI da correção ainda não foi executada.
+
+### CI da base conferida
+
+Consulta à API pública do GitHub em 22/10/2026 confirmou que a PR #14 permanece
+aberta, sem merge, empilhada sobre `feature/pre-ai-medical-review`, com HEAD igual
+à base imutável acima. Check `Django checks and tests` concluído com `success`
+nesse SHA: [run 39039657943](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/39039657943),
+[job 117416360490](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/39039657943/job/117416360490).
+As etapas de configuração, drift, migrações, carga fictícia e testes constam com
+sucesso. O workflow desse SHA utiliza Python 3.14 e PostgreSQL 17 descartável.
+O acesso público ao log detalhado retornou HTTP 403; contagem de testes e versão
+patch do PostgreSQL desse run não foram verificadas nesta consulta. Essa evidência
+valida a base e não a correção local. O conector integrado pediu conexão GitHub;
+a confirmação foi obtida por leitura pública, sem credenciais.
+
+### Escopo e compatibilidade
+
+A política normativa já proibia controles, mas o validador aceitava DEL/C1.
+A correção rejeita `U+007F`–`U+009F` no validador compartilhado de texto, cobrindo
+entradas, perguntas, itens, pontos de atenção e nomes de arquivo. Os controles C0
+continuam proibidos, com tab/LF/CR permitidos em texto e proibidos em filename.
+Surrogates continuam rejeitados. Não há limpeza/normalização automática.
+
+O literal `ai.v1`, DTOs, port, limites e algoritmo de hash são preservados: trata-se
+de aplicar a proibição existente, sem ampliar a semântica. Snapshots com controles
+indevidos passam a falhar na revalidação; conteúdo persistido não é reescrito.
+A errata e os intervalos exatos estão no contrato normativo, e o handoff identifica
+a correção que deverá compor o SHA aprovado.
+
+### Validação local e preservação
+
+- Regressão reproduzida antes da correção: filename de áudio com DEL passou no
+  validador e fez o novo teste falhar como esperado.
+- Quatro novos métodos de teste cobrem todos os codepoints C0/DEL/C1, exceções
+  de whitespace, três tipos de mídia, três operações, perguntas/itens/atenção,
+  preservação de Unicode permitido e ausência de mutação da entrada.
+- Contrato: 13 testes aprovados em 0,069 s.
+- Ambiente: Python 3.14.4, Django 6.1.1 e SQLite temporário do runner.
+- Check aprovado; drift de migrações sem mudanças; harness fake offline com `-S`
+  aprovado nas três operações e quatro tipos de fonte.
+- Suíte completa: 239 encontrados, 227 aprovados e 12 concorrentes ignorados no
+  SQLite, em 39,952 s. PostgreSQL da correção não foi executado localmente.
+- Testes usam TMP/TEMP em diretório de trabalho e cookies padrão somente no
+  processo de teste, pois a configuração da instância usa nomes próprios.
+- `.env`, arquivo de acesso e banco demonstrativo preservados por comparação de
+  hashes. Nenhuma migração, seed, reset ou flush foi executado nessa instância;
+  os seeds da suíte ficaram somente no banco temporário do runner.
+- Servidor existente preservado, login respondendo HTTP 200. Como usa `--noreload`,
+  não foi reiniciado para aplicar a correção ao processo já aberto.
+- Diff sem erros de whitespace. Smokes visuais não executados: nenhuma UI mudou.
+
+Conceito/arquitetura e deploy foram revisados e não exigiram alterações: não há
+mudança de domínio, dependências, configuração, migrações ou operação. README da
+raiz não exige atualização de navegação. Contrato normativo, handoff e este
+ROADMAP foram atualizados; nenhum workflow foi alterado.
+
+Próximo passo: revisar a correção e registrar aprovação humana do contrato/handoff
+com revisor, data, SHA final e branch acordados. Aprovação continua **PENDENTE**;
+revisor/data/SHA aprovados não informados. Após esse gate, o adaptador poderá ser
+desenvolvido isoladamente com transporte stubado e avaliações fictícias. A correção
+não autoriza integração real, publicação remota, merge ou produção.
