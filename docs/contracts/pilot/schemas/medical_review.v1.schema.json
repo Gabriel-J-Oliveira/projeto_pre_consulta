@@ -1,0 +1,305 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "medical_review.v1",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "contract_version": {
+          "const": "medical_review.v1"
+        },
+        "operation": {
+          "const": "action"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$"
+        },
+        "session_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "publication_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "publication_revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "expected_review_revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9223372036854775807
+            },
+            "action": {
+              "type": "string",
+              "enum": [
+                "start",
+                "correct",
+                "complete"
+              ]
+            },
+            "item_key": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 120,
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "replacement": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1000
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "acknowledged_documents": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "document_id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9223372036854775807
+                  },
+                  "version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "received",
+                      "queued",
+                      "processing",
+                      "succeeded",
+                      "failed",
+                      "rejected"
+                    ]
+                  }
+                },
+                "required": [
+                  "document_id",
+                  "version",
+                  "status"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 0,
+              "maxItems": 100,
+              "uniqueItems": false
+            }
+          },
+          "required": [
+            "publication_id",
+            "publication_revision",
+            "expected_review_revision",
+            "action",
+            "item_key",
+            "replacement",
+            "reason",
+            "acknowledged_documents"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "contract_version",
+        "operation",
+        "request_id",
+        "session_id",
+        "expected_revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "contract_version": {
+          "const": "medical_review.v1"
+        },
+        "operation": {
+          "const": "receipt"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$"
+        },
+        "session_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "review_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "review_revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "publication_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "publication_revision": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "in_review",
+                "completed"
+              ]
+            }
+          },
+          "required": [
+            "review_id",
+            "review_revision",
+            "publication_id",
+            "publication_revision",
+            "state"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "contract_version",
+        "operation",
+        "request_id",
+        "session_id",
+        "expected_revision",
+        "data"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "contract_version": {
+          "const": "medical_review.v1"
+        },
+        "operation": {
+          "const": "error"
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$"
+        },
+        "session_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "expected_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "enum": [
+                "invalid_contract",
+                "unsupported_version",
+                "context_mismatch",
+                "invalid_provenance",
+                "stale_revision",
+                "unauthorized",
+                "provider_unavailable",
+                "transient_failure",
+                "uncertain_delivery",
+                "processing_failed",
+                "unsupported_media",
+                "size_limit",
+                "malformed_document"
+              ]
+            },
+            "retryable": {
+              "type": "boolean"
+            },
+            "message": {
+              "const": "Falha técnica; nenhuma ação autorizada pelo contrato."
+            }
+          },
+          "required": [
+            "code",
+            "retryable",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "contract_version",
+        "operation",
+        "request_id",
+        "session_id",
+        "expected_revision",
+        "data"
+      ],
+      "additionalProperties": false
+    }
+  ]
+}
