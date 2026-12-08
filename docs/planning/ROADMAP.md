@@ -1300,7 +1300,21 @@ padrão e com os perfis opcionais passaram na validação estática. O Docker
 Desktop estava parado nesta rodada; a execução de OCR e concorrência em
 PostgreSQL permanece comprovada pela rodada E7 de 323 testes.
 
-Para o repasse remoto, falta publicar a branch. O desenvolvedor pode executar
-os harnesses e trabalhar em um recorte autorizado sem credenciais de modelos
-ou WhatsApp. A experiência com aparelhos exige validação da imagem Evolution
-instalada. Nenhuma implementação E8 foi iniciada nesta preparação.
+Na validação do handoff, o repasse remoto ainda dependia da publicação. O
+desenvolvedor pode executar os harnesses e trabalhar em um recorte autorizado
+sem credenciais de modelos ou WhatsApp. A experiência com aparelhos exige
+validação da imagem Evolution instalada. Nenhuma implementação E8 foi
+iniciada nesta preparação.
+
+## 26. Publicação do PR E0–E7
+
+O [PR #15](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/15)
+foi aberto para revisão no repositório original. A origem é
+`FlavioJr1998:feature/e7-document-processing`, com base
+`chore/pre-ai-handoff` em `5cc1f8b`. A abertura usou o commit
+`6afdbbf`. A branch está no fork porque a conta de publicação tem
+acesso de leitura ao repositório original.
+
+O PR inclui o [handoff para o segundo desenvolvedor](../contracts/pilot/HANDOFF.md).
+Os resultados locais estão nas seções anteriores. Acompanhe a revisão
+e os checks pelo PR. A E8 aguarda autorização.
