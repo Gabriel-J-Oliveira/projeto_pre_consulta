@@ -3,6 +3,10 @@
 Data: 19/11/2026. Base: 7be9a2727666604e41f1d12a9b5de69eb1436f22.
 Branch local: chore/e1-pilot-contracts, na cópia isolada da E0.
 
+Para trabalhar com a implementação E0–E7, consulte o
+[handoff do piloto](HANDOFF.md). O texto abaixo registra a entrega original E1
+e mantém os contratos, exemplos e validadores como referências.
+
 ## Escopo e autoridade
 
 O solicitante aprovou o roteiro P0–P9, dois esclarecimentos por pergunta,

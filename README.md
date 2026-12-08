@@ -7,6 +7,11 @@ Para planejamento em outro chat de IA, use o arquivo autossuficiente
 [Contexto do projeto](docs/planning/README.md), com arquitetura, funcionalidades,
 permissões, estados, cadeia de branches e decisões ainda pendentes.
 
+Para desenvolver no piloto E0–E7, comece pelo
+[handoff do piloto](docs/contracts/pilot/HANDOFF.md). Ele indica como obter a
+base, rodar os primeiros testes, localizar o código da sua tarefa e preparar
+um novo chat de IA com o escopo aprovado.
+
 Referências oficiais da trilha Pré-IA:
 
 - [Conceito e auditoria técnica](docs/planning/README.md).

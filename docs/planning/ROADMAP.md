@@ -1281,3 +1281,26 @@ A suíte local em SQLite temporário teve 307 aprovados e 16 ignorados por
 requisitos de ambiente. A E7 já havia validado os 323 testes completos no
 PostgreSQL do Docker com os executáveis de OCR. A cópia original foi conferida
 novamente. Publicação da branch, abertura do PR, CI e revisão remota pendentes.
+
+## 25. Handoff do piloto para desenvolvimento paralelo — 07/12/2026
+
+O [guia de continuidade](../contracts/pilot/HANDOFF.md) foi incluído em
+`feature/e7-document-processing` e referenciado na descrição preparada do PR.
+Ele documenta a base, a menor instalação por tarefa, os pontos de entrada
+e cenários executáveis, as dependências ainda abertas e o prompt para IA.
+O handoff e os demais artefatos normativos do `ai.v1` foram preservados.
+O README e a navegação conceitual apontam para o novo guia. O deploy foi
+conferido e segue como referência operacional, sem mudança de configuração.
+
+Em uma cópia nova exportada do Git, sem `.env`, banco nem artefatos locais,
+foram verificados 41 links, os dois harnesses offline, 35 testes de contrato,
+Django check e drift. A suíte Django em SQLite temporário teve 307 testes
+aprovados e 16 ignorados por requisitos de ambiente. As configurações Compose
+padrão e com os perfis opcionais passaram na validação estática. O Docker
+Desktop estava parado nesta rodada; a execução de OCR e concorrência em
+PostgreSQL permanece comprovada pela rodada E7 de 323 testes.
+
+Para o repasse remoto, falta publicar a branch. O desenvolvedor pode executar
+os harnesses e trabalhar em um recorte autorizado sem credenciais de modelos
+ou WhatsApp. A experiência com aparelhos exige validação da imagem Evolution
+instalada. Nenhuma implementação E8 foi iniciada nesta preparação.

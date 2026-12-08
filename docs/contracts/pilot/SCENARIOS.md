@@ -35,9 +35,13 @@ Sua integridade é verificada em E1; nenhum modelo foi avaliado nesses casos.
 O resultado do ensaio E6, que reutilizou os casos sem alterar as expectativas
 da fixture, está no [registro da E6](../../planning/ROADMAP.md#22-e6--ensaio-de-modelo-local--06122026).
 
-## 2. Matriz de execução futura
+## 2. Matriz de aceite por etapa
 
-Todos os cenários abaixo estão ESPECIFICADOS, NÃO EXECUTADOS como integração.
+A tabela indica o escopo previsto e a etapa responsável. Para resultados
+de execução e limites efetivamente verificados, consulte o
+[ROADMAP](../../planning/ROADMAP.md). O
+[handoff](HANDOFF.md#3-localizar-código-testes-e-registros) aponta os módulos
+executáveis da entrega E0–E7. Os cenários E8 em diante permanecem previstos.
 
 | ID | Cenário e resultado esperado | Etapa |
 | --- | --- | --- |

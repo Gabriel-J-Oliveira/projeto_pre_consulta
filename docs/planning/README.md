@@ -821,3 +821,10 @@ fica disponível para consulta privada na versão vigente do documento e preserv
 o registro confirmado. O texto extraído e o relato do participante permanecem
 em registros distintos. O ponto de entrada desta etapa é o serviço interno.
 [Procedimento de validação](../deploy.md#17-processamento-local-de-documentos--e7).
+
+## 28. Continuidade para o segundo desenvolvedor
+
+O [handoff E0–E7](../contracts/pilot/HANDOFF.md) reúne os passos para obter
+a branch do PR, iniciar no ambiente mínimo, escolher o ponto de entrada da
+tarefa e carregar um novo chat de IA. Os contratos permanecem no catálogo e
+os procedimentos ficam no guia de deploy.
