@@ -729,3 +729,555 @@ com revisor, data, SHA final e branch acordados. Aprovação continua **PENDENTE
 revisor/data/SHA aprovados não informados. Após esse gate, o adaptador poderá ser
 desenvolvido isoladamente com transporte stubado e avaliações fictícias. A correção
 não autoriza integração real, publicação remota, merge ou produção.
+
+## 16. E0 — auditoria da base para o piloto WhatsApp/IA — 19/11/2026
+
+Escopo autorizado pelo solicitante nesta conversa: conferir a base e executar
+os testes, preservando banco e configurações existentes. Plano E0–E10 aprovado;
+somente E0 executada. E1 e demais etapas não iniciadas. As aprovações do desenho
+do novo piloto não foram registradas como aprovação retroativa do handoff ai.v1
+por outro desenvolvedor.
+
+### Base e isolamento
+
+- Repositório de origem: `Gabriel-J-Oliveira/projeto_pre_consulta`.
+- Branch original preservada: `fix/ai-v1-control-characters`.
+- HEAD original: `7be9a2727666604e41f1d12a9b5de69eb1436f22`.
+- Referência solicitada `5cc1f8b47b31583b9c9480c4f6004edabc9fc0f9` confirmada
+  como ancestral. Permanecem os dois commits posteriores já encontrados:
+  `6dea139b244411995eae13ce2c0ebc5db5b688e7` (correção DEL/C1) e o HEAD
+  documental acima. Nenhum commit novo foi criado.
+- Os 99 arquivos versionados originais foram comparados por SHA-256 com o
+  checkout do HEAD: nenhuma diferença. Índice original comparado com o índice
+  do snapshot: nenhuma diferença. Arquivos locais de configuração/banco
+  identificados permanecem ignorados pelo Git.
+- Validação em clone local isolado, gerado por bundle do Git sem rede, na área
+  de auditoria `auditoria-e0-2026-11-19/repo`. Não foram copiados `.env`,
+  `.env.acesso`, banco, ambiente virtual ou mídias locais. A cópia contém apenas
+  os arquivos versionados e seu histórico.
+- Branch de auditoria criada SOMENTE nessa cópia:
+  `chore/e0-base-audit-2026-11-19`. A branch e o HEAD originais não mudaram.
+- Este registro pertence à cópia de auditoria. O ROADMAP do checkout original
+  não foi modificado. Não houve push, PR, merge, fetch ou alteração remota;
+  o remoto `snapshot` da cópia aponta ao bundle local.
+
+### Validação executada
+
+- Reutilizado o interpretador existente, sem instalar dependências: Python
+  3.14.4, Django 6.1.1, python-dotenv 1.2.3 e psycopg 3.3.6.
+- Configuração efêmera exclusivamente no processo; chave aleatória em memória,
+  SQLite `:memory:`, cookies padrão e temporários na área de auditoria.
+  Nenhuma configuração persistida da instância foi lida para configurar testes.
+- `check` aprovado e `makemigrations --check --dry-run` sem mudanças. Esses
+  resultados se referem ao ambiente isolado, não certificam o `.env` original.
+- Harness fake determinístico aprovado nas três operações e nos quatro tipos
+  de fonte. Execução adicional com `-B -S` aprovada, sem Django/site-packages,
+  banco ou rede.
+- Suíte Django: 239 testes, 227 aprovados, 12 ignorados no SQLite, nenhuma
+  falha; tempo informado pelo runner: 41,941 s. O runner criou e destruiu
+  somente banco em memória; seeds/resets da suíte ficaram nesse banco.
+- Oito testes Node de seleção de navegador aprovados. Esses testes não abrem
+  navegador nem equivalem a smokes visuais.
+- Banco original aberto apenas com SQLite URI `mode=ro` e `query_only=ON`,
+  consultando exclusivamente nomes de migrações: preconsultas 0001–0010
+  aplicadas, nenhuma migração de domínio pendente ou desconhecida.
+
+### Preservação, evidências e limites
+
+`.env`, `.env.acesso`, `db.sqlite3` e os arquivos presentes em `demo_media`
+foram comparados por hash e tamanho antes/depois: quatro arquivos, zero
+alterações. Nenhum segredo ou conteúdo clínico foi impresso. Não houve
+migração, seed, reset, flush, criação de conta ou reinício de servidor original.
+Bytecode desabilitado nas validações Python.
+
+Evidências na área de auditoria, fora do checkout original:
+`validacao-django.log`, `resultado-checks.json`, `comparacao-base.json`,
+`migracoes-e-versoes.json`, `resultado-preservacao.json` e manifests de
+integridade antes/depois. O executor `run_e0.py` documenta a configuração
+efêmera e impõe banco em memória.
+
+PostgreSQL não executado; os doze ensaios concorrentes continuam sem validação
+local nesta E0. Docker, EvolutionAPI e Ollama não foram configurados/iniciados.
+CI/estado atual das PRs não consultados. Smokes visuais não executados:
+nenhuma UI foi alterada. Não há certificação produtiva ou clínica.
+
+AGENTS, CONTRIBUTING, conceito, deploy, configuração e workflow revisados.
+Conceito/deploy/README não exigem alterações nesta auditoria: nenhum domínio,
+dependência, configuração da aplicação ou procedimento existente mudou.
+Somente este registro documental foi acrescentado ao checkout de auditoria.
+
+Estado: auditoria e validação local E0 concluídas, com a limitação SQLite
+explicitada; sem publicação remota. Próximo passo é apresentar os resultados e
+aguardar autorização do solicitante para E1. Nenhum contrato novo, integração
+WhatsApp/IA, estado, modelo, migração ou interface foi implementado.
+
+
+## 17. E1 — contratos e cenários do piloto — 19/11/2026
+
+Autorização explícita do solicitante após aprovar E0: formalizar os contratos e
+os cenários preservando ai.v1, sem avançar às próximas etapas.
+Base: 7be9a2727666604e41f1d12a9b5de69eb1436f22. Branch local
+chore/e1-pilot-contracts na mesma cópia isolada da auditoria E0; o registro E0
+não commitado foi preservado. Nenhum commit/PR/push/merge novo foi criado.
+Checkout original permanece na branch fix/ai-v1-control-characters.
+
+### Entrega
+
+- Oito contratos: channel.v1, interview.v1, ai.v2, document.v1, outbound.v1,
+  publication.v1, medical_review.v1 e evidence.v1.
+- Catálogo normativo, fluxos, matriz futura e JSON Schemas gerados/versionados
+  em docs/contracts/pilot. Envelope estrito, limites, tipos, referências,
+  correlação, revisão, provenance, falhas sanitizadas e regras de compatibilidade.
+- 33 exemplos completos, 17 negativos curados e 24 casos de referência semântica
+  marcados como especificados/não executados com modelo.
+- Especificação executável independente em preconsultas/pilot_contracts e testes
+  stdlib em preconsultas/test_pilot_contracts.py. Sem imports Django/domínio,
+  persistência, rede, credenciais ou dependências novas.
+- Roteiro generic-1 com dez blocos, duas oportunidades e P0/P9 explícitos;
+  fechamento admite documentos pendentes. Publicação parcial reconhece as versões
+  exatas. Resposta atrasada não corresponde à revisão da requisição armazenada.
+- Decisões futuras documentadas: EvolutionAPI v2.3.7/QR em instalação dedicada,
+  Celery/Redis separados, PDF/JPEG/PNG até 10 MiB/50 páginas, tentativas até três
+  para falhas transitórias conhecidas, conferência obrigatória de envio incerto,
+  edição/exclusão preservando histórico e políticas de agrupamento/timeout.
+  Não houve instalação ou teste de compatibilidade dessas dependências.
+- Oito arquivos ai.v1 protegidos por manifesto de hashes LF e teste de regressão;
+  contrato/port/fake/harness/exemplos/orquestrador e docs/ai intocados.
+- Conceito e deploy atualizados para distinguir especificação E1 do runtime
+  simulado existente; README principal recebeu navegação. Modelos, migrações,
+  autorização, views, URLs, templates, settings, requirements e workflow intactos.
+
+### Validação
+
+- CLI offline com -B -S validou oito contratos, 33 DTOs e seis pares correlacionados.
+- Unitários offline finais: 35 aprovados, sem site-packages, banco ou rede.
+- Suíte Django final: 274 testes, 262 aprovados e 12 ignorados no SQLite,
+  nenhuma falha; 41.345 s informados pelo runner. Inclui os 239 anteriores.
+- Check aprovado; drift sem mudanças; harness ai.v1 fake determinístico aprovado.
+- Banco de teste exclusivamente SQLite em memória; configurações efêmeras no
+  processo e sem .env na cópia. Nenhuma migração/seed/reset no banco original.
+- A primeira rodada de unitários revelou uma expectativa de código de erro
+  incorreta no teste (payload de outra operação também tinha formato incompatível).
+  O caso foi corrigido para distinguir erro estrutural de correlação. Revisão
+  final reforçou pausa com ponto válido e exigência de início/evolução em P2.
+- Manifesto dos oito arquivos ai.v1 passou; diff desses arquivos, settings,
+  requirements e migrações vazio. Cinco arquivos originais protegidos (.env,
+  arquivo de acesso, SQLite, configuração da .venv e demo_media/README) mantiveram
+  hash e tamanho. Checkout original limpo, branch e HEAD originais preservados.
+- git diff --check aprovado. Nenhuma biblioteca instalada. Nenhum servidor ou
+  serviço externo iniciado. Evidências: validacao-django-e1-final.log,
+  resultado-checks-e1.json, resultado-e1.json e integridade-e1-antes/depois.json,
+  na área externa de auditoria. Evidências anteriores da E0 preservadas.
+- Estado: especificações e validação local E1 concluídas para revisão do
+  solicitante, sem CI/publicação remota. E2 não iniciada.
+
+### Limites e próximo passo
+
+Só foram implementadas especificações/validadores offline e testes de contrato.
+Nenhum cenário de serviço/concorrência/transporte/modelo/processamento/publicação
+novo foi marcado como executado. PostgreSQL/CI e smokes visuais não executados
+nesta entrega. Aprovação do solicitante para o plano novo não inventa revisão
+do outro desenvolvedor ou aprovação retroativa de um SHA do handoff antigo.
+
+Interromper após apresentar E1. E2 e etapas seguintes dependem de autorização
+própria. Não criar infraestrutura, integrar serviços ou publicar alterações remotas.
+
+## 18. E2 — ambiente Docker isolado do piloto — 19/11/2026
+
+O solicitante aprovou E1 e autorizou preparar E2. Branch local
+chore/e2-isolated-docker sobre 7be9a2727666604e41f1d12a9b5de69eb1436f22,
+com as alterações locais aprovadas da E1 preservadas. Sem commit ou PR da E2.
+Nenhuma etapa posterior iniciada.
+
+- Projeto Compose preconsulta-e2 na cópia isolada. PostgreSQL 17.11 para Django
+  e PostgreSQL 15.18 para EvolutionAPI 2.3.7, com bancos, redes, Redis e volumes
+  próprios. Celery 5.7.0 em Linux, Python 3.14.4 e dependências fixadas.
+  Portas publicadas somente no loopback: 18000 e 18080.
+- Perfil opcional do Ollama 0.17.7 e complemento GPU. Imagens externas fixadas
+  por digest confirmado no registro. Credenciais próprias geradas no arquivo
+  ignorado .env.e2.local. Volume privado de documentos criado para uso futuro.
+- [Procedimento da E2](../deploy.md#12-ambiente-docker-isolado-do-piloto--e2)
+  documenta início, verificação, reinício e suspensão. Conceito e navegação
+  atualizados. Escopo anterior do Django e ai.v1 preservado.
+
+### Evidência local e bloqueio
+
+- Primeira inicialização concluída com Django, EvolutionAPI, Celery, dois
+  PostgreSQL e dois Redis saudáveis. Migrador terminou com código 0 no banco
+  novo da E2. A verificação de saúde do Django acessou a tela de login e a da
+  EvolutionAPI consultou a lista de instâncias autenticada. O worker respondeu
+  ao ping Celery pelo Redis na verificação de saúde.
+- A configuração final, inclusive o perfil GPU, passou em docker compose config
+  --quiet. Em contêiner Linux, Django check e os 35 testes offline passaram.
+  Foram conferidos os oito contratos e 33 exemplos. A segunda construção, com
+  dependências transitivas fixadas, foi interrompida por erro de armazenamento.
+- A extração da imagem do Ollama esgotou o espaço no C: (menos de 150 MB livres).
+  O armazenamento do Docker passou a retornar erros de escrita e o PostgreSQL
+  encerrou a conexão antes da criação do banco de teste. A verificação preliminar
+  de migrações apontou ausência de mudanças de modelo, porém a conexão ao histórico
+  de migrações falhou nesse momento. Não houve regressão PostgreSQL executada.
+- Pendentes: construir a imagem final, iniciar Ollama e verificar acesso à GPU,
+  executar a suíte PostgreSQL e comprovar a persistência após reinicialização.
+  O disco virtual está em C:. O E: tem espaço disponível. Mover o armazenamento
+  global do Docker requer decisão separada do solicitante.
+- Projeto original conferido por hash: cinco arquivos de configuração, banco e
+  mídia preservados. Modelo Ollama, pareamento, mensagens e integração externa
+  da aplicação ficam nas etapas autorizadas correspondentes. CI remota não executada.
+
+### Conclusão da validação local
+
+O solicitante autorizou a realocação do armazenamento do Docker Desktop.
+O disco virtual foi copiado para E:\DockerDesktopWSL\disk\docker_data.vhdx
+com o Docker parado. Os hashes SHA-256 da origem e da cópia coincidiram antes
+do reinício. O Docker confirmou a nova localização e os seis volumes existentes
+continuaram presentes. A cópia anterior está em E:\DockerDesktopWSL\recovery.
+
+- A imagem final com dependências fixadas foi construída. Os oito serviços de
+  execução ficaram saudáveis e o migrador terminou com código 0.
+- Ollama 0.17.7 respondeu e identificou a GTX 1650 Ti via CUDA. A verificação usa
+  nvidia-smi -L, pois a consulta individual do campo driver_version falhou no WSL.
+- Django check, drift e verificação de migrações passaram. A primeira rodada
+  PostgreSQL encontrou dois testes que acessam nomes de cookies padrão. O script
+  agora define esses nomes apenas no processo de teste, preservando os nomes da E2.
+  Rodada final: 274 aprovados no PostgreSQL 17.11, sem falhas ou skips, em 69,379 s.
+  O banco temporário de testes foi descartado.
+- O reinício da E2 preservou sete volumes, a identidade dos dois PostgreSQL e
+  marcadores fictícios nos dois Redis e no volume de documentos. Marcadores
+  removidos após a verificação. O worker retomou a conexão após interrupção do
+  Redis e a tela de login retornou HTTP 200.
+- Cinco arquivos protegidos do projeto original mantiveram seus hashes.
+  Evidências locais: validacao-e2-subida.log, validacao-e2-postgres-final.log
+  e validacao-e2-persistencia.log na pasta de auditoria.
+
+E2 validada localmente na branch chore/e2-isolated-docker. E3 permanece pendente.
+
+
+## 19. E3 — motor da entrevista fictícia — 20/11/2026
+
+E3 autorizada pelo solicitante na conversa. Branch local feature/e3-interview-engine,
+na cópia isolada, sobre 7be9a2727666604e41f1d12a9b5de69eb1436f22 e o trabalho local
+aprovado de E1/E2. Nenhum commit ou PR da E3 criado.
+
+- Implementados os serviços internos da entrevista, persistência da sessão e
+  histórico privado de eventos. A migração 0011_interview_engine cria duas
+  tabelas e suas restrições. Cada consulta admite uma sessão ativa. Outra coleta
+  exige vínculo explícito com a sessão terminal anterior.
+- Roteiro generic-1 compartilhado com as fixtures da E1 e congelado por sessão.
+  O ensaio registra aceite e recusa explícitos, respostas, pausa, retomada,
+  falha técnica, correções e até dois esclarecimentos. O fechamento usa a
+  recapitulação válida e preserva os documentos fictícios pendentes.
+- A recepção acompanha metadados operacionais. O médico atribuído registra
+  evidência fictícia. As operações mantêm os vínculos e o estado da consulta
+  existente. O ai.v1 permanece conforme seus arquivos e testes de compatibilidade.
+- O motor usa a revisão esperada e bloqueio de linha no PostgreSQL. No ensaio
+  concorrente, duas operações disputaram a mesma revisão e somente uma reservou
+  esclarecimento. A sessão fechada mantém o snapshot com entrada tardia auditada.
+- Validação inicial no SQLite em memória: 50 aprovados e um skip de concorrência
+  entre os 51 testes focados. Validação final no PostgreSQL isolado: **290
+  aprovados, sem skips ou falhas**, incluindo os 16 testes da E3. Duração informada
+  pelo runner: 55,681 s. Django check, verificação de migrações e contratos E1
+  passaram. O roteiro P0–P9 fechou com um documento fictício em processamento.
+- O migrador aplicou 0011 somente ao PostgreSQL da aplicação no Compose.
+  O banco de testes foi descartado. O banco do portal ficou com zero sessões
+  fictícias e a tela de login respondeu com HTTP 200.
+- Os cinco arquivos protegidos originais mantiveram seus hashes. A cópia original
+  permanece limpa no mesmo HEAD. Evidências locais em validacao-e3-subida.log,
+  validacao-e3-postgres.log e integridade-e3-antes.json, na área de auditoria.
+- Atualizados conceito, fluxos, cenários e procedimento de validação. README
+  principal revisado sem necessidade de alterar a navegação. A validação foi
+  local, sem CI remota.
+
+E3 implementada e validada localmente, para revisão. A interface permanece
+na trilha existente e a evidência da E3 é dos serviços e testes. Os recortes
+de transporte e pareamento de WhatsApp estão pendentes para E4, a avaliação
+de respostas para E5 e o processamento documental para E7.
+
+
+## 20. E4 — convite e resposta inicial pelo WhatsApp — 20/11/2026
+
+E4 autorizada após a aprovação de E3. Branch local feature/e4-whatsapp-pilot,
+na cópia isolada sobre 7be9a2727666604e41f1d12a9b5de69eb1436f22 e os
+incrementos locais anteriores. Nenhum commit ou PR novo.
+
+- Implementados o adaptador EvolutionAPI 2.3.7 e a caixa de convite/resposta
+  de P0. A migração 0012_pilot_whatsapp foi aplicada ao banco isolado do
+  aplicativo. O Compose da E4 mantém a rota e a fila isoladas do projeto original.
+- A instância preconsulta-piloto-e4 e seu webhook autenticado foram cadastrados
+  na EvolutionAPI instalada. A versão responde HTTP 404 na consulta filtrada
+  antes da primeira criação. O adaptador usa a lista da instalação dedicada e
+  seleciona o nome exato. O webhook usa cabeçalhos compatíveis com a versão.
+- Validada a rota entre os contêineres. A chamada sem a chave retornou 403,
+  uma chamada autenticada com eco foi ignorada e o Celery registrou sua tarefa.
+- O convite fictício exige um destinatário explícito, uma sessão e um único
+  código de resposta. O transporte simulado confirmou aceite rumo a P1 e recusa
+  terminal em P0. Uma resposta que chega cedo fica persistida até o recibo.
+  Reentregas são deduplicadas. Um envio de resultado incerto fica para conferência.
+- **Regressão PostgreSQL isolada: 304 testes aprovados**, sem falhas ou skips
+  (58,859 s), incluindo 14 testes novos. Django check, migrações e verificação
+  dos contratos passaram. O PostgreSQL temporário foi descartado.
+- Os cinco arquivos protegidos do original mantiveram os hashes e sua árvore
+  Git permaneceu limpa. Conceito, fluxos, cenários e instruções foram atualizados.
+  A interface do portal segue a trilha anterior. CI remota não executada.
+
+Estado: conector, configuração local e ensaio simulado validados. Foi gerado
+o QR de pareamento da conta dedicada. O ensaio real de entrega e resposta
+depende da leitura pelo titular e da indicação do segundo número autorizado.
+Esse ensaio permanece pendente até haver confirmação da conexão e uma resposta
+aplicada. Nenhuma mensagem real foi enviada nesta rodada.
+A avaliação de respostas livres e o avanço por E5 não foram iniciados.
+
+
+### Ensaio com aparelhos — 23/11/2026
+
+A primeira leitura do QR retornou erro de conexão e a instância voltou a
+close. A Evolution API do piloto continuou na versão 2.3.7. Somente seu
+contêiner isolado foi recriado com uma imagem local que usa Baileys
+7.0.0-rc14 e a [correção proposta de renovação do QR](https://github.com/WhiskeySockets/Baileys/pull/2765)
+fixada em 042fe1f3ddacf63ac2288837fbc8a395556bbb6e. O override local fica
+em artifacts/e4-evolution-pairing/compose.pairing.yaml, fora do Git. Os
+volumes foram preservados. Um novo up sem o override usa a imagem oficial
+fixada no Compose.
+
+A renovação do QR foi verificada com dados fictícios e os 14 testes de
+WhatsApp passaram no PostgreSQL de testes. Na segunda janela de
+pareamento, com o QR atualizado, a instância registrou open. Os cinco
+arquivos protegidos do projeto original passaram na comparação de hashes.
+A primeira tentativa de envio ficou com resultado incerto após erro HTTP da
+Evolution API. A conexão oscilava com registros de conflito. O reinício
+somente da Evolution API preservou o pareamento e estabilizou a conexão.
+Após nova autorização e validação do formato internacional do destinatário,
+foi criada uma segunda sessão fictícia, preservando o primeiro registro.
+A Evolution API aceitou o convite da segunda sessão na primeira tentativa
+e o participante confirmou a entrega no segundo aparelho. O aceite
+chegou ao WhatsApp do aparelho do piloto, segundo o participante. O
+portal ainda não recebeu um evento real para aplicar a resposta e a
+sessão aguarda em P0. A rota interna do portal respondeu HTTP 200 a um
+evento fictício autenticado que foi corretamente ignorado.
+
+A imagem local em uso também inclui a [correção proposta de confirmação de eventos de status](https://github.com/WhiskeySockets/Baileys/pull/2883),
+para testar a hipótese de bloqueio na fila de recepção. O contêiner
+voltou a open com a sessão anterior e sem registro persistente dos
+logs da Evolution API. O aceite real ainda precisa ser confirmado no
+portal antes de concluir a E4.
+
+Um novo aceite real foi enviado depois dessa correção. A Evolution API continuou conectada e o portal não recebeu o evento.
+
+
+#### Novo pareamento da sessão do piloto
+
+Com autorização do participante, foi desvinculada apenas a sessão da
+instância dedicada. O novo QR foi escaneado e a conexão do piloto voltou
+a open. O webhook MESSAGES_UPSERT continuou configurado para o portal.
+O convite fictício já entregue foi preservado, com o mesmo código e a
+mesma sessão em P0. O ensaio será concluído quando um aceite real for
+registrado no portal e a sessão avançar internamente para P1.
+
+
+#### Verificação do aceite em 29/11/2026
+
+O Docker Desktop estava parado. Foram iniciados os serviços existentes do
+ambiente isolado, com os volumes e a sessão do WhatsApp preservados.
+O participante enviou um novo aceite para o convite já entregue. O
+registro do portal mostrou uma chamada ao webhook com HTTP 200 e
+resposta de tamanho compatível com ignored. O convite segue com uma
+tentativa aceita pela Evolution API, sem resposta registrada no portal.
+A sessão continua em P0, revisão 1.
+
+Foi testada uma imagem local adicional para buscar os lotes pendentes
+do WhatsApp, com base na [proposta Baileys #2926](https://github.com/WhiskeySockets/Baileys/pull/2926).
+O contêiner ficou saudável e a recuperação de lotes informou conclusão.
+Os 14 testes automatizados passaram. O override da imagem está em
+artifacts/e4-evolution-offline/compose.offline.yaml, fora do Git.
+
+Um diagnóstico temporário no contêiner web do piloto informa apenas o
+motivo do descarte e indicadores de correspondência, sem registrar
+telefones, códigos ou texto de mensagens. A nova chamada autenticada
+chegou ao portal e foi descartada pelo formato do texto. Falta registrar
+um aceite com a palavra ACEITO e o código do convite para validar a
+transição real para P1. A E4 segue aberta.
+
+
+#### Reenvio após instrução de formato — 29/11/2026
+
+Foi informado um novo reenvio com ACEITO e o código do convite já
+entregue. Na verificação, o portal não tinha recebido uma chamada
+posterior ao descarte anterior. A sessão permaneceu na revisão 1,
+aguardando aceite em P0. Na reconexão da Evolution API
+isolada, o conector reportou zero notificações pendentes e nenhuma
+nova mensagem foi registrada no portal durante a observação.
+
+
+#### Rastreamento da resposta no conector — 29/11/2026
+
+O participante confirmou que o ACEITO mais recente apareceu na conversa
+do celular principal do piloto. O portal não registrou esse reenvio.
+A consulta de mensagens da Evolution API limitada à conversa do convite
+não trouxe mensagens recuperáveis. O endpoint do portal respondeu
+HTTP 405 a um GET disparado pelo contêiner Evolution, como esperado
+para a rota que aceita POST.
+
+Uma imagem local com diagnóstico foi ativada apenas na Evolution API
+do piloto. Ela distingue a chegada do quadro do WhatsApp, a decifragem
+e a publicação do evento interno, com contadores em memória e sem
+registrar telefones, códigos ou texto. O override de diagnóstico está em
+artifacts/e4-inbound-trace/compose.trace.yaml. Na janela observada, os
+contadores não registraram novos quadros privados. O teste temporário
+de presença não recuperou a mensagem e a presença foi restaurada.
+A origem exata da falha ainda exige correlacionar uma resposta real
+com o diagnóstico. A sessão permanece em P0 e a E4 segue aberta.
+
+
+#### Conclusão da E4 — 29/11/2026
+
+Às 23h24 (horário de Brasília), o WhatsApp entregou o aceite real do
+mesmo convite fictício (registro interno 2) à sessão vinculada. Os
+contadores do ensaio registraram um quadro recebido, um conteúdo
+decifrado e um evento entregue à Evolution API. O webhook autenticado
+respondeu HTTP 202. A resposta de origem whatsapp_evolution, com
+identificador do provedor, foi persistida e aplicada (registro 1).
+
+O evento accepted de P0 referencia essa resposta na revisão 2. A
+sessão passou de awaiting_acceptance em P0 para in_progress em P1.
+O convite permaneceu com uma tentativa aceita pelo provedor. P1 ficou
+pronta para apresentação, sem uma nova mensagem de WhatsApp nesta etapa.
+
+O teste real de entrega do convite e aplicação do aceite está concluído
+no ambiente isolado. Os cinco hashes protegidos e a árvore Git da cópia
+original foram conferidos. A execução permaneceu no escopo da E4.
+
+Após o ensaio, os diagnósticos temporários foram desativados. O portal, o Celery e o conector voltaram saudáveis. Os 14 testes da E4 passaram novamente e a sessão preservou P1 na revisão 2.
+
+## 21. E5 — avaliação local de respostas livres — 06/12/2026
+
+E5 autorizada após aprovação da E4. Implementação local na branch
+`feature/e5-answer-evaluation`, na cópia isolada sobre `7be9a27` com
+os incrementos anteriores. Nenhum commit ou PR novo.
+
+- `interview.evaluate_response` avalia as falas fictícias por regras locais,
+  com pergunta corrente, revisão esperada, médico autorizado e aceite
+  persistido. O motor registra a classificação e a origem no histórico.
+  As confirmações de P0 e P9 continuam explícitas.
+- Respostas suficientes avançam no roteiro. Quando a fala é fora do assunto,
+  o motor retoma a pergunta ativa. Respostas parciais de P2 e P5 podem ser
+  complementadas com evidência da mesma passagem pelo bloco. O motor registra
+  desconhecimento e recusa explícitos sem convertê-los em fatos.
+- A avaliação reserva um esclarecimento por vez. O recibo consome o slot.
+  Uma proposta que ficou por enviar pode ser substituída por nova resposta.
+  Após dois esclarecimentos, uma resposta insuficiente mantém o bloco aberto
+  para decisão do participante, sem terceiro esclarecimento.
+- A avaliação é determinística e conservadora. Linguagem não reconhecida
+  volta ao roteiro. A operação é interna. O fluxo real por WhatsApp permanece
+  no recorte P0 da E4. Contratos e o fake de `ai.v1` foram preservados.
+- Sete testes novos com dados fictícios, incluindo P0–P9, limite, redirecionamento,
+  complementos, pausa, contradição e autorização. Suíte PostgreSQL: **311
+  aprovados**, sem falhas ou skips, em 85,947 s. Django check, drift, migrações e
+  validação offline dos contratos passaram. O banco de testes foi descartado.
+- A árvore Git e os cinco hashes protegidos do original foram conferidos.
+  Conceito, fluxos e deploy foram atualizados. A navegação do README principal
+  já leva a esses guias. Não houve migração de esquema, dependência nova ou CI remota.
+- O portal e o worker foram atualizados no Compose isolado e ficaram saudáveis.
+  O serviço de avaliação está disponível. O convite já testado na E4 continuou
+  em P1, revisão 2, com um aceite aplicado e a conexão do WhatsApp em open.
+
+Estado: E5 implementada e validada localmente, para revisão. E6 pendente de
+autorização própria.
+
+## 22. E6 — ensaio de modelo local — 06/12/2026
+
+E6 autorizada após a aprovação da E5. Trabalho local na branch
+`feature/e6-local-model-evaluation`, sobre `7be9a27` com os incrementos
+anteriores. Nenhum commit ou PR novo.
+
+- Selecionado para ensaio o [Qwen3 4B Instruct 2507](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507),
+  Apache 2.0, quantização Q4_K_M, no Ollama 0.17.7. A tag fixada no executor
+  é `qwen3:4b-instruct-2507-q4_K_M`. O digest observado foi
+  `0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0`.
+  Os pesos baixados (2,50 GB) ficam no volume isolado do Ollama.
+- Com a biblioteca CUDA 13, a primeira carga excedeu 75 s. O complemento
+  `compose.e6.gpu.yaml` seleciona CUDA 12 e desativa Flash Attention.
+  Nesse perfil o Ollama mediu 100% GPU na GTX 1650 Ti, com 3,36 GB do
+  modelo em VRAM e contexto de 2.048 tokens. A primeira resposta do lote
+  final demorou 9,13 s. Para respostas válidas com o modelo já carregado,
+  a mediana foi 3,45 s e o percentil 95 foi 4,33 s.
+- O ensaio executou os 24 casos semânticos da E1 e cinco casos adicionais
+  para cobrir P0, hesitação em P9, instrução embutida na resposta e limite de
+  dois esclarecimentos. Nas tentativas exploratórias, respostas combinaram
+  intenções e esclarecimentos incompatíveis. A versão final pede um rótulo
+  por resposta e trechos literais. O adaptador monta o par `ai.v2` e usa a
+  pergunta do roteiro para redirecionar quando aplicável.
+- Resultado final: 16 de 29 respostas passaram no contrato, 12 coincidiram
+  com a ação esperada e 11 coincidiram em classificação, intenção e ação.
+  Doze respostas foram bloqueadas por extração indevida e uma falhou na
+  validação do contrato. O modelo confundiu pedido de pausa com recusa em
+  um caso. Nenhuma resposta **válida** propôs avanço onde a referência
+  exigia outra ação. O resultado tem valor como ensaio assistido, com as
+  decisões da entrevista mantidas no motor existente.
+- A indisponibilidade do Ollama foi reproduzida sem rede e registrou uma
+  falha sem ação candidata. Um par sintético com mudança de revisão foi
+  recusado por `context_mismatch`. A sessão real da E4 continuou em P1,
+  revisão 2, com um aceite aplicado. Nenhuma resposta do modelo foi
+  aplicada a sessões ou enviada pelo WhatsApp.
+- A versão final passou em Django check, drift, verificação de migrações
+  e validação offline dos oito contratos. Foram 315 testes aprovados no
+  PostgreSQL isolado, incluindo quatro do executor (67,371 s, sem falhas
+  ou skips). O banco temporário de testes foi descartado.
+- Relatório por caso em `artifacts/e6-qwen3-final.jsonl`, fora do Git.
+  Conceito e deploy atualizados. O README principal já aponta para os guias.
+  A cópia original permaneceu limpa, e os cinco hashes protegidos conferiram.
+  O `ai.v1` e o fluxo da E5 foram preservados.
+
+Estado: ensaio com modelo real concluído no ambiente isolado, para revisão.
+A decisão de uso automático permanece pendente; E7 está fora desta entrega.
+
+## 23. E7 — processamento local de documentos — 06/12/2026
+
+E7 autorizada após a aprovação da E6. Trabalho local na branch
+`feature/e7-document-processing`, sobre `7be9a27` com os incrementos
+anteriores.
+
+- O serviço interno de P7 confere formato, tamanho e acesso. O original fica
+  no volume privado; o PostgreSQL guarda a proveniência, as versões e as
+  tentativas. A migração aditiva `0013_pilot_documents` foi aplicada no
+  banco isolado `preconsulta_e2`.
+- A fila `pilot_documents` processa PDFs textuais e digitalizados, JPEG e
+  PNG. Poppler extrai texto nativo e Tesseract executa OCR em português.
+  Resultado validado por `document.v1`, com página, versão e hash.
+  Falhas transitórias podem ser repetidas duas vezes; substituição preserva
+  a versão anterior, sem aplicar o resultado superado.
+- No ensaio `piloto-ficticio-documentos-e7`, quatro documentos ficaram
+  pendentes em P9, revisão 24. O trabalhador concluiu os quatro na primeira
+  tentativa; foram extraídas cinco páginas. O registro confirmado preservou
+  respostas, revisão e referências originais. Os quatro eventos tardios
+  e os resultados atuais ficaram registrados separadamente.
+- Oito testes novos passaram. A suíte PostgreSQL somou 323 testes aprovados
+  em 77,112 s. Django check, drift, migrações, validação offline dos contratos
+  e saúde do worker passaram. O banco temporário de testes foi descartado.
+  A instância WhatsApp do piloto permaneceu em `open`, com a sessão da E4
+  em P1, revisão 2, e um aceite aplicado.
+- Os cinco hashes protegidos e a árvore Git do original conferiram. Conceito
+  e operação foram atualizados nos guias já referenciados pelo README.
+  A operação desta etapa é interna, com documentos fictícios. Interface
+  de upload, recebimento de anexos pelo WhatsApp e publicação clínica
+  ficam fora desta entrega.
+
+Estado: E7 concluída no ambiente isolado, para revisão. E8 aguarda autorização.
+
+## 24. Preparação do PR do piloto — 07/12/2026
+
+A branch `feature/e7-document-processing` consolida E0–E7. Os contratos
+estão no commit `ae44a89` e a implementação no commit `2b686c2`.
+A comparação recomendada usa `chore/pre-ai-handoff` em `5cc1f8b`.
+O [PR #14](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/14)
+segue aberto e depende da cadeia pré-IA. A comparação inclui a correção
+local do `ai.v1` iniciada em `6dea139` e registrada em `7be9a27`.
+
+README e deploy receberam links para os guias do piloto e o registro do
+limite de reprodução da E4 com a imagem oficial da Evolution API. O conceito
+já descrevia E0–E7 e segue aplicável. O ensaio real usou uma imagem ajustada
+localmente, fora do Git.
+
+Na preparação, Django check, drift e validação dos oito contratos passaram.
+A suíte local em SQLite temporário teve 307 aprovados e 16 ignorados por
+requisitos de ambiente. A E7 já havia validado os 323 testes completos no
+PostgreSQL do Docker com os executáveis de OCR. A cópia original foi conferida
+novamente. Publicação da branch, abertura do PR, CI e revisão remota pendentes.
