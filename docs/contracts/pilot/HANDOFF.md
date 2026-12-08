@@ -7,17 +7,18 @@ continuam sendo as referências para operação, interface e testes.
 
 ## 1. Obter e conferir a base
 
-Use a branch `feature/e7-document-processing` quando ela estiver publicada.
+Use a branch `feature/e7-document-processing` no fork que aparece como
+origem do PR do piloto. O repositório original recebe o PR.
 A cadeia anterior parte do [PR #14](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/14),
 branch `chore/pre-ai-handoff` no commit
 `5cc1f8b47b31583b9c9480c4f6004edabc9fc0f9`. O piloto inclui a correção textual
 local do `ai.v1` feita sobre essa base. A `main` histórica não contém toda
 essa cadeia. O Git registra a versão exata usada em cada revisão.
 
-Em uma pasta nova, depois da publicação da branch:
+Em uma pasta nova, use o fork do piloto para obter a branch:
 
 ~~~powershell
-git clone --branch feature/e7-document-processing https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta.git projeto_pre_consulta-piloto
+git clone --branch feature/e7-document-processing https://github.com/FlavioJr1998/projeto_pre_consulta.git projeto_pre_consulta-piloto
 Set-Location projeto_pre_consulta-piloto
 git status --short --branch
 git rev-parse HEAD
