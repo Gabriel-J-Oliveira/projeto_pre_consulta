@@ -1,0 +1,370 @@
+"""Exercise the E3 service using fictitious evidence and the real state transitions."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from threading import Barrier
+
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
+from django.db import close_old_connections
+from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
+from django.utils import timezone
+
+from . import interview
+from .models import Clinic, Consultation, Doctor, InterviewEvent, InterviewSession, Patient, ReceptionProfile
+from .pilot_contracts import fingerprint
+from .pilot_contracts.specifications import QUESTIONS
+
+
+FIXTURE_ANSWERS = {
+    "P1": ("Motivo fictício para a consulta.", {"reason": "Motivo fictício"}),
+    "P2": ("Começou ontem e permaneceu igual.", {"onset": "ontem", "evolution": "permaneceu igual"}),
+    "P3": ("Não afetou minhas atividades.", {"impact": "sem impacto"}),
+    "P4": ("Não há histórico fictício a acrescentar.", {"history": "não informado"}),
+    "P5": ("Não uso medicamentos neste exemplo.", {"medication_use": "não usa"}),
+    "P6": ("Não tenho alergias conhecidas no exemplo.", {"allergies": "nenhuma conhecida"}),
+    "P7": ("Não vou enviar documentos.", {"documents_decision": "none"}),
+    "P8": ("Não tenho informações adicionais fictícias.", {"additional_information": "nenhuma"}),
+}
+
+
+class DemoActors:
+    def setUp(self):
+        super().setUp()
+        users = get_user_model().objects
+        self.doctor_user = users.create_user(username="medico-e3")
+        self.reception_user = users.create_user(username="recepcao-e3")
+        self.admin_user = users.create_user(username="admin-e3", is_staff=True, is_superuser=True)
+        self.clinic = Clinic.objects.create(name="Clínica fictícia E3")
+        self.doctor = Doctor.objects.create(
+            name="Médica fictícia E3", user=self.doctor_user, display_registration="DEMO-E3",
+        )
+        self.doctor.clinics.add(self.clinic)
+        ReceptionProfile.objects.create(user=self.reception_user).clinics.add(self.clinic)
+        patient = Patient.objects.create(name="Pessoa fictícia E3")
+        self.case = Consultation.objects.create(
+            slug="demo-entrevista-e3", clinic=self.clinic, doctor=self.doctor, patient=patient,
+            scheduled_for=timezone.now(), status=Consultation.STATUS_NOT_STARTED,
+        )
+        self.current = interview.create_session(self.case.pk, actor=self.reception_user)
+
+    def operate(self, action, **kwargs):
+        self.current = interview.operate(
+            self.current.session_id, actor=self.reception_user, expected_revision=self.current.revision,
+            action=action, **kwargs,
+        )
+        return self.current
+
+    def respond(self, source_text, **kwargs):
+        self.current = interview.simulate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id=self.current.question_id, source_text=source_text, **kwargs,
+        )
+        return self.current
+
+    def clarify(self, action):
+        self.current = interview.clarify(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            action=action,
+        )
+        return self.current
+
+    def snapshot(self):
+        return interview._snapshot(InterviewSession.objects.get(pk=self.current.session_id))["data"]
+
+    def start(self):
+        self.operate("invite")
+        self.respond("Sim, aceito.")
+
+    def solve(self):
+        prompt = self.current.question_id
+        text, fields = FIXTURE_ANSWERS[prompt]
+        self.operate("present")
+        self.respond(text, fields=fields)
+
+
+class InterviewEngineTests(DemoActors, TestCase):
+    def test_full_script_records_confirmed_recap_and_processing_document(self):
+        self.operate("invite")
+        self.assertEqual(self.current.question_id, "P0")
+        self.respond("Sim, aceito.")
+        for number in range(1, 9):
+            self.assertEqual(self.current.question_id, f"P{number}")
+            if number != 7:
+                self.solve()
+                continue
+            self.operate("present")
+            self.current = interview.add_demo_document(
+                self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+                document_id=65, version=fingerprint({"demo": "documento"}),
+            )
+            self.respond("Terminei de enviar.", fields={"documents_decision": "finished"})
+        self.assertEqual((self.current.state, self.current.question_id), ("awaiting_confirmation", "P9"))
+        recap = self.current.recap_version
+        self.operate("present")
+        self.respond("Confirmo o encerramento.", recap_version=recap)
+
+        result = self.snapshot()
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual([answer["question_id"] for answer in result["answers"]], list(QUESTIONS))
+        self.assertEqual(result["documents"][0]["status"], "processing")
+        self.assertEqual(result["closure"]["confirmed_recap_version"], recap)
+        confirmation = InterviewEvent.objects.get(pk=result["closure"]["confirmation_reference"]["source_id"])
+        self.assertEqual(confirmation.kind, "confirmed")
+        self.assertEqual(confirmation.data["source_text"], "Confirmo o encerramento.")
+        self.case.refresh_from_db()
+        self.assertEqual(self.case.status, Consultation.STATUS_NOT_STARTED)
+
+        revision = self.current.revision
+        self.respond("Uma resposta fictícia chegou depois.")
+        self.assertEqual(self.current.revision, revision)
+        self.assertEqual(self.snapshot(), result)
+        self.assertTrue(InterviewEvent.objects.filter(session_id=self.current.session_id,
+                                                      kind="late_response", revision=None).exists())
+
+    def test_invite_and_acceptance_require_explicit_actions(self):
+        with self.assertRaises(interview.InterviewError):
+            self.respond("Sim")
+        self.operate("invite")
+        revision = self.current.revision
+        for phrase in (" ", "Não sei", "Talvez depois"):
+            with self.subTest(phrase=phrase), self.assertRaises(interview.InterviewError):
+                self.respond(phrase)
+        self.assertEqual(interview.progress(self.current.session_id, actor=self.doctor_user).revision, revision)
+        self.respond("Aceito!")
+        self.assertEqual(self.current.question_state, "not_presented")
+        with self.assertRaises(interview.InterviewError):
+            self.respond(FIXTURE_ANSWERS["P1"][0], fields=FIXTURE_ANSWERS["P1"][1])
+
+    def test_rejection_is_terminal_and_restart_requires_explicit_link(self):
+        self.operate("invite")
+        self.respond("Não aceito.")
+        self.assertEqual((self.current.state, self.current.question_id), ("declined", None))
+        with self.assertRaises(interview.InterviewError):
+            self.operate("invite")
+        with self.assertRaises(interview.InterviewError):
+            interview.create_session(self.case.pk, actor=self.reception_user)
+        followup = interview.create_session(
+            self.case.pk, actor=self.reception_user, previous_session_id=self.current.session_id,
+        )
+        self.assertEqual(InterviewSession.objects.get(pk=followup.session_id).previous_session_id,
+                         self.current.session_id)
+
+    def test_active_session_prevents_duplicate_creation(self):
+        with self.assertRaises(interview.InterviewError) as error:
+            interview.create_session(self.case.pk, actor=self.reception_user)
+        self.assertEqual(error.exception.code, "active_session")
+        self.assertEqual(self.case.interviews.count(), 1)
+
+    def test_routine_rule_applies_only_with_explicit_confirmation(self):
+        self.start()
+        self.operate("present")
+        self.respond("Consulta fictícia de rotina.", fields={"reason": "rotina"}, routine_visit=True)
+        self.assertEqual(self.current.question_id, "P4")
+        result = self.snapshot()
+        self.assertEqual([answer["outcome"] for answer in result["answers"][2:4]],
+                         ["not_applicable", "not_applicable"])
+        self.assertTrue(all(answer["reason"] for answer in result["answers"][2:4]))
+
+    def test_unknown_and_decline_preserve_evidence_without_fact_text(self):
+        self.start()
+        self.operate("present")
+        self.respond("Não sei informar o motivo.", outcome="unknown")
+        self.operate("present")
+        self.respond("Prefiro não responder.", outcome="declined")
+        answers = self.snapshot()["answers"]
+        self.assertEqual([answers[1]["outcome"], answers[2]["outcome"]], ["unknown", "declined"])
+        self.assertIsNone(answers[1]["text"])
+        self.assertIsNone(answers[2]["text"])
+        self.assertTrue(answers[1]["references"] and answers[2]["references"])
+
+    def test_p2_requires_both_fields_and_explicit_partial_after_decision(self):
+        self.start()
+        self.solve()
+        self.operate("present")
+        with self.assertRaises(interview.InterviewError) as error:
+            self.respond("Começou ontem.", fields={"onset": "ontem"})
+        self.assertEqual(error.exception.code, "missing_required")
+        with self.assertRaises(interview.InterviewError):
+            self.respond("Começou ontem.", fields={"onset": "ontem"}, outcome="partial")
+        for _ in range(2):
+            self.clarify("reserve")
+            self.clarify("accepted")
+        self.clarify("decision")
+        self.respond("Começou ontem. Não sei informar a evolução.", fields={"onset": "ontem"}, outcome="partial")
+        self.assertEqual(self.snapshot()["answers"][-1]["outcome"], "partial")
+
+    def test_uncertain_and_not_sent_do_not_consume_or_duplicate_a_slot(self):
+        self.start()
+        self.operate("present")
+        self.clarify("reserve")
+        self.clarify("not_sent")
+        self.assertEqual(self.current.clarification_count, 0)
+        self.clarify("reserve")
+        self.clarify("uncertain")
+        with self.assertRaises(interview.InterviewError):
+            self.clarify("reserve")
+        with self.assertRaises(interview.InterviewError):
+            self.respond("Motivo fictício", fields={"reason": "motivo"})
+        self.clarify("accepted")
+        self.assertEqual(self.current.clarification_count, 1)
+        with self.assertRaises(interview.InterviewError):
+            self.clarify("accepted")
+        self.clarify("reserve")
+        self.clarify("accepted")
+        with self.assertRaises(interview.InterviewError) as error:
+            self.clarify("reserve")
+        self.assertEqual(error.exception.code, "clarification_limit")
+
+    def test_pause_preserves_question_releases_reservation_and_rejects_old_revision(self):
+        self.start()
+        self.operate("present")
+        self.clarify("reserve")
+        old = self.current
+        self.respond("Quero parar a entrevista.")
+        self.assertEqual((self.current.state, self.current.question_id), ("paused", "P1"))
+        self.assertIsNone(InterviewSession.objects.get(pk=self.current.session_id).clarification_reservation)
+        with self.assertRaises(interview.InterviewError) as error:
+            interview.simulate_response(old.session_id, actor=self.doctor_user, expected_revision=old.revision,
+                                        question_id="P1", source_text="Resposta atrasada.", fields={"reason": "tarde"})
+        self.assertEqual(error.exception.code, "stale_revision")
+        self.operate("resume", reason="Retomada explícita do ensaio.")
+        self.assertEqual((self.current.state, self.current.question_state), ("in_progress", "awaiting_answer"))
+        self.respond("Parei um medicamento fictício.", fields={"reason": "ajuste fictício"})
+        self.assertEqual(self.current.question_id, "P2")
+
+    def test_cancel_requires_a_reason_and_does_not_change_consultation(self):
+        with self.assertRaises(interview.InterviewError):
+            self.operate("cancel")
+        self.operate("cancel", reason="Cancelamento autorizado do ensaio.")
+        self.assertEqual(self.current.state, "cancelled")
+        event = InterviewEvent.objects.get(session_id=self.current.session_id, revision=self.current.revision)
+        self.assertEqual((event.actor, event.data["reason"]), (self.reception_user, "Cancelamento autorizado do ensaio."))
+        self.case.refresh_from_db()
+        self.assertEqual(self.case.status, Consultation.STATUS_NOT_STARTED)
+
+    def test_corrected_recap_reopens_only_affected_question_and_invalidates_old_confirmation(self):
+        self.start()
+        for _ in FIXTURE_ANSWERS:
+            self.solve()
+        self.operate("present")
+        old_recap = self.current.recap_version
+        with self.assertRaises(interview.InterviewError):
+            self.respond("Talvez", recap_version=old_recap)
+        original = self.snapshot()["answers"][5]
+        self.current = interview.request_correction(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P5", source_text="Quero corrigir os medicamentos fictícios.",
+        )
+        self.assertEqual(self.current.question_id, "P5")
+        self.operate("present")
+        self.respond("Uso um medicamento fictício.", fields={"medication_use": "sim"})
+        self.assertEqual(self.current.question_id, "P9")
+        self.assertNotEqual(self.current.recap_version, old_recap)
+        self.operate("present")
+        with self.assertRaises(interview.InterviewError) as error:
+            self.respond("Confirmo", recap_version=old_recap)
+        self.assertEqual(error.exception.code, "stale_recap")
+        self.respond("Confirmo", recap_version=self.current.recap_version)
+        self.assertEqual(self.current.state, "completed")
+        self.assertTrue(InterviewEvent.objects.filter(pk=original["references"][0]["source_id"]).exists())
+
+    def test_correcting_routine_makes_previously_skipped_questions_available(self):
+        self.start()
+        self.operate("present")
+        self.respond("Rotina fictícia.", fields={"reason": "rotina"}, routine_visit=True)
+        for _ in range(4, 9):
+            self.solve()
+        self.operate("present")
+        self.current = interview.request_correction(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P1", source_text="Quero corrigir o motivo fictício.",
+        )
+        self.operate("present")
+        self.respond("Acompanhamento fictício com outro motivo.", fields={"reason": "outro"})
+        self.assertEqual(self.current.question_id, "P2")
+        self.solve()
+        self.assertEqual(self.current.question_id, "P3")
+        self.solve()
+        self.assertEqual(self.current.question_id, "P9")
+
+    def test_scope_enforced_and_reception_only_gets_metadata(self):
+        self.operate("invite")
+        for actor in (self.admin_user, None):
+            with self.subTest(actor=actor), self.assertRaises(PermissionDenied):
+                interview.progress(self.current.session_id, actor=actor)
+        with self.assertRaises(PermissionDenied):
+            interview.simulate_response(self.current.session_id, actor=self.reception_user,
+                                        expected_revision=self.current.revision, question_id="P0", source_text="Sim")
+        self.respond("Sim")
+        receipt = asdict(interview.progress(self.current.session_id, actor=self.reception_user))
+        self.assertNotIn("answers", receipt)
+        self.assertNotIn("documents", receipt)
+        self.assertNotIn("source_text", receipt)
+        get_user_model().objects.filter(pk=self.doctor_user.pk).update(is_active=False)
+        with self.assertRaises(PermissionDenied):
+            interview.progress(self.current.session_id, actor=self.doctor_user)
+        self.doctor.clinics.remove(self.clinic)
+        get_user_model().objects.filter(pk=self.doctor_user.pk).update(is_active=True)
+        with self.assertRaises(PermissionDenied):
+            interview.progress(self.current.session_id, actor=self.doctor_user)
+
+    def test_invalid_document_rolls_back_event_and_revision(self):
+        self.start()
+        for _ in range(1, 7):
+            self.solve()
+        self.operate("present")
+        revision = self.current.revision
+        count = InterviewEvent.objects.filter(session_id=self.current.session_id).count()
+        with self.assertRaises(interview.InterviewError):
+            interview.add_demo_document(self.current.session_id, actor=self.doctor_user,
+                                        expected_revision=revision, document_id=0, version="a" * 64)
+        self.assertEqual(InterviewEvent.objects.filter(session_id=self.current.session_id).count(), count)
+        self.assertEqual(interview.progress(self.current.session_id, actor=self.doctor_user).revision, revision)
+        self.assertEqual(self.snapshot()["documents"], [])
+
+
+    def test_technical_evaluation_failure_keeps_current_question(self):
+        self.start()
+        self.operate("present")
+        position = self.current
+        self.current = interview.evaluation_state(position.session_id, actor=self.doctor_user,
+                                                  expected_revision=position.revision, action="begin")
+        self.assertEqual(self.current.question_state, "evaluating")
+        self.current = interview.evaluation_state(self.current.session_id, actor=self.doctor_user,
+                                                  expected_revision=self.current.revision, action="failed")
+        self.assertEqual((self.current.state, self.current.question_id, self.current.question_state),
+                         ("in_progress", "P1", "awaiting_answer"))
+        with self.assertRaises(interview.InterviewError):
+            interview.simulate_response(position.session_id, actor=self.doctor_user,
+                                        expected_revision=position.revision, question_id="P1",
+                                        source_text="Resultado antigo.", fields={"reason": "antigo"})
+
+
+class InterviewConcurrencyTests(DemoActors, TransactionTestCase):
+    @skipUnlessDBFeature("has_select_for_update")
+    def test_same_revision_cannot_reserve_two_slots(self):
+        self.start()
+        self.operate("present")
+        position, user_id = self.current, self.doctor_user.pk
+        barrier = Barrier(2)
+
+        def reserve():
+            close_old_connections()
+            try:
+                doctor = get_user_model().objects.get(pk=user_id)
+                barrier.wait(timeout=5)
+                interview.clarify(position.session_id, actor=doctor,
+                                  expected_revision=position.revision, action="reserve")
+                return "reserved"
+            except interview.InterviewError as error:
+                return error.code
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(reserve) for _ in range(2)]
+            result = [future.result(timeout=10) for future in futures]
+        self.assertCountEqual(result, ["reserved", "stale_revision"])
+        session = InterviewSession.objects.get(pk=position.session_id)
+        self.assertEqual(session.revision, position.revision + 1)
+        self.assertEqual(session.events.filter(kind="clarification_reserve").count(), 1)

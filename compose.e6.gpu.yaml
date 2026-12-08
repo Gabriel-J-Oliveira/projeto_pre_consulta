@@ -1,0 +1,6 @@
+# Runtime settings verified with the GTX 1650 Ti in the isolated pilot.
+services:
+  ollama:
+    environment:
+      OLLAMA_LLM_LIBRARY: cuda_v12
+      OLLAMA_FLASH_ATTENTION: "false"

@@ -1,0 +1,212 @@
+"""E4 channel tests use fictitious numbers and a non-network transport."""
+from datetime import timedelta
+import json
+from unittest.mock import Mock, patch
+
+from django.test import TestCase
+from django.utils import timezone
+
+from . import whatsapp
+from .models import InterviewEvent, PilotWhatsAppIncoming, PilotWhatsAppInvite
+from .test_interview import DemoActors
+from .whatsapp_evolution import EvolutionClient, EvolutionConfig, TransportError
+
+CONFIG = EvolutionConfig("preconsulta-piloto-e4", "a" * 64, "b" * 64)
+RECIPIENT = "15550100001"
+PATH = "/pilot/whatsapp/webhook/"
+
+
+class PilotWhatsAppTests(DemoActors, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.fake = Mock(spec=EvolutionClient)
+        self.fake.config = CONFIG
+        self.fake.state.return_value = "open"
+        self.fake.send_invite.return_value = "OUT-001"
+        self.invite_id = whatsapp.queue_invite(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            recipient=f"+{RECIPIENT}", config=CONFIG,
+        )
+
+    def invite(self):
+        return PilotWhatsAppInvite.objects.get(pk=self.invite_id)
+
+    def event(self, *, decision="ACEITO", id="IN-001", alternate=False, from_me=False):
+        invite = self.invite()
+        return {
+            "event": "messages.upsert", "instance": CONFIG.instance,
+            "data": {
+                "key": {"id": id, "fromMe": from_me,
+                        "remoteJid": "7@lid" if alternate else f"{RECIPIENT}@s.whatsapp.net",
+                        "remoteJidAlt": f"{RECIPIENT}@s.whatsapp.net" if alternate else None},
+                "message": {"conversation": f"{decision} {invite.reply_code}"},
+                "messageTimestamp": int(timezone.now().timestamp()),
+            },
+        }
+
+    def post(self, payload, *, secret=CONFIG.webhook_secret):
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            return self.client.post(PATH, payload, content_type="application/json",
+                                    headers={"X-Pilot-Webhook-Secret": secret})
+
+    def test_invite_and_reply_advance_to_p1_and_preserve_channel_evidence(self):
+        whatsapp.drain(self.fake)
+        self.fake.send_invite.assert_called_once_with(RECIPIENT, self.invite().reply_code)
+        self.assertEqual(self.invite().provider_message_id, "OUT-001")
+        self.assertEqual(self.snapshot()["state"], "awaiting_acceptance")
+
+        event = self.event(alternate=True)
+        # Real Baileys also sends extended text when participants quote a message.
+        event["data"]["message"] = {"extendedTextMessage": {
+            "text": event["data"]["message"]["conversation"],
+        }}
+        response = self.post(event)
+        self.assertEqual(response.status_code, 202)
+        stored = PilotWhatsAppIncoming.objects.get()
+        self.assertEqual(stored.state, "pending")
+        self.assertEqual(stored.normalized["data"]["origin"], "whatsapp_evolution")
+        self.assertNotIn(RECIPIENT, json.dumps(stored.normalized))
+        whatsapp.drain(self.fake)
+        stored.refresh_from_db()
+        self.assertEqual(stored.state, "applied")
+        snapshot = self.snapshot()
+        self.assertEqual((snapshot["state"], snapshot["current_question"]), ("in_progress", "P1"))
+        evidence = InterviewEvent.objects.get(pk=snapshot["answers"][0]["references"][0]["source_id"])
+        self.assertEqual(evidence.data["channel_event_id"], stored.pk)
+        self.assertEqual(evidence.data["origin"], "whatsapp_evolution")
+        self.case.refresh_from_db()
+        self.assertEqual(self.case.status, self.case.STATUS_NOT_STARTED)
+
+    def test_decline_closes_session_at_p0(self):
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.post(self.event(decision="RECUSO")).status_code, 202)
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.snapshot()["state"], "declined")
+        self.assertIsNone(self.snapshot()["current_question"])
+
+    def test_receipt_race_persists_early_reply_until_invite_is_accepted(self):
+        whatsapp._claim(self.invite_id, CONFIG)
+        self.assertEqual(self.post(self.event()).status_code, 202)
+        whatsapp.drain(self.fake)
+        self.assertEqual(PilotWhatsAppIncoming.objects.get().state, "pending")
+        self.assertEqual(self.snapshot()["state"], "created")
+        whatsapp._finalize(self.invite_id, "accepted", message_id="OUT-001")
+        whatsapp.drain(self.fake)
+        self.assertEqual(PilotWhatsAppIncoming.objects.get().state, "applied")
+        self.assertEqual(self.snapshot()["current_question"], "P1")
+
+    def test_retries_deduplicate_and_never_replace_conflicting_content(self):
+        whatsapp.drain(self.fake)
+        event = self.event()
+        self.assertEqual(self.post(event).json(), {"status": "recorded"})
+        self.assertEqual(self.post(event).json(), {"status": "duplicate"})
+        event["data"]["message"]["conversation"] = f"RECUSO {self.invite().reply_code}"
+        self.assertEqual(self.post(event).json(), {"status": "conflict"})
+        whatsapp.drain(self.fake)
+        whatsapp.drain(self.fake)
+        self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
+        self.assertEqual(self.snapshot()["state"], "in_progress")
+        self.fake.send_invite.assert_called_once()
+
+    def test_accepts_only_tagged_reply_from_the_allowed_private_jid(self):
+        whatsapp.drain(self.fake)
+        invalid = [
+            ("instance", "outra-instancia"),
+            ("event", "send.message"),
+            ("key", {"fromMe": False, "id": "IN-001", "remoteJid": "15550100002@s.whatsapp.net"}),
+            ("key", {"fromMe": False, "id": "IN-001", "remoteJid": "123@g.us",
+                     "remoteJidAlt": f"{RECIPIENT}@s.whatsapp.net"}),
+            ("message", {"conversation": "Sim, aceito."}),
+            ("message", {"conversation": "ACEITO 0123456789AA"}),
+            ("messageTimestamp", 1),
+        ]
+        for field, value in invalid:
+            event = self.event()
+            if field in {"instance", "event"}:
+                event[field] = value
+            else:
+                event["data"][field] = value
+            with self.subTest(field=field):
+                self.assertEqual(self.post(event).json(), {"status": "ignored"})
+        self.assertEqual(self.post(self.event(from_me=True)).json(), {"status": "ignored"})
+        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
+
+    def test_webhook_authentication_body_limit_and_strict_json(self):
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.post(self.event(), secret="incorrect").status_code, 403)
+        self.assertEqual(self.post(b"x" * (whatsapp.MAX_WEBHOOK_BYTES + 1)).status_code, 413)
+        self.assertEqual(self.post(b'{"instance":"one","instance":"two"}').status_code, 400)
+        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
+
+    def test_second_decision_does_not_override_resolved_p0(self):
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.post(self.event()).status_code, 202)
+        self.assertEqual(self.post(self.event(decision="RECUSO", id="IN-002")).status_code, 202)
+        whatsapp.drain(self.fake)
+        self.assertEqual(list(PilotWhatsAppIncoming.objects.order_by("pk").values_list("state", flat=True)),
+                         ["applied", "recorded"])
+        self.assertEqual(self.snapshot()["state"], "in_progress")
+
+    def test_timeout_after_request_is_uncertain_and_never_resent(self):
+        self.fake.send_invite.side_effect = TransportError("provider_unavailable")
+        whatsapp.drain(self.fake)
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.invite().state, "uncertain")
+        self.fake.send_invite.assert_called_once()
+        self.assertEqual(self.snapshot()["state"], "created")
+
+    def test_worker_interruption_keeps_outcome_uncertain(self):
+        whatsapp._claim(self.invite_id, CONFIG)
+        PilotWhatsAppInvite.objects.filter(pk=self.invite_id).update(
+            started_at=timezone.now() - whatsapp.CLAIM_TIMEOUT - timedelta(seconds=1),
+        )
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.invite().state, "uncertain")
+        self.assertEqual(self.invite().failure_code, "interrupted_send")
+        self.fake.send_invite.assert_not_called()
+
+    def test_disconnected_checks_retry_safely_before_any_send(self):
+        self.fake.state.return_value = "close"
+        for _ in range(3):
+            whatsapp.drain(self.fake)
+            PilotWhatsAppInvite.objects.filter(pk=self.invite_id).update(available_at=timezone.now())
+        self.assertEqual((self.invite().state, self.invite().attempts), ("failed", 3))
+        self.fake.send_invite.assert_not_called()
+
+    def test_cancelled_session_never_reaches_outbound_http(self):
+        self.operate("cancel", reason="Cancelamento fictício.")
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.invite().state, "cancelled")
+        self.fake.state.assert_not_called()
+        self.fake.send_invite.assert_not_called()
+
+    def test_duplicate_queue_request_never_creates_a_replacement(self):
+        duplicate_id = whatsapp.queue_invite(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            recipient=RECIPIENT, config=CONFIG,
+        )
+        self.assertEqual(duplicate_id, self.invite_id)
+        self.assertEqual(PilotWhatsAppInvite.objects.count(), 1)
+
+
+class EvolutionClientTests(TestCase):
+    def test_configure_sets_only_the_authenticated_internal_callback(self):
+        client = EvolutionClient(CONFIG)
+        configured = {"url": client.webhook_url, "enabled": True, "events": ["MESSAGES_UPSERT"],
+                      "headers": {client.webhook_header: CONFIG.webhook_secret}}
+        with patch.object(client, "_request", side_effect=[[], {}, {}, configured]) as request:
+            client.configure()
+        webhook_call = request.call_args_list[2].args
+        self.assertEqual(webhook_call[0], f"/webhook/set/{CONFIG.instance}")
+        self.assertEqual(webhook_call[1]["webhook"]["headers"], configured["headers"])
+        self.assertFalse(webhook_call[1]["webhook"]["base64"])
+
+    def test_send_validates_private_conversation_and_provider_id(self):
+        client = EvolutionClient(CONFIG)
+        receipt = {"key": {"remoteJid": f"{RECIPIENT}@s.whatsapp.net", "fromMe": True, "id": "OUT-001"}}
+        with patch.object(client, "_request", return_value=receipt) as request:
+            self.assertEqual(client.send_invite(RECIPIENT, "0123456789AB"), "OUT-001")
+        self.assertIn("ACEITO 0123456789AB", request.call_args.args[1]["text"])
+        receipt["key"]["remoteJid"] = "15550100002@s.whatsapp.net"
+        with patch.object(client, "_request", return_value=receipt), self.assertRaises(TransportError):
+            client.send_invite(RECIPIENT, "0123456789AB")
