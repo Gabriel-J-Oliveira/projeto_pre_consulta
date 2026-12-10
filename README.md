@@ -7,13 +7,23 @@ Para planejamento em outro chat de IA, use o arquivo autossuficiente
 [Contexto do projeto](docs/planning/README.md), com arquitetura, funcionalidades,
 permissões, estados, cadeia de branches e decisões ainda pendentes.
 
+Para desenvolver no piloto E0–E7, comece pelo
+[handoff do piloto](docs/contracts/pilot/HANDOFF.md). Ele indica como obter a
+base, rodar os primeiros testes, localizar o código da sua tarefa e preparar
+um novo chat de IA com o escopo aprovado.
+
 Referências oficiais da trilha Pré-IA:
 
 - [Conceito e auditoria técnica](docs/planning/README.md).
 - [Ambientes, instalação, testes e deploy](docs/deploy.md).
-- [Roadmap 00–06 e histórico de execução](docs/planning/ROADMAP.md).
+- [Roadmap e histórico de execução, incluindo o piloto E0–E7](docs/planning/ROADMAP.md).
 - [Contrato técnico simulado ai.v1](docs/ai/README.md) e [handoff para IA](docs/ai/handoff.md).
 - [Política de colaboração/documentação](CONTRIBUTING.md) e [instruções do agente](AGENTS.md).
+- [Contratos do piloto WhatsApp/IA — E1](docs/contracts/pilot/README.md): esquemas e testes offline.
+- [Ambiente Docker isolado — E2](docs/deploy.md#12-ambiente-docker-isolado-do-piloto--e2).
+- [Convite e aceite pelo WhatsApp — E4](docs/deploy.md#14-piloto-whatsapp--e4).
+- [Ensaio de modelo local — E6](docs/deploy.md#16-ensaio-local-de-modelo--e6).
+- [Processamento de documentos fictícios — E7](docs/deploy.md#17-processamento-local-de-documentos--e7).
 
 PR 00 é preparação documental. A cadeia empilhada PRs 01–06 implementa partes
 simuladas da trilha, ainda em revisão, sem merge ou IA/WhatsApp reais. Contrato
@@ -27,6 +37,12 @@ automaticamente o handoff do outro desenvolvedor.
 A base histórica está integrada em `main`; os incrementos empilhados ainda não.
 O [registro da migração de repositório](docs/repository-migration.md)
 documenta as branches históricas, os commits preservados e a correspondência das PRs.
+
+O piloto E0–E7 acrescenta, em um Compose separado, o motor de entrevista,
+convite e aceite por WhatsApp até P1, avaliação de respostas por regras, ensaio
+do modelo Qwen no Ollama e extração de documentos por OCR. A entrevista ainda
+usa as regras locais. Requisitos de reprodução e limites do ensaio real de
+WhatsApp estão no [guia do piloto](docs/deploy.md#14-piloto-whatsapp--e4).
 
 ## Instalação local
 

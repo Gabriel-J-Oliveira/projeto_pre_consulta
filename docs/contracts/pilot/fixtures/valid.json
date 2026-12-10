@@ -1,0 +1,889 @@
+{
+  "channel.v1/message_received": {
+    "contract_version": "channel.v1",
+    "operation": "message_received",
+    "request_id": "request-channel.v1-message_received",
+    "session_id": null,
+    "expected_revision": null,
+    "data": {
+      "origin": "whatsapp_evolution",
+      "instance_id": "pilot-demo",
+      "participant_ref": "participant-demo",
+      "provider_message_id": "provider-message-demo",
+      "event_version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "occurred_at": "2026-11-19T12:00:00Z",
+      "received_at": "2026-11-19T12:00:00Z",
+      "direction": "inbound",
+      "content": {
+        "kind": "text",
+        "text": "Utilizo um medicamento fictício diariamente."
+      }
+    }
+  },
+  "channel.v1/message_edited": {
+    "contract_version": "channel.v1",
+    "operation": "message_edited",
+    "request_id": "request-channel.v1-message_edited",
+    "session_id": null,
+    "expected_revision": null,
+    "data": {
+      "origin": "whatsapp_evolution",
+      "instance_id": "pilot-demo",
+      "participant_ref": "participant-demo",
+      "provider_message_id": "provider-message-demo",
+      "event_version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "occurred_at": "2026-11-19T12:00:00Z",
+      "received_at": "2026-11-19T12:00:00Z",
+      "direction": "inbound",
+      "replacement": "Correção exclusivamente fictícia."
+    }
+  },
+  "channel.v1/message_deleted": {
+    "contract_version": "channel.v1",
+    "operation": "message_deleted",
+    "request_id": "request-channel.v1-message_deleted",
+    "session_id": null,
+    "expected_revision": null,
+    "data": {
+      "origin": "whatsapp_evolution",
+      "instance_id": "pilot-demo",
+      "participant_ref": "participant-demo",
+      "provider_message_id": "provider-message-demo",
+      "event_version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "occurred_at": "2026-11-19T12:00:00Z",
+      "received_at": "2026-11-19T12:00:00Z",
+      "direction": "inbound"
+    }
+  },
+  "channel.v1/delivery_updated": {
+    "contract_version": "channel.v1",
+    "operation": "delivery_updated",
+    "request_id": "request-channel.v1-delivery_updated",
+    "session_id": null,
+    "expected_revision": null,
+    "data": {
+      "origin": "whatsapp_evolution",
+      "instance_id": "pilot-demo",
+      "participant_ref": "participant-demo",
+      "provider_message_id": "provider-message-demo",
+      "event_version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "occurred_at": "2026-11-19T12:00:00Z",
+      "received_at": "2026-11-19T12:00:00Z",
+      "status": "delivered"
+    }
+  },
+  "channel.v1/connection_updated": {
+    "contract_version": "channel.v1",
+    "operation": "connection_updated",
+    "request_id": "request-channel.v1-connection_updated",
+    "session_id": null,
+    "expected_revision": null,
+    "data": {
+      "origin": "whatsapp_evolution",
+      "instance_id": "pilot-demo",
+      "event_version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "occurred_at": "2026-11-19T12:00:00Z",
+      "received_at": "2026-11-19T12:00:00Z",
+      "status": "connected"
+    }
+  },
+  "interview.v1/define": {
+    "contract_version": "interview.v1",
+    "operation": "define",
+    "request_id": "request-interview.v1-define",
+    "session_id": null,
+    "expected_revision": null,
+    "data": {
+      "script": {
+        "script_id": "generic",
+        "version": "generic-1"
+      },
+      "scope": "project_demo",
+      "questions": [
+        {
+          "question_id": "P0",
+          "prompt": "Esta é uma demonstração com dados fictícios. Concorda em participar?",
+          "allowed_fields": [
+            "acceptance"
+          ],
+          "required_fields": [
+            "acceptance"
+          ],
+          "completion_criteria": [
+            "Aceite explícito para a demonstração; silêncio/desconhecimento não equivalem a aceite."
+          ],
+          "clarification_limit": 2,
+          "allow_unknown": false,
+          "allow_decline": true,
+          "skip_rule": "never"
+        },
+        {
+          "question_id": "P1",
+          "prompt": "Qual é o motivo desta consulta fictícia?",
+          "allowed_fields": [
+            "reason"
+          ],
+          "required_fields": [
+            "reason"
+          ],
+          "completion_criteria": [
+            "Motivo identificável, incluindo rotina/acompanhamento; não inventar motivo ausente."
+          ],
+          "clarification_limit": 2,
+          "allow_unknown": true,
+          "allow_decline": true,
+          "skip_rule": "never"
+        },
+        {
+          "question_id": "P2",
+          "prompt": "Quando isso começou e como evoluiu?",
+          "allowed_fields": [
+            "onset",
+            "evolution"
+          ],
+          "required_fields": [
+            "onset",
+            "evolution"
+          ],
+          "completion_criteria": [
+            "Registrar início e evolução; se um faltar, pedir apenas o complemento, ou registrar desconhecimento."
+          ],
+          "clarification_limit": 2,
+          "allow_unknown": true,
+          "allow_decline": true,
+          "skip_rule": "routine_visit"
+        },
+        {
+          "question_id": "P3",
+          "prompt": "Isso afetou alguma atividade do dia a dia?",
+          "allowed_fields": [
+            "impact"
+          ],
+          "required_fields": [
+            "impact"
+          ],
+          "completion_criteria": [
+            "Registrar impacto relatado ou ausência explícita de impacto, sem inferência clínica."
+          ],
+          "clarification_limit": 2,
+          "allow_unknown": true,
+          "allow_decline": true,
+          "skip_rule": "routine_visit"
+        },
+        {
+          "question_id": "P4",
+          "prompt": "Há alguma condição, cirurgia ou internação anterior que queira informar?",
+          "allowed_fields": [
+            "history"
+          ],
+          "required_fields": [
+            "history"
+          ],
+          "completion_criteria": [
+            "Registrar histórico informado, negativa explícita, desconhecimento ou recusa."
+          ],
+          "clarification_limit": 2,
+          "allow_unknown": true,
+          "allow_decline": true,
+          "skip_rule": "never"
+        },
+        {
+          "question_id": "P5",
+          "prompt": "Utiliza algum medicamento? Se souber, informe nome, dose e frequência.",
+          "allowed_fields": [
+            "medication_use",
+            "medication_name",
+            "dose",
+            "frequency"
+          ],
+          "required_fields": [
+            "medication_use"
+          ],
+          "completion_criteria": [
+            "Registrar uso ou ausência explícita; nome, dose e frequência desconhecidos permanecem ausentes."
+          ],
+          "clarification_limit": 2,
+          "allow_unknown": true,
+          "allow_decline": true,
+          "skip_rule": "never"
+        },
+        {
+          "question_id": "P6",
+          "prompt": "Tem alguma alergia conhecida?",
+          "allowed_fields": [
+            "allergies"
+          ],
+          "required_fields": [
+            "allergies"
+          ],
+          "completion_criteria": [
+            "Distinguir alergia relatada, negativa explícita, desconhecimento e recusa."
+          ],
+          "clarification_limit": 2,
+          "allow_unknown": true,
+          "allow_decline": true,
+          "skip_rule": "never"
+        },
+        {
+          "question_id": "P7",
+          "prompt": "Deseja enviar um exame ou documento fictício?",
+          "allowed_fields": [
+            "documents_decision"
+          ],
+          "required_fields": [
+            "documents_decision"
+          ],
+          "completion_criteria": [
+            "Registrar decisão de envio e término explícito; manifesto de arquivos é conferido pelo backend."
+          ],
+          "clarification_limit": 2,
+          "allow_unknown": true,
+          "allow_decline": true,
+          "skip_rule": "never"
+        },
+        {
+          "question_id": "P8",
+          "prompt": "Há mais alguma informação que deseja acrescentar?",
+          "allowed_fields": [
+            "additional_information"
+          ],
+          "required_fields": [
+            "additional_information"
+          ],
+          "completion_criteria": [
+            "Registrar complemento ou indicação explícita de que não deseja acrescentar."
+          ],
+          "clarification_limit": 2,
+          "allow_unknown": true,
+          "allow_decline": true,
+          "skip_rule": "never"
+        },
+        {
+          "question_id": "P9",
+          "prompt": "Deseja corrigir alguma informação ou confirmar o encerramento?",
+          "allowed_fields": [
+            "confirmation"
+          ],
+          "required_fields": [
+            "confirmation"
+          ],
+          "completion_criteria": [
+            "Confirmar a recapitulação atual; correção ou silêncio não encerram a sessão."
+          ],
+          "clarification_limit": 2,
+          "allow_unknown": false,
+          "allow_decline": true,
+          "skip_rule": "never"
+        }
+      ]
+    }
+  },
+  "interview.v1/snapshot": {
+    "contract_version": "interview.v1",
+    "operation": "snapshot",
+    "request_id": "request-interview.v1-snapshot",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "script": {
+        "script_id": "generic",
+        "version": "generic-1"
+      },
+      "state": "in_progress",
+      "resume_state": null,
+      "current_question": "P5",
+      "question_state": "awaiting_answer",
+      "clarification_count": 0,
+      "recap_version": null,
+      "documents": [
+        {
+          "document_id": 9,
+          "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+          "status": "processing"
+        }
+      ],
+      "answers": [],
+      "closure": null
+    }
+  },
+  "ai.v2/evaluate_answer.request": {
+    "contract_version": "ai.v2",
+    "operation": "evaluate_answer.request",
+    "request_id": "request-ai.v2-evaluate_answer.request",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "context_id": "cba04c888733f2c0fbacda68538dde7062254075ad7addebdb9c91a42c17bec1",
+      "participation": {
+        "evidence_id": 10,
+        "version": "demo-1",
+        "scope": "project_demo",
+        "accepted": true
+      },
+      "script": {
+        "script_id": "generic",
+        "version": "generic-1"
+      },
+      "question": {
+        "question_id": "P5",
+        "prompt": "Utiliza algum medicamento? Se souber, informe nome, dose e frequência.",
+        "allowed_fields": [
+          "medication_use",
+          "medication_name",
+          "dose",
+          "frequency"
+        ],
+        "required_fields": [
+          "medication_use"
+        ],
+        "completion_criteria": [
+          "Registrar uso ou ausência explícita; nome, dose e frequência desconhecidos permanecem ausentes."
+        ],
+        "clarification_limit": 2,
+        "allow_unknown": true,
+        "allow_decline": true,
+        "skip_rule": "never"
+      },
+      "prior_answers": [],
+      "sources": [
+        {
+          "source_id": 1,
+          "session_id": 123,
+          "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+          "kind": "message",
+          "text": "Utilizo um medicamento fictício diariamente.",
+          "provenance": {
+            "origin": "whatsapp_evolution",
+            "input_contract": "channel.v1",
+            "event_id": "event-demo-1",
+            "document": null
+          }
+        }
+      ]
+    }
+  },
+  "ai.v2/evaluate_answer.response": {
+    "contract_version": "ai.v2",
+    "operation": "evaluate_answer.response",
+    "request_id": "request-ai.v2-evaluate_answer.request",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "context_id": "cba04c888733f2c0fbacda68538dde7062254075ad7addebdb9c91a42c17bec1",
+      "result": {
+        "classification": "sufficient",
+        "intent": "answer",
+        "extracted": [
+          {
+            "key": "medication_use",
+            "text": "Utilizo um medicamento fictício diariamente.",
+            "basis": "source_excerpt",
+            "references": [
+              {
+                "source_id": 1,
+                "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504"
+              }
+            ]
+          }
+        ],
+        "missing_fields": [],
+        "explanation": "Uso informado literalmente na fonte fictícia.",
+        "clarification": null,
+        "evidence": [
+          {
+            "source_id": 1,
+            "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504"
+          }
+        ]
+      }
+    }
+  },
+  "ai.v2/next_question.request": {
+    "contract_version": "ai.v2",
+    "operation": "next_question.request",
+    "request_id": "request-ai.v2-next_question.request",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "context_id": "90445aadeab930c3ff76e7d68b9210a6ddafae62e6235e0fb2144097c33509fd",
+      "participation": {
+        "evidence_id": 10,
+        "version": "demo-1",
+        "scope": "project_demo",
+        "accepted": true
+      },
+      "script": {
+        "script_id": "generic",
+        "version": "generic-1"
+      },
+      "question": {
+        "question_id": "P5",
+        "prompt": "Utiliza algum medicamento? Se souber, informe nome, dose e frequência.",
+        "allowed_fields": [
+          "medication_use",
+          "medication_name",
+          "dose",
+          "frequency"
+        ],
+        "required_fields": [
+          "medication_use"
+        ],
+        "completion_criteria": [
+          "Registrar uso ou ausência explícita; nome, dose e frequência desconhecidos permanecem ausentes."
+        ],
+        "clarification_limit": 2,
+        "allow_unknown": true,
+        "allow_decline": true,
+        "skip_rule": "never"
+      },
+      "prior_answers": [],
+      "sources": [
+        {
+          "source_id": 1,
+          "session_id": 123,
+          "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+          "kind": "message",
+          "text": "Utilizo um medicamento fictício diariamente.",
+          "provenance": {
+            "origin": "whatsapp_evolution",
+            "input_contract": "channel.v1",
+            "event_id": "event-demo-1",
+            "document": null
+          }
+        }
+      ]
+    }
+  },
+  "ai.v2/next_question.response": {
+    "contract_version": "ai.v2",
+    "operation": "next_question.response",
+    "request_id": "request-ai.v2-next_question.request",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "context_id": "90445aadeab930c3ff76e7d68b9210a6ddafae62e6235e0fb2144097c33509fd",
+      "result": {
+        "question_id": "P5",
+        "question": "Consegue informar o nome do medicamento fictício?",
+        "references": [
+          {
+            "source_id": 1,
+            "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504"
+          }
+        ]
+      }
+    }
+  },
+  "ai.v2/extract_structured.request": {
+    "contract_version": "ai.v2",
+    "operation": "extract_structured.request",
+    "request_id": "request-ai.v2-extract_structured.request",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "context_id": "c0cdd4a2add07f4ddd8bc1ec69f346453dc3c9c5afe399d919f97581c1c8b758",
+      "participation": {
+        "evidence_id": 10,
+        "version": "demo-1",
+        "scope": "project_demo",
+        "accepted": true
+      },
+      "script": {
+        "script_id": "generic",
+        "version": "generic-1"
+      },
+      "question": null,
+      "prior_answers": [],
+      "sources": [
+        {
+          "source_id": 1,
+          "session_id": 123,
+          "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+          "kind": "message",
+          "text": "Utilizo um medicamento fictício diariamente.",
+          "provenance": {
+            "origin": "whatsapp_evolution",
+            "input_contract": "channel.v1",
+            "event_id": "event-demo-1",
+            "document": null
+          }
+        }
+      ]
+    }
+  },
+  "ai.v2/extract_structured.response": {
+    "contract_version": "ai.v2",
+    "operation": "extract_structured.response",
+    "request_id": "request-ai.v2-extract_structured.request",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "context_id": "c0cdd4a2add07f4ddd8bc1ec69f346453dc3c9c5afe399d919f97581c1c8b758",
+      "result": {
+        "items": [
+          {
+            "key": "medication_use",
+            "text": "Utilizo um medicamento fictício diariamente.",
+            "basis": "source_excerpt",
+            "references": [
+              {
+                "source_id": 1,
+                "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "ai.v2/build_summary.request": {
+    "contract_version": "ai.v2",
+    "operation": "build_summary.request",
+    "request_id": "request-ai.v2-build_summary.request",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "context_id": "3a63dc90e3e3e3957a10cb612d4e37f238c44618abbae2be8b15e8fd010d2765",
+      "participation": {
+        "evidence_id": 10,
+        "version": "demo-1",
+        "scope": "project_demo",
+        "accepted": true
+      },
+      "script": {
+        "script_id": "generic",
+        "version": "generic-1"
+      },
+      "question": null,
+      "prior_answers": [],
+      "sources": [
+        {
+          "source_id": 1,
+          "session_id": 123,
+          "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+          "kind": "message",
+          "text": "Utilizo um medicamento fictício diariamente.",
+          "provenance": {
+            "origin": "whatsapp_evolution",
+            "input_contract": "channel.v1",
+            "event_id": "event-demo-1",
+            "document": null
+          }
+        }
+      ]
+    }
+  },
+  "ai.v2/build_summary.response": {
+    "contract_version": "ai.v2",
+    "operation": "build_summary.response",
+    "request_id": "request-ai.v2-build_summary.request",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "context_id": "3a63dc90e3e3e3957a10cb612d4e37f238c44618abbae2be8b15e8fd010d2765",
+      "result": {
+        "items": [
+          {
+            "key": "medication_use",
+            "text": "Utilizo um medicamento fictício diariamente.",
+            "basis": "source_excerpt",
+            "references": [
+              {
+                "source_id": 1,
+                "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504"
+              }
+            ]
+          }
+        ],
+        "attention_points": []
+      }
+    }
+  },
+  "document.v1/process.request": {
+    "contract_version": "document.v1",
+    "operation": "process.request",
+    "request_id": "request-document.v1-process.request",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "document_id": 9,
+      "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "media": {
+        "reference": "blob-demo-1",
+        "mime_type": "application/pdf",
+        "filename": "ficticio.pdf",
+        "size_bytes": 1024,
+        "sha256": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504"
+      },
+      "extractor": {
+        "extractor_id": "stub-extractor",
+        "version": "fixture-1"
+      },
+      "attempt": 1
+    }
+  },
+  "document.v1/process.result": {
+    "contract_version": "document.v1",
+    "operation": "process.result",
+    "request_id": "request-document.v1-process.request",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "document_id": 9,
+      "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "extractor": {
+        "extractor_id": "stub-extractor",
+        "version": "fixture-1"
+      },
+      "attempt": 1,
+      "status": "succeeded",
+      "pages": [
+        {
+          "number": 1,
+          "text": "Documento exclusivamente fictício.",
+          "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504"
+        }
+      ],
+      "error_code": null,
+      "limitations": []
+    }
+  },
+  "outbound.v1/send": {
+    "contract_version": "outbound.v1",
+    "operation": "send",
+    "request_id": "request-outbound.v1-send",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "outbound_id": "outbound-demo-1",
+      "participant_ref": "participant-demo",
+      "question_id": "P5",
+      "purpose": "question",
+      "text": "Utiliza algum medicamento? Se souber, informe nome, dose e frequência.",
+      "clarification_slot": null,
+      "attempt": 1
+    }
+  },
+  "outbound.v1/receipt": {
+    "contract_version": "outbound.v1",
+    "operation": "receipt",
+    "request_id": "request-outbound.v1-send",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "outbound_id": "outbound-demo-1",
+      "attempt": 1,
+      "status": "accepted",
+      "provider_message_id": "provider-message-demo",
+      "error_code": null
+    }
+  },
+  "publication.v1/publish": {
+    "contract_version": "publication.v1",
+    "operation": "publish",
+    "request_id": "request-publication.v1-publish",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "candidate_id": 3,
+      "candidate_version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "candidate_context": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "previous_publication": null,
+      "expected_evidence_revision": 2,
+      "partial": true,
+      "pending_documents": [
+        {
+          "document_id": 9,
+          "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+          "status": "processing"
+        }
+      ],
+      "failed_documents": [],
+      "acknowledged_documents": [
+        {
+          "document_id": 9,
+          "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+          "status": "processing"
+        }
+      ]
+    }
+  },
+  "publication.v1/withdraw": {
+    "contract_version": "publication.v1",
+    "operation": "withdraw",
+    "request_id": "request-publication.v1-withdraw",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "publication_id": 7,
+      "expected_publication_revision": 1,
+      "reason": "Retirada fictícia solicitada para revisão."
+    }
+  },
+  "publication.v1/receipt": {
+    "contract_version": "publication.v1",
+    "operation": "receipt",
+    "request_id": "request-publication.v1-receipt",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "publication_id": 7,
+      "revision": 1,
+      "status": "current",
+      "partial": true,
+      "context_id": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "candidate_id": 3
+    }
+  },
+  "medical_review.v1/action": {
+    "contract_version": "medical_review.v1",
+    "operation": "action",
+    "request_id": "request-medical_review.v1-action",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "publication_id": 7,
+      "publication_revision": 1,
+      "expected_review_revision": 0,
+      "action": "complete",
+      "item_key": null,
+      "replacement": null,
+      "reason": null,
+      "acknowledged_documents": [
+        {
+          "document_id": 9,
+          "version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+          "status": "processing"
+        }
+      ]
+    }
+  },
+  "medical_review.v1/receipt": {
+    "contract_version": "medical_review.v1",
+    "operation": "receipt",
+    "request_id": "request-medical_review.v1-receipt",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "review_id": 8,
+      "review_revision": 1,
+      "publication_id": 7,
+      "publication_revision": 1,
+      "state": "completed"
+    }
+  },
+  "evidence.v1/changed": {
+    "contract_version": "evidence.v1",
+    "operation": "changed",
+    "request_id": "request-evidence.v1-changed",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "document_id": 9,
+      "document_version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "result_version": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "source_ids": [
+        2
+      ],
+      "previous_context": "d6fc2d37ba48c313d7fec189b4497475d7958e24c40ca378504f0affc2832504",
+      "current_context": "9204424def263cfef93aba3dd4d43cdd75f8ef33116a6d03a1c073c0a6b1f857",
+      "change_type": "added"
+    }
+  },
+  "channel.v1/error": {
+    "contract_version": "channel.v1",
+    "operation": "error",
+    "request_id": "request-channel.v1-error",
+    "session_id": null,
+    "expected_revision": null,
+    "data": {
+      "code": "transient_failure",
+      "retryable": true,
+      "message": "Falha técnica; nenhuma ação autorizada pelo contrato."
+    }
+  },
+  "interview.v1/error": {
+    "contract_version": "interview.v1",
+    "operation": "error",
+    "request_id": "request-interview.v1-error",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "code": "transient_failure",
+      "retryable": true,
+      "message": "Falha técnica; nenhuma ação autorizada pelo contrato."
+    }
+  },
+  "ai.v2/error": {
+    "contract_version": "ai.v2",
+    "operation": "error",
+    "request_id": "request-ai.v2-error",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "code": "transient_failure",
+      "retryable": true,
+      "message": "Falha técnica; nenhuma ação autorizada pelo contrato."
+    }
+  },
+  "document.v1/error": {
+    "contract_version": "document.v1",
+    "operation": "error",
+    "request_id": "request-document.v1-error",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "code": "transient_failure",
+      "retryable": true,
+      "message": "Falha técnica; nenhuma ação autorizada pelo contrato."
+    }
+  },
+  "outbound.v1/error": {
+    "contract_version": "outbound.v1",
+    "operation": "error",
+    "request_id": "request-outbound.v1-error",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "code": "transient_failure",
+      "retryable": true,
+      "message": "Falha técnica; nenhuma ação autorizada pelo contrato."
+    }
+  },
+  "publication.v1/error": {
+    "contract_version": "publication.v1",
+    "operation": "error",
+    "request_id": "request-publication.v1-error",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "code": "transient_failure",
+      "retryable": true,
+      "message": "Falha técnica; nenhuma ação autorizada pelo contrato."
+    }
+  },
+  "medical_review.v1/error": {
+    "contract_version": "medical_review.v1",
+    "operation": "error",
+    "request_id": "request-medical_review.v1-error",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "code": "transient_failure",
+      "retryable": true,
+      "message": "Falha técnica; nenhuma ação autorizada pelo contrato."
+    }
+  },
+  "evidence.v1/error": {
+    "contract_version": "evidence.v1",
+    "operation": "error",
+    "request_id": "request-evidence.v1-error",
+    "session_id": 123,
+    "expected_revision": 4,
+    "data": {
+      "code": "transient_failure",
+      "retryable": true,
+      "message": "Falha técnica; nenhuma ação autorizada pelo contrato."
+    }
+  }
+}

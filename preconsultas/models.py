@@ -3,6 +3,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 
 from django.db import models
+from django.utils import timezone
 
 
 class Clinic(models.Model):
@@ -576,3 +577,137 @@ class ClinicalPublication(models.Model):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Publicações anteriores devem ser preservadas.")
+
+
+
+
+class InterviewSession(models.Model):
+    """State of one simulated interview, separate from the consultation status."""
+
+    consultation = models.ForeignKey(Consultation, on_delete=models.PROTECT, related_name="interviews")
+    previous_session = models.OneToOneField(
+        "self", null=True, blank=True, on_delete=models.PROTECT, related_name="followup",
+    )
+    script = models.JSONField()
+    state = models.CharField(max_length=24, default="created")
+    revision = models.PositiveBigIntegerField(default=0)
+    resume_state = models.CharField(max_length=24, null=True, blank=True)
+    current_question = models.CharField(max_length=3, null=True, blank=True)
+    question_state = models.CharField(max_length=24, null=True, blank=True)
+    clarification_counts = models.JSONField(default=dict)
+    clarification_reservation = models.CharField(max_length=10, null=True, blank=True)
+    routine_visit = models.BooleanField(default=False)
+    answers = models.JSONField(default=dict)
+    documents = models.JSONField(default=list)
+    recap_version = models.CharField(max_length=64, null=True, blank=True)
+    closure = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["consultation"],
+                condition=models.Q(state__in=[
+                    "created", "awaiting_acceptance", "in_progress", "awaiting_confirmation", "paused",
+                ]),
+                name="one_active_interview_per_consultation",
+            ),
+        ]
+
+
+class InterviewEvent(models.Model):
+    """Private evidence and audit history. Late inputs have no session revision."""
+
+    session = models.ForeignKey(InterviewSession, on_delete=models.PROTECT, related_name="events")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    revision = models.PositiveBigIntegerField(null=True)
+    kind = models.CharField(max_length=36)
+    question_id = models.CharField(max_length=3, null=True, blank=True)
+    data = models.JSONField(default=dict)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["session", "revision"], name="unique_interview_event_revision"),
+        ]
+
+
+
+
+class PilotWhatsAppInvite(models.Model):
+    """One delivery intention for an explicitly authorized pilot destination."""
+
+    session = models.OneToOneField(InterviewSession, on_delete=models.PROTECT, related_name="wa_invite")
+    operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    instance = models.CharField(max_length=64)
+    recipient = models.CharField(max_length=15)
+    reply_code = models.CharField(max_length=12, unique=True)
+    expected_revision = models.PositiveBigIntegerField()
+    state = models.CharField(max_length=16, default="pending")
+    attempts = models.PositiveSmallIntegerField(default=0)
+    provider_message_id = models.CharField(max_length=200, null=True)
+    failure_code = models.CharField(max_length=32, blank=True)
+    available_at = models.DateTimeField(default=timezone.now)
+    started_at = models.DateTimeField(null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["state", "available_at"], name="pilot_wa_outbox_ready")]
+
+
+class PilotWhatsAppIncoming(models.Model):
+    """Minimal normalized record of a tagged reply from the pilot participant."""
+
+    invite = models.ForeignKey(PilotWhatsAppInvite, on_delete=models.PROTECT, related_name="replies")
+    identity = models.CharField(max_length=64, unique=True)
+    event_version = models.CharField(max_length=64)
+    normalized = models.JSONField()
+    state = models.CharField(max_length=16, default="pending")
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["state", "id"], name="pilot_wa_inbox_ready")]
+
+
+class PilotDocument(models.Model):
+    """Logical document identity within a fictitious interview."""
+
+    session = models.ForeignKey(InterviewSession, on_delete=models.PROTECT, related_name="pilot_documents")
+    current_version = models.ForeignKey(
+        "PilotDocumentVersion", null=True, on_delete=models.PROTECT, related_name="+",
+    )
+
+
+class PilotDocumentVersion(models.Model):
+    """Immutable source metadata and durable processing state."""
+
+    document = models.ForeignKey(PilotDocument, on_delete=models.PROTECT, related_name="versions")
+    operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    version = models.CharField(max_length=64, unique=True)
+    blob_ref = models.CharField(max_length=32, unique=True)
+    sha256 = models.CharField(max_length=64)
+    filename = models.CharField(max_length=180)
+    mime_type = models.CharField(max_length=32)
+    size_bytes = models.PositiveIntegerField()
+    state = models.CharField(max_length=16, default="queued")
+    available_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["state", "available_at"], name="pilot_doc_queue_ready")]
+
+
+class PilotDocumentAttempt(models.Model):
+    """One correlated document.v1 attempt and its retained outcome."""
+
+    document_version = models.ForeignKey(PilotDocumentVersion, on_delete=models.PROTECT, related_name="attempts")
+    number = models.PositiveSmallIntegerField()
+    request = models.JSONField()
+    result = models.JSONField(null=True)
+    result_version = models.CharField(max_length=64, blank=True)
+    state = models.CharField(max_length=16, default="processing")
+    lease_until = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["document_version", "number"], name="pilot_doc_attempt_unique"),
+        ]

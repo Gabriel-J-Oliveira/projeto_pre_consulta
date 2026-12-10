@@ -37,7 +37,9 @@ def fields(value, expected):
 
 def text(value, maximum=MAX_TEXT):
     if (type(value) is not str or not value.strip() or len(value) > maximum
-            or any(ord(c) < 32 and c not in "\n\t\r" or 0xD800 <= ord(c) <= 0xDFFF for c in value)):
+            or any((ord(c) < 32 and c not in "\n\t\r")
+                   or 0x7F <= ord(c) <= 0x9F
+                   or 0xD800 <= ord(c) <= 0xDFFF for c in value)):
         raise ContractError()
 
 

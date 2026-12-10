@@ -1,0 +1,187 @@
+name: preconsulta-e2
+
+x-app: &app
+  image: preconsulta-e2-app:local
+  environment:
+    DJANGO_SECRET_KEY: ${E2_DJANGO_SECRET:?Execute infra/e2/pilot.ps1}
+    DJANGO_DEBUG: "True"
+    DJANGO_ALLOWED_HOSTS: "127.0.0.1,localhost,testserver"
+    DJANGO_SESSION_COOKIE_NAME: preconsulta_e2_session
+    DJANGO_CSRF_COOKIE_NAME: preconsulta_e2_csrf
+    DB_BACKEND: postgresql
+    DB_HOST: app-db
+    DB_PORT: "5432"
+    DB_NAME: preconsulta_e2
+    DB_USER: preconsulta_e2
+    DB_PASSWORD: ${E2_APP_DB_PASSWORD:?Execute infra/e2/pilot.ps1}
+    CELERY_BROKER_URL: redis://queue:6379/0
+    PILOT_DOCUMENT_ROOT: /var/lib/preconsulta/documents
+  networks: [app]
+  volumes:
+    - documents:/var/lib/preconsulta/documents
+
+x-redis: &redis
+  image: redis:7.4.9-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+  command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+  healthcheck:
+    test: ["CMD", "redis-cli", "ping"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+
+x-postgres: &postgres
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+
+services:
+  app-db:
+    <<: *postgres
+    image: postgres:17.11-bookworm@sha256:665dc7b37ac52a17e298511414c21d23ffa4e6a6ef6225b3e5d59c7afb35e994
+    environment:
+      POSTGRES_DB: preconsulta_e2
+      POSTGRES_USER: preconsulta_e2
+      POSTGRES_PASSWORD: ${E2_APP_DB_PASSWORD:?Execute infra/e2/pilot.ps1}
+    networks: [app]
+    volumes:
+      - app-db:/var/lib/postgresql/data
+
+  queue:
+    <<: *redis
+    networks: [app]
+    volumes:
+      - queue:/data
+
+  migrate:
+    <<: *app
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    depends_on:
+      app-db:
+        condition: service_healthy
+
+  web:
+    <<: *app
+    build:
+      context: .
+      dockerfile: infra/e2/Dockerfile
+    command: ["python", "manage.py", "runserver", "0.0.0.0:8000", "--noreload"]
+    ports:
+      - "127.0.0.1:18000:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/accounts/login/', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  worker:
+    <<: *app
+    command: ["celery", "-A", "infra.e2.worker:app", "worker", "--beat", "--schedule=/tmp/preconsulta-e2-beat", "--loglevel=WARNING", "--concurrency=1", "--hostname=e2@localhost", "--without-gossip", "--without-mingle"]
+    depends_on:
+      queue:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "celery", "-A", "infra.e2.worker:app", "inspect", "--timeout=3", "--destination=e2@localhost", "ping"]
+      interval: 10s
+      timeout: 7s
+      retries: 10
+
+  document-worker:
+    <<: *app
+    command: ["celery", "-A", "infra.e2.worker:app", "worker", "-Q", "pilot_documents", "--loglevel=WARNING", "--concurrency=1", "--hostname=documents@localhost", "--without-gossip", "--without-mingle"]
+    depends_on:
+      queue:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "celery", "-A", "infra.e2.worker:app", "inspect", "--timeout=3", "--destination=documents@localhost", "ping"]
+      interval: 10s
+      timeout: 7s
+      retries: 10
+
+  evolution-db:
+    <<: *postgres
+    image: postgres:15.18-bookworm@sha256:e8db9bd3e9e1751eb639fb17be53cc6d1b62a322adf75b99e791767a7a16ce69
+    environment:
+      POSTGRES_DB: evolution_e2
+      POSTGRES_USER: evolution_e2
+      POSTGRES_PASSWORD: ${E2_EVOLUTION_DB_PASSWORD:?Execute infra/e2/pilot.ps1}
+    networks: [channel]
+    volumes:
+      - evolution-db:/var/lib/postgresql/data
+
+  evolution-cache:
+    <<: *redis
+    networks: [channel]
+    volumes:
+      - evolution-cache:/data
+
+  evolution:
+    image: evoapicloud/evolution-api:v2.3.7@sha256:1bd8afc4a6cf48822e6cf02469aeae7bd35a12a6b616eacd1291926307f4d339
+    environment:
+      SERVER_TYPE: http
+      SERVER_PORT: "8080"
+      SERVER_URL: http://127.0.0.1:18080
+      AUTHENTICATION_API_KEY: ${E2_EVOLUTION_API_KEY:?Execute infra/e2/pilot.ps1}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution_e2:${E2_EVOLUTION_DB_PASSWORD:?Execute infra/e2/pilot.ps1}@evolution-db:5432/evolution_e2?schema=evolution_api
+      DATABASE_CONNECTION_CLIENT_NAME: evolution_e2
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://evolution-cache:6379/0
+      CACHE_REDIS_PREFIX_KEY: evolution_e2
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      TELEMETRY_ENABLED: "false"
+      LOG_LEVEL: ERROR,WARN
+    networks: [channel]
+    ports:
+      - "127.0.0.1:18080:8080"
+    volumes:
+      - evolution-instances:/evolution/instances
+    depends_on:
+      evolution-db:
+        condition: service_healthy
+      evolution-cache:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/instance/fetchInstances', {headers:{apikey:process.env.AUTHENTICATION_API_KEY}}).then(async r=>{if(!r.ok||!Array.isArray(await r.json()))process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  ollama:
+    profiles: [ai]
+    image: ollama/ollama:0.17.7@sha256:0ff452f6a4c3c5bb4ab063a1db190b261d5834741a519189ed5301d50e4434d1
+    environment:
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+    networks: [app]
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+networks:
+  app:
+  channel:
+
+volumes:
+  app-db:
+  queue:
+  evolution-db:
+  evolution-cache:
+  evolution-instances:
+  documents:
+  ollama:

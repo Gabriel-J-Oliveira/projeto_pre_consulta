@@ -691,3 +691,140 @@ no contrato único aprovado. Revisão humana deve registrar revisor/data/SHA;
 CI/publicação desta PR não a substituem. Após essa aprovação, IA independente
 não depende de merge das PRs 05/06 ou de homologação/produção. D08 produtiva,
 segurança jurídica/clínica e implantação permanecem pendentes.
+
+
+## 21. Piloto WhatsApp/IA — contratos E1, 19/11/2026
+
+O solicitante aprovou nesta conversa o plano E0–E10, roteiro genérico P0–P9,
+dois esclarecimentos, fechamento com documentos pendentes, estados independentes
+e publicação/revisão versionadas. E0 foi aprovada e a autorização atual permite
+formalizar E1. Não autoriza iniciar E2 ou as integrações subsequentes.
+
+[Contratos do piloto](../contracts/pilot/README.md) especificam channel.v1,
+interview.v1, ai.v2, document.v1, outbound.v1, publication.v1, medical_review.v1 e
+evidence.v1. Há esquemas, fixtures e validação offline independente, sem dependência
+Django. ai.v1/port/fake/orquestrador e sua documentação permanecem inalterados.
+
+A implementação Django atual continua sendo a trilha simulada documentada acima.
+Nenhum motor de entrevista, transporte EvolutionAPI, modelo local, fila, upload,
+republicação ou estado novo foi ligado à aplicação em E1. Os estados e operações
+novos são especificação de alvo, não funcionalidades já disponíveis. A matriz
+distingue testes de contrato executáveis de cenários futuros de serviço/integração.
+
+## 22. Ambiente local dedicado ao piloto — E2
+
+A configuração Compose da E2 define bancos PostgreSQL, Redis, redes e volumes
+dedicados ao piloto, com portas de desenvolvimento limitadas ao computador local.
+O Django executa as mesmas migrações da aplicação existente em seu próprio banco.
+Celery fornece a infraestrutura da fila. EvolutionAPI e Ollama são serviços
+independentes e as etapas de adaptadores e processamento seguem o ROADMAP.
+O procedimento e os limites da validação ficam em [deploy](../deploy.md#12-ambiente-docker-isolado-do-piloto--e2).
+
+
+## 23. Motor da entrevista fictícia — E3
+
+O pacote preconsultas.interview persiste uma sessão de entrevista com revisão
+monotônica, cópia do roteiro generic-1 e histórico de eventos e evidências
+privadas. A sessão é vinculada à consulta. Uma coleta subsequente exige ação
+explícita e vínculo com a sessão terminal anterior. Os serviços verificam o
+escopo já existente de médico e clínica. A recepção recebe etapa, revisão e
+andamento, enquanto a simulação de falas e documentos exige médico atribuído.
+
+O aceite em P0 e a confirmação em P9 usam manifestações explícitas no
+ensaio. P2 exige início e evolução para resposta completa e a dispensa de
+P2/P3 depende de rotina confirmada. A sessão reserva no máximo dois
+esclarecimentos por pergunta e distingue envio aceito, falha antes do envio
+e resultado incerto. Mudanças concorrentes são serializadas por sessão no
+PostgreSQL e revisão anterior não autoriza nova transição.
+
+Ao apresentar P9, a sessão já tem o identificador da recapitulação gerada.
+Uma correção volta à pergunta afetada, conserva o histórico e exige apresentar
+e confirmar a nova recapitulação. O fechamento congela o snapshot, inclusive
+documentos fictícios pendentes. Entrada tardia fica no histórico privado e
+preserva a revisão do snapshot fechado.
+
+A E3 mantém estado da entrevista separado do estado operacional legado e
+do acesso clínico. Convite, apresentação, respostas e documentos são
+simulados pelos serviços internos e testes. Consulte [fluxos e estados](../contracts/pilot/FLOWS.md)
+e [procedimento de validação](../deploy.md#13-validação-do-motor-da-entrevista--e3).
+
+
+## 24. Piloto WhatsApp — E4
+
+A instância dedicada EvolutionAPI 2.3.7 recebe uma configuração de webhook
+com chave própria e endpoint na rede isolada. O adaptador aceita um único
+convite por sessão e somente respostas explícitas com o código daquela
+sessão vindas do número autorizado. A caixa de entrada registra a resposta
+normalizada e elimina duplicidades antes de responder ao provedor.
+
+O Celery consulta o PostgreSQL para localizar os trabalhos pendentes.
+O estado do envio é reservado antes da chamada externa. Repetições cabem
+somente antes da tentativa de envio e resultados incertos exigem conferência.
+O comprovante de aceite pelo provedor permite ao motor passar para
+aguardando aceite. A decisão P0 usa a resposta persistida como evidência.
+Após aceite, P1 fica pronta para apresentação. A E4 não interpreta conteúdo
+livre nem envia perguntas seguintes. [Guia de teste](../deploy.md#14-piloto-whatsapp--e4).
+
+
+## 25. Avaliação local da entrevista — E5
+
+O serviço interno `interview.evaluate_response` recebe a fala fictícia, a pergunta
+esperada e a revisão da sessão. A avaliação local usa regras determinísticas em
+P1–P8. O motor aplica as transições, preserva a fala e sua classificação no
+histórico privado e exige a participação explícita registrada em P0. A confirmação
+em P9 continua vinculada à versão apresentada da recapitulação.
+
+Respostas suficientes avançam pelo roteiro congelado. Desconhecimento e recusa
+explícitos ficam registrados como tais. Uma resposta fora do assunto retoma a
+pergunta ativa. Uma resposta parcial pode pedir o campo que falta. Os
+esclarecimentos reservados consomem um dos dois slots da pergunta quando o
+operador registra seu recibo no ensaio. Após o limite, o motor oferece uma
+decisão e aguarda a manifestação do participante. O aceite de uma resposta
+suficiente enviada espontaneamente continua possível.
+
+As regras cobrem padrões do ensaio e tratam linguagem não reconhecida como
+ambígua. O ensaio usa o serviço interno e dados fictícios, com a entrada real do
+WhatsApp mantida no fluxo de P0 validado na E4. A avaliação de modelos
+e o transporte das perguntas seguintes ficam para validação própria.
+[Procedimento de validação](../deploy.md#15-avaliação-local-da-entrevista--e5).
+
+## 26. Ensaio de modelo local — E6
+
+O ensaio do Qwen3 4B Instruct roda no Ollama da rede isolada. O avaliador recebe
+uma pergunta de `generic-1` e uma resposta fictícia por caso. Ele devolve um rótulo
+e trechos de evidência. O adaptador acrescenta os campos obrigatórios faltantes,
+a referência exata à fonte e, quando aplicável, a pergunta de retorno do roteiro.
+O par resultante passa pela validação `ai.v2`.
+
+O relatório compara classificação, intenção e ação candidata com a expectativa
+do caso. A ação fica no relatório, sem execução sobre a entrevista. O fluxo
+interno de regras da E5 e as operações do `ai.v1` permanecem em uso. O ensaio
+usa apenas mensagens fictícias e dá origem a um registro local de métricas.
+[Como executar o ensaio](../deploy.md#16-ensaio-local-de-modelo--e6).
+
+## 27. Processamento local de documentos — E7
+
+Em P7, o serviço interno registra PDFs, JPEGs e PNGs fictícios com o médico
+atribuído à consulta e a revisão atual da entrevista. A mídia é conferida pelos
+bytes. O original recebe uma referência opaca e um SHA-256 e fica no volume
+privado do piloto. O PostgreSQL registra a versão, as tentativas e os resultados
+validados pelo contrato `document.v1`.
+
+O trabalhador de documentos usa Poppler para ler texto nativo de PDFs e
+Tesseract em português para ler imagens e páginas digitalizadas. Mantém as
+páginas em ordem com referências versionadas e sinaliza o uso de OCR. Em falhas
+temporárias, duas novas tentativas podem ocorrer. Uma substituição preserva o
+original e impede que uma extração antiga se torne a atual.
+
+P9 pode confirmar a entrevista com um documento pendente. O resultado posterior
+fica disponível para consulta privada na versão vigente do documento e preserva
+o registro confirmado. O texto extraído e o relato do participante permanecem
+em registros distintos. O ponto de entrada desta etapa é o serviço interno.
+[Procedimento de validação](../deploy.md#17-processamento-local-de-documentos--e7).
+
+## 28. Continuidade para o segundo desenvolvedor
+
+O [handoff E0–E7](../contracts/pilot/HANDOFF.md) reúne os passos para obter
+a branch do PR, iniciar no ambiente mínimo, escolher o ponto de entrada da
+tarefa e carregar um novo chat de IA. Os contratos permanecem no catálogo e
+os procedimentos ficam no guia de deploy.
