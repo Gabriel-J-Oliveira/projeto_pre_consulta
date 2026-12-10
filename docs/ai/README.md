@@ -5,6 +5,13 @@ para dados fictícios. Contrato implementado para **revisão**; publicação nã
 handoff, segurança clínica ou integração real. Sem rede, LLM, WhatsApp, transcrição,
 filas, publicação, novos endpoints ou interfaces. [Handoff](handoff.md).
 
+Na consolidação PR 06 original, contrato/limites ai.v1 e port permaneceram
+INALTERADOS sobre
+`640e0350aed3878fe4171f30bdc6e9ad4658f59e`. [Handoff versionado](handoff.md)
+reúne início offline, adaptador stubado e gates humanos; [evidências integradas](../planning/PRE_AI_VALIDATION.md)
+conectam processamento à publicação/revisão da PR 05. Publicar testes não aprova
+handoff, uso real ou segurança semântica.
+
 ## Portas e responsabilidades
 
 `preconsultas.ai_provider.AIProvider` é um Protocol sem imports Django:
@@ -61,9 +68,25 @@ booleano não é inteiro; não há coerção, campos desconhecidos ou fallback d
 | input_contract/origin | `sim.v1` / `local_simulation` |
 | external_event_id | token 1..120 conforme regra de identificador |
 
-Texto não vazio significa `strip()` não vazio. NUL, controles (exceto newline,
-tab e CR em texto) e surrogates Unicode são rejeitados. Null em provenance é
-LEGADO, não ausência de autorização: backend valida consulta e aceite atual.
+Texto não vazio significa `strip()` não vazio. Em todos os campos textuais de
+requisição e resposta, são rejeitados controles C0 (`U+0000`–`U+001F`), DEL
+(`U+007F`), controles C1 (`U+0080`–`U+009F`) e surrogates (`U+D800`–`U+DFFF`).
+As únicas exceções de controle em texto são tab (`U+0009`), LF (`U+000A`) e
+CR (`U+000D`); `media.filename` rejeita também essas três exceções. Caracteres
+fora desses intervalos continuam sujeitos às demais regras existentes, sem
+remoção, normalização ou substituição automática de conteúdo.
+
+Errata de validação em revisão em `fix/ai-v1-control-characters`, sobre
+`5cc1f8b47b31583b9c9480c4f6004edabc9fc0f9`: o validador anterior aceitava
+DEL/C1 apesar da proibição normativa de controles. A correção aplica essa
+proibição existente e mantém o literal `ai.v1`, os DTOs, limites e hashes;
+não amplia a semântica nem cria outro contrato. Entrada ou saída com esses
+controles passa a ser rejeitada, inclusive na revalidação de snapshots antigos;
+dados persistidos não são alterados. A aprovação humana deve considerar o
+commit corrigido, conforme [ROADMAP](../planning/ROADMAP.md).
+
+Null em provenance é LEGADO, não ausência de autorização: backend valida consulta
+e aceite atual.
 Consentimento original da mensagem permanece na proveniência; o atual governa
 processamento. Nenhum nome/telefone/patient_id/conta/segredo vai ao provedor.
 Mídia materializada só contém referência; backend não inventa transcrição.
@@ -234,8 +257,10 @@ Unicidade de identity e execução/número e bounds de tentativa no banco.
 
 Contexto alterado enquanto provedor executa: tentativa/execução `obsolete`, resultado
 validado preservado só para auditoria, nunca atual. Perda de autorização: falha,
-resposta descartada. Mudança posterior: `current_result` revalida request/refs/output
-e marca obsolete, retorna None. Versões anteriores não são promovidas novamente.
+resposta descartada. Mudança posterior: `current_result` revalida request/refs/output.
+No fluxo legado explícito marca obsolete e retorna None; no publicado, o gate
+da PR 05 nega leitura, registra necessidade de validação e marca obsolete,
+preservando a publicação. Versões anteriores não são promovidas novamente.
 SQL/QuerySet privilegiado ainda pode alterar dados: não é WORM nem RLS produtivo.
 Locks da consulta/fontes e constraints serializam os novos serviços no PostgreSQL;
 SQLite não comprova concorrência. Escritores legados ainda merecem integração futura.

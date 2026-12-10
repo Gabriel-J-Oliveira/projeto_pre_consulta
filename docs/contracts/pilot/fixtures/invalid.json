@@ -1,0 +1,268 @@
+[
+  {
+    "id": "unknown-version",
+    "base": "ai.v2/evaluate_answer.request",
+    "changes": [
+      {
+        "path": [
+          "contract_version"
+        ],
+        "value": "ai.v999"
+      }
+    ],
+    "expected_code": "unsupported_version",
+    "pair_with": null
+  },
+  {
+    "id": "injected-actor",
+    "base": "publication.v1/publish",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "actor_id"
+        ],
+        "value": 999
+      }
+    ],
+    "expected_code": "invalid_contract",
+    "pair_with": null
+  },
+  {
+    "id": "phone-not-in-ai",
+    "base": "ai.v2/evaluate_answer.request",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "phone"
+        ],
+        "value": "fictitious-contact"
+      }
+    ],
+    "expected_code": "invalid_contract",
+    "pair_with": null
+  },
+  {
+    "id": "bool-session",
+    "base": "ai.v2/evaluate_answer.request",
+    "changes": [
+      {
+        "path": [
+          "session_id"
+        ],
+        "value": true
+      }
+    ],
+    "expected_code": "invalid_contract",
+    "pair_with": null
+  },
+  {
+    "id": "foreign-source",
+    "base": "ai.v2/evaluate_answer.request",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "sources",
+          0,
+          "session_id"
+        ],
+        "value": 999
+      }
+    ],
+    "expected_code": "invalid_provenance",
+    "pair_with": null
+  },
+  {
+    "id": "bad-context",
+    "base": "ai.v2/evaluate_answer.request",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "context_id"
+        ],
+        "value": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    ],
+    "expected_code": "context_mismatch",
+    "pair_with": null
+  },
+  {
+    "id": "invented-excerpt",
+    "base": "ai.v2/evaluate_answer.response",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "result",
+          "extracted",
+          0,
+          "text"
+        ],
+        "value": "Texto que não existe na fonte."
+      }
+    ],
+    "expected_code": "invalid_provenance",
+    "pair_with": "ai.v2/evaluate_answer.request"
+  },
+  {
+    "id": "wrong-source-version",
+    "base": "ai.v2/evaluate_answer.response",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "result",
+          "evidence",
+          0,
+          "version"
+        ],
+        "value": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    ],
+    "expected_code": "invalid_provenance",
+    "pair_with": "ai.v2/evaluate_answer.request"
+  },
+  {
+    "id": "stale-response",
+    "base": "ai.v2/evaluate_answer.response",
+    "changes": [
+      {
+        "path": [
+          "expected_revision"
+        ],
+        "value": 3
+      }
+    ],
+    "expected_code": "context_mismatch",
+    "pair_with": "ai.v2/evaluate_answer.request"
+  },
+  {
+    "id": "invented-field",
+    "base": "ai.v2/evaluate_answer.response",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "result",
+          "extracted",
+          0,
+          "key"
+        ],
+        "value": "invented_field"
+      }
+    ],
+    "expected_code": "invalid_contract",
+    "pair_with": "ai.v2/evaluate_answer.request"
+  },
+  {
+    "id": "different-question",
+    "base": "ai.v2/next_question.response",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "result",
+          "question_id"
+        ],
+        "value": "P8"
+      }
+    ],
+    "expected_code": "invalid_contract",
+    "pair_with": "ai.v2/next_question.request"
+  },
+  {
+    "id": "path-as-media",
+    "base": "document.v1/process.request",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "media",
+          "reference"
+        ],
+        "value": "../secret.pdf"
+      }
+    ],
+    "expected_code": "invalid_contract",
+    "pair_with": null
+  },
+  {
+    "id": "oversize-media",
+    "base": "document.v1/process.request",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "media",
+          "size_bytes"
+        ],
+        "value": 10485761
+      }
+    ],
+    "expected_code": "invalid_contract",
+    "pair_with": null
+  },
+  {
+    "id": "empty-success",
+    "base": "document.v1/process.result",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "pages"
+        ],
+        "value": []
+      }
+    ],
+    "expected_code": "invalid_contract",
+    "pair_with": null
+  },
+  {
+    "id": "unacknowledged-pending",
+    "base": "publication.v1/publish",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "acknowledged_documents"
+        ],
+        "value": []
+      }
+    ],
+    "expected_code": "invalid_contract",
+    "pair_with": null
+  },
+  {
+    "id": "third-clarification",
+    "base": "outbound.v1/send",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "clarification_slot"
+        ],
+        "value": 3
+      }
+    ],
+    "expected_code": "invalid_contract",
+    "pair_with": null
+  },
+  {
+    "id": "retry-unauthorized",
+    "base": "ai.v2/error",
+    "changes": [
+      {
+        "path": [
+          "data",
+          "code"
+        ],
+        "value": "unauthorized"
+      }
+    ],
+    "expected_code": "invalid_contract",
+    "pair_with": null
+  }
+]

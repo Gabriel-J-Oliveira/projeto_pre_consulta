@@ -1,0 +1,14 @@
+{
+  "base_commit": "7be9a2727666604e41f1d12a9b5de69eb1436f22",
+  "normalization": "LF line endings only",
+  "sha256_lf": {
+    "preconsultas/ai_contract.py": "24b3f63b7c7824a48e3d17eeac56e1f654c673ce5def88e28839199bb00e9ab1",
+    "preconsultas/ai_provider.py": "c0de3dcc2c4c8bfce154526952c67a5271cfd2a3471579e249b062dd656abd05",
+    "preconsultas/ai_conformance.py": "cc8479920b76812346ffeb35b782642a2d6f489eea1e37b1d342ff4f0876a249",
+    "preconsultas/ai_examples.py": "29eeadab94e7dd9d8ceaa4ef3c9f7016e93042511a3709a2001be19b7bcfc845",
+    "preconsultas/ai_orchestration.py": "416e0989a37bc7198a335ce439ca3092f4576404a457561027a5e431a99c04c9",
+    "preconsultas/test_ai_contract.py": "e7923be85c00b2311470e2e9d9d46f97dd51e11c84bd95ca5fe690120824326f",
+    "docs/ai/README.md": "957bbd18f96b86b0d90e26f2209b566868f37941038db63ceccbc5b37d41f502",
+    "docs/ai/handoff.md": "642c2dec8e8ff7f720ebcc0031678180f2f8180992b5429648615cf496c8d295"
+  }
+}

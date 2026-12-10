@@ -1,0 +1,27 @@
+# Additional network access is explicit and scoped to the E4 pilot containers.
+x-wa: &wa
+  PILOT_WA_ENABLED: "1"
+  PILOT_WA_INSTANCE: preconsulta-piloto-e4
+  PILOT_WA_API_KEY: ${E2_EVOLUTION_API_KEY:?Execute infra/e2/pilot.ps1}
+  PILOT_WA_WEBHOOK_SECRET: ${E2_WA_WEBHOOK_SECRET:?Execute infra/e2/pilot.ps1}
+
+services:
+  web:
+    networks: [app, channel]
+    environment:
+      <<: *wa
+      DJANGO_ALLOWED_HOSTS: "127.0.0.1,localhost,testserver,web"
+  worker:
+    networks: [app, channel]
+    environment:
+      <<: *wa
+    command: ["celery", "-A", "infra.e2.worker:app", "worker", "--beat", "--schedule=/tmp/preconsulta-e4-beat", "--loglevel=WARNING", "--concurrency=1", "--hostname=e2@localhost", "--without-gossip", "--without-mingle"]
+  evolution:
+    logging:
+      driver: none
+    environment:
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_LABELS: "false"

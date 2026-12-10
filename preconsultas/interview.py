@@ -1,0 +1,531 @@
+"""Internal rehearsal of the pilot interview. Transport and AI are separate stages."""
+from copy import deepcopy
+from dataclasses import dataclass
+import re
+import unicodedata
+
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
+
+from .answer_evaluation import assess
+from .models import InterviewEvent, InterviewSession
+from .pilot_contracts import PilotContractError, fingerprint, validate
+from .pilot_contracts.roster import SCRIPT, question
+from .pilot_contracts.specifications import QUESTIONS
+from .state_engine import authorized_roles, lock_scoped_consultation
+
+FINAL_STATES = {"completed", "declined", "cancelled"}
+WAITING_STATES = {"awaiting_answer", "awaiting_clarification", "awaiting_decision", "evaluating"}
+PAUSABLE_STATES = {"awaiting_acceptance", "in_progress", "awaiting_confirmation"}
+STOP_PHRASES = {"parar", "pausar", "quero parar", "quero pausar", "quero parar a entrevista"}
+ACCEPT_PHRASES = {"sim", "aceito", "sim, aceito", "concordo em participar"}
+DECLINE_PHRASES = {"não", "não aceito", "prefiro não participar"}
+CONFIRM_PHRASES = {"confirmo", "confirmo o encerramento", "sim, confirmo"}
+
+
+class InterviewError(ValidationError):
+    pass
+
+
+@dataclass(frozen=True)
+class Progress:
+    session_id: int
+    revision: int
+    state: str
+    question_id: str | None
+    question_state: str | None
+    clarification_count: int
+    recap_version: str | None
+
+
+@dataclass(frozen=True)
+class EvaluatedReply:
+    progress: Progress
+    classification: str
+    intent: str
+    prompt: str | None = None
+    prompt_kind: str | None = None
+
+
+def _require(condition, code="invalid_transition"):
+    if not condition:
+        raise InterviewError("A operação de entrevista não é válida.", code=code)
+
+
+def _text(value, limit=2000):
+    _require(type(value) is str and bool(value.strip()) and len(value) <= limit, "invalid_input")
+    _require(not any((ord(c) < 32 and c not in "\t\n\r") or 127 <= ord(c) <= 159
+                     or 0xD800 <= ord(c) <= 0xDFFF for c in value), "invalid_input")
+    return value
+
+
+def _command(value):
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split()).rstrip(".!?")
+
+
+def _actor(actor):
+    # Refresh active status even if the caller holds an old User instance.
+    if not actor or not actor.is_authenticated or actor.pk is None:
+        raise PermissionDenied
+    current = get_user_model().objects.filter(pk=actor.pk, is_active=True).first()
+    if current is None:
+        raise PermissionDenied
+    return current
+
+
+def _session(session_id, actor, *, lock=False, doctor_only=False):
+    actor = _actor(actor)
+    sessions = InterviewSession.objects.select_related("consultation")
+    if lock:
+        sessions = sessions.select_for_update(of=("self",))
+    session = sessions.filter(pk=session_id).first()
+    if session is None:
+        raise PermissionDenied
+    roles = authorized_roles(actor, session.consultation)
+    if not roles or (doctor_only and "doctor" not in roles):
+        raise PermissionDenied
+    return session, actor
+
+
+def _locked(session_id, actor, expected_revision, *, doctor_only=False):
+    session, actor = _session(session_id, actor, lock=True, doctor_only=doctor_only)
+    _require(type(expected_revision) is int and expected_revision == session.revision, "stale_revision")
+    return session, actor
+
+
+def _count(session):
+    return session.clarification_counts.get(session.current_question, 0)
+
+
+def _progress(session):
+    return Progress(session.pk, session.revision, session.state, session.current_question,
+                    session.question_state, _count(session), session.recap_version)
+
+
+def _snapshot(session):
+    """Private DTO; the public service receipts carry operational metadata only."""
+    data = {
+        "script": session.script["script"],
+        "state": session.state,
+        "resume_state": session.resume_state,
+        "current_question": session.current_question,
+        "question_state": session.question_state,
+        "clarification_count": _count(session),
+        "recap_version": session.recap_version,
+        "documents": session.documents,
+        "answers": [session.answers[key] for key in QUESTIONS if key in session.answers],
+        "closure": session.closure,
+    }
+    return validate({
+        "contract_version": "interview.v1", "operation": "snapshot",
+        "request_id": f"interview-{session.pk}-{session.revision}", "session_id": session.pk,
+        "expected_revision": session.revision, "data": data,
+    })
+
+
+def _event(session, actor, kind, *, data=None, question_id=None, late=False):
+    return InterviewEvent.objects.create(
+        session=session, actor=actor, revision=None if late else session.revision + 1,
+        kind=kind, question_id=question_id, data=data if data is not None else {},
+    )
+
+
+def _finish(session):
+    session.revision += 1
+    try:
+        _snapshot(session)
+    except PilotContractError as error:
+        raise InterviewError("A entrevista não atende ao contrato.", code=error.code) from None
+    session.save()
+    return _progress(session)
+
+
+def _reference(event):
+    return {
+        "source_id": event.pk,
+        "version": fingerprint({
+            "session_id": event.session_id, "question_id": event.question_id,
+            "revision": event.revision, "kind": event.kind, "data": event.data,
+        }),
+    }
+
+
+def _set_question(session, question_id, question_state="not_presented"):
+    session.current_question = question_id
+    session.question_state = question_state
+    session.clarification_reservation = None
+
+
+def _end(session, state):
+    session.state = state
+    session.resume_state = None
+    _set_question(session, None, None)
+    if state != "completed":
+        session.recap_version = None
+
+
+def _pause(session):
+    _require(session.state in PAUSABLE_STATES)
+    session.resume_state, session.state = session.state, "paused"
+    if session.clarification_reservation == "reserved":
+        session.clarification_reservation = None
+
+
+def _advance(session):
+    # A correction to P1 can add/remove an applicability decision without deleting a real answer.
+    for definition in session.script["questions"]:
+        key = definition["question_id"]
+        if definition["skip_rule"] != "routine_visit":
+            continue
+        answer = session.answers.get(key)
+        if session.routine_visit and answer is None:
+            session.answers[key] = {
+                "question_id": key, "outcome": "not_applicable", "text": None,
+                "references": session.answers["P1"]["references"], "reason": "Consulta de rotina confirmada.",
+            }
+        elif not session.routine_visit and answer and answer["outcome"] == "not_applicable":
+            del session.answers[key]
+    for key in QUESTIONS[1:9]:
+        if key not in session.answers:
+            session.state = "in_progress"
+            session.recap_version = None
+            _set_question(session, key)
+            return
+    session.state = "awaiting_confirmation"
+    _set_question(session, "P9")
+    session.recap_version = fingerprint({
+        "session": session.pk, "revision": session.revision + 1,
+        "script": session.script["script"], "answers": session.answers, "documents": session.documents,
+    })
+
+
+@transaction.atomic
+def create_session(consultation_id, *, actor, previous_session_id=None):
+    actor = _actor(actor)
+    case = lock_scoped_consultation(consultation_id, actor=actor, origin="local_simulation")
+    # Check current scope too, before writing under the consultation lock.
+    if not authorized_roles(actor, case):
+        raise PermissionDenied
+    previous = case.interviews.order_by("-pk").first()
+    if previous:
+        _require(previous.state in FINAL_STATES, "active_session")
+        _require(type(previous_session_id) is int and previous_session_id == previous.pk, "invalid_previous_session")
+    else:
+        _require(previous_session_id is None, "invalid_previous_session")
+    script = validate({
+        "contract_version": "interview.v1", "operation": "define", "request_id": "generic-1",
+        "session_id": None, "expected_revision": None,
+        "data": {"script": SCRIPT, "scope": "project_demo", "questions": [question(i) for i in range(10)]},
+    })["data"]
+    session = InterviewSession.objects.create(consultation=case, previous_session=previous, script=script)
+    InterviewEvent.objects.create(session=session, actor=actor, revision=0, kind="created")
+    return _progress(session)
+
+
+def progress(session_id, *, actor):
+    session, _ = _session(session_id, actor)
+    return _progress(session)
+
+
+@transaction.atomic
+def operate(session_id, *, actor, expected_revision, action, reason=None):
+    """Explicit internal operation. 'invite' and 'present' simulate channel receipts."""
+    session, actor = _locked(session_id, actor, expected_revision)
+    old_question = session.current_question
+    details = {}
+    if action == "invite":
+        _require(session.state == "created")
+        session.state = "awaiting_acceptance"
+        _set_question(session, "P0", "awaiting_answer")
+    elif action == "present":
+        _require(session.state in {"in_progress", "awaiting_confirmation"}
+                 and session.question_state == "not_presented")
+        session.question_state = "awaiting_answer"
+        if session.current_question == "P9":
+            details["recap_version"] = session.recap_version
+    elif action == "pause":
+        details["reason"] = _text(reason, 500)
+        details["released_reservation"] = session.clarification_reservation == "reserved"
+        _pause(session)
+    elif action == "resume":
+        _require(session.state == "paused")
+        details["reason"] = _text(reason, 500)
+        session.state, session.resume_state = session.resume_state, None
+    elif action == "cancel":
+        _require(session.state not in FINAL_STATES)
+        details["reason"] = _text(reason, 500)
+        _end(session, "cancelled")
+    else:
+        raise InterviewError("Operação de entrevista desconhecida.", code="invalid_input")
+    _event(session, actor, action, data=details, question_id=old_question or session.current_question)
+    return _finish(session)
+
+
+def _resolved_answer(session, outcome, text, event, reason=None, *, previous_event=None):
+    references = [_reference(event)]
+    if previous_event is not None:
+        references.append(_reference(previous_event))
+    session.answers[event.question_id] = {
+        "question_id": event.question_id, "outcome": outcome, "text": text,
+        "references": references, "reason": reason,
+    }
+
+
+def _answer_regular(session, actor, source_text, outcome, fields, routine_visit, *,
+                    classification=None, previous_event=None):
+    key = session.current_question
+    definition = session.script["questions"][int(key[1:])]
+    _require(type(fields) is dict and set(fields) <= set(definition["allowed_fields"]), "invalid_input")
+    _require(type(routine_visit) is bool and (not routine_visit or (key == "P1" and outcome == "answered")),
+             "invalid_input")
+    required = set(definition["required_fields"])
+    for value in fields.values():
+        _text(value, 500)
+    if outcome == "answered":
+        _require(required <= set(fields), "missing_required")
+    elif outcome == "partial":
+        _require(session.question_state == "awaiting_decision" and fields and not required <= set(fields))
+    elif outcome in {"unknown", "declined"}:
+        allowed = "allow_unknown" if outcome == "unknown" else "allow_decline"
+        _require(definition[allowed] and not fields, "invalid_input")
+    else:
+        raise InterviewError("Condição de resposta desconhecida.", code="invalid_input")
+    if key == "P7":
+        if session.documents:
+            _require(outcome == "answered" and fields.get("documents_decision") == "finished")
+        elif outcome == "answered":
+            _require(fields.get("documents_decision") == "none")
+    details = {
+        "source_text": source_text, "fields": fields, "outcome": outcome, "routine_visit": routine_visit,
+    }
+    if classification is not None:
+        details["classification"] = classification
+    if previous_event is not None:
+        details["previous_reference"] = _reference(previous_event)
+    event = _event(session, actor, "response", question_id=key, data=details)
+    _resolved_answer(session, outcome, source_text if outcome in {"answered", "partial"} else None, event,
+                     previous_event=previous_event)
+    if key == "P1":
+        session.routine_visit = routine_visit
+    _advance(session)
+
+
+def _commit_agreement(session, actor, source_text, accepted, channel_event_id=None):
+    details = {"source_text": source_text}
+    if channel_event_id is not None:
+        details.update(origin="whatsapp_evolution", channel_event_id=channel_event_id)
+    event = _event(session, actor, "accepted" if accepted else "declined", question_id="P0", data=details)
+    _resolved_answer(session, "answered" if accepted else "declined", source_text if accepted else None, event)
+    if accepted:
+        _advance(session)
+    else:
+        _end(session, "declined")
+    return _finish(session)
+
+
+@transaction.atomic
+def simulate_response(session_id, *, actor, expected_revision, question_id, source_text,
+                      outcome="answered", fields=None, routine_visit=False, recap_version=None):
+    """Submit explicit fictitious evidence through the assigned doctor's rehearsal."""
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+    source_text = _text(source_text)
+    command = _command(source_text)
+    if session.state == "completed":
+        _event(session, actor, "late_response", data={"source_text": source_text}, late=True)
+        return _progress(session)
+    _require(session.state in PAUSABLE_STATES)
+    if command in STOP_PHRASES:
+        released = session.clarification_reservation == "reserved"
+        _pause(session)
+        _event(session, actor, "participant_pause", question_id=session.current_question,
+               data={"source_text": source_text, "released_reservation": released})
+        return _finish(session)
+    _require(question_id == session.current_question and session.question_state in WAITING_STATES)
+    _require(session.clarification_reservation != "uncertain", "uncertain_clarification")
+    if session.clarification_reservation == "reserved":
+        session.clarification_reservation = None
+    if question_id in {"P0", "P9"}:
+        _require(outcome == "answered" and fields in (None, {}) and routine_visit is False, "invalid_input")
+    if question_id == "P0":
+        _require(command in ACCEPT_PHRASES | DECLINE_PHRASES, "explicit_acceptance_required")
+        return _commit_agreement(session, actor, source_text, command in ACCEPT_PHRASES)
+    elif question_id == "P9":
+        _require(command in CONFIRM_PHRASES, "explicit_confirmation_required")
+        _require(recap_version is not None and recap_version == session.recap_version, "stale_recap")
+        event = _event(session, actor, "confirmed", question_id="P9", data={
+            "source_text": source_text, "recap_version": recap_version,
+        })
+        _resolved_answer(session, "answered", source_text, event)
+        session.closure = {
+            "confirmed_recap_version": recap_version,
+            "confirmed_at": event.recorded_at.isoformat(),
+            "confirmation_reference": _reference(event),
+        }
+        _end(session, "completed")
+    else:
+        _answer_regular(session, actor, source_text, outcome, {} if fields is None else fields, routine_visit)
+    return _finish(session)
+
+
+@transaction.atomic
+def request_correction(session_id, *, actor, expected_revision, question_id, source_text):
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+    _require(session.state == "awaiting_confirmation" and session.question_state == "awaiting_answer")
+    _require(question_id in QUESTIONS[1:9] and question_id in session.answers, "invalid_input")
+    _require(session.answers[question_id]["outcome"] != "not_applicable", "invalid_input")
+    old_answer = session.answers.pop(question_id)
+    _event(session, actor, "correction_requested", question_id=question_id, data={
+        "source_text": _text(source_text), "previous": old_answer, "recap_version": session.recap_version,
+    })
+    session.state = "in_progress"
+    session.recap_version = None
+    _set_question(session, question_id)
+    return _finish(session)
+
+
+def _partial_evidence(session):
+    if session.current_question not in {"P2", "P5"}:
+        return None
+    events = session.events.filter(question_id=session.current_question)
+    boundary = events.filter(kind__in=("response", "correction_requested")).order_by("-pk").first()
+    if boundary is not None:
+        events = events.filter(pk__gt=boundary.pk)
+    return events.filter(kind="response_evaluated", data__classification="partial").exclude(
+        data__fields={},
+    ).order_by("-pk").first()
+
+
+@transaction.atomic
+def evaluate_response(session_id, *, actor, expected_revision, question_id, source_text, recap_version=None):
+    """Apply a free-text answer in the fictitious pilot using the local evaluator."""
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+    source_text = _text(source_text)
+    command = _command(source_text)
+    if session.state == "completed" or command in STOP_PHRASES or question_id in {"P0", "P9"}:
+        progress = simulate_response(
+            session_id, actor=actor, expected_revision=expected_revision, question_id=question_id,
+            source_text=source_text, recap_version=recap_version,
+        )
+        intent = "stop" if progress.state == "paused" else "decline" if progress.state == "declined" else "answer"
+        return EvaluatedReply(progress, "sufficient", intent)
+
+    _require(session.state == "in_progress" and question_id == session.current_question
+             and session.question_state in WAITING_STATES - {"evaluating"})
+    participation = session.answers.get("P0", {})
+    _require(participation.get("outcome") == "answered" and participation.get("references"),
+             "explicit_acceptance_required")
+    _require(session.clarification_reservation != "uncertain", "uncertain_clarification")
+    # A fresh answer supersedes a proposal that has not been sent.
+    session.clarification_reservation = None
+    definition = session.script["questions"][int(question_id[1:])]
+    previous_event = _partial_evidence(session)
+    previous = previous_event.data["fields"] if previous_event is not None else {}
+    result = assess(definition, source_text, command, previous, has_documents=bool(session.documents))
+    prompt = prompt_kind = None
+
+    if result.intent in {"unknown", "decline"} or result.classification == "sufficient":
+        outcome = {"unknown": "unknown", "decline": "declined"}.get(result.intent, "answered")
+        fields = result.fields
+        carried = outcome == "answered" and bool(previous.keys() - fields.keys())
+        if carried:
+            fields = previous | fields
+        _answer_regular(
+            session, actor, source_text, outcome, fields, result.routine_visit,
+            classification=result.classification, previous_event=previous_event if carried else None,
+        )
+    else:
+        if _count(session) < definition["clarification_limit"]:
+            session.clarification_reservation = "reserved"
+            prompt, prompt_kind = result.clarification, "clarification"
+        else:
+            session.question_state = "awaiting_decision"
+            if question_id == "P7" and session.documents:
+                prompt = "Você pode confirmar o fim do envio de documentos ou pedir uma pausa."
+            else:
+                prompt = "Você pode informar que não sabe, preferir não responder ou pedir uma pausa."
+            prompt_kind = "decision"
+        _event(session, actor, "response_evaluated", question_id=question_id, data={
+            "source_text": source_text, "classification": result.classification, "fields": result.fields,
+            "prompt": prompt, "prompt_kind": prompt_kind,
+        })
+    return EvaluatedReply(_finish(session), result.classification, result.intent, prompt, prompt_kind)
+
+
+@transaction.atomic
+def clarify(session_id, *, actor, expected_revision, action):
+    """Track a slot and a simulated send receipt. No evaluator or dispatcher runs here."""
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+    _require(session.state == "in_progress"
+             or (session.state == "paused" and session.resume_state == "in_progress"
+                 and action in {"accepted", "not_sent"} and session.clarification_reservation == "uncertain"))
+    reservation = session.clarification_reservation
+    count = _count(session)
+    details = {"slot": count + 1}
+    if action in {"reserve", "decision"}:
+        _require(session.question_state in WAITING_STATES - {"awaiting_decision"} and reservation is None)
+        if action == "reserve":
+            _require(count < 2, "clarification_limit")
+            session.clarification_reservation = "reserved"
+        else:
+            _require(count == 2, "clarification_limit")
+            session.question_state = "awaiting_decision"
+            details = {}
+    elif action == "uncertain":
+        _require(reservation == "reserved")
+        session.clarification_reservation = "uncertain"
+    elif action in {"accepted", "not_sent"}:
+        _require(reservation is not None)
+        session.clarification_reservation = None
+        if action == "accepted":
+            session.clarification_counts[session.current_question] = count + 1
+            session.question_state = "awaiting_clarification"
+    else:
+        raise InterviewError("Operação de esclarecimento desconhecida.", code="invalid_input")
+    _event(session, actor, f"clarification_{action}", question_id=session.current_question, data=details)
+    return _finish(session)
+
+
+@transaction.atomic
+def add_demo_document(session_id, *, actor, expected_revision, document_id, version):
+    """Associate a fictitious document already marked as processing."""
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+    _require(session.state == "in_progress" and session.current_question == "P7"
+             and session.question_state in WAITING_STATES)
+    _require(type(document_id) is int and type(version) is str and re.fullmatch(r"[0-9a-f]{64}", version),
+             "invalid_input")
+    _require(not any(doc["document_id"] == document_id for doc in session.documents), "duplicate_document")
+    document = {"document_id": document_id, "version": version, "status": "processing"}
+    session.documents.append(document)
+    _event(session, actor, "document_pending", question_id="P7", data=deepcopy(document))
+    return _finish(session)
+
+
+
+
+@transaction.atomic
+def evaluation_state(session_id, *, actor, expected_revision, action):
+    """Mark evaluation in flight or record a technical failure in the rehearsal."""
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+    _require(session.state == "in_progress" and session.clarification_reservation is None)
+    if action == "begin":
+        _require(session.question_state in {"awaiting_answer", "awaiting_clarification"})
+        session.question_state = "evaluating"
+    elif action == "failed":
+        _require(session.question_state == "evaluating")
+        session.question_state = "awaiting_clarification" if _count(session) else "awaiting_answer"
+    else:
+        raise InterviewError("Operação de avaliação desconhecida.", code="invalid_input")
+    _event(session, actor, f"evaluation_{action}", question_id=session.current_question)
+    return _finish(session)
+
+
+
+
+@transaction.atomic
+def record_whatsapp_agreement(session_id, *, actor, expected_revision, source_text, accepted, channel_event_id):
+    """Apply an explicit P0 decision from the authenticated, persisted pilot inbox."""
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+    _require(session.state == "awaiting_acceptance" and session.current_question == "P0"
+             and session.question_state == "awaiting_answer")
+    return _commit_agreement(session, actor, _text(source_text), accepted, channel_event_id)

@@ -96,7 +96,7 @@ python manage.py showmigrations preconsultas --plan
 python manage.py migrate
 ```
 
-Migrações de domínio nesta branch PR 05: `0001`–`0010`; não apagar, renumerar, fazer
+Migrações de domínio nesta branch PR 06: `0001`–`0010`; não apagar, renumerar, fazer
 `--fake` ou reiniciar o histórico. PR 00 não cria/aplica migração. SQLite usa
 `db.sqlite3` da cópia atual; transferência de dados para PostgreSQL não é
 automática nem está aprovada como operação desta preparação.
@@ -190,7 +190,8 @@ inicial e correções concorrentes; ignorados no SQLite, não confundir com apro
 Publicação obsoleta é preservada/bloqueada; marca momento/usuário de necessidade
 de validação e execução obsolete. Nenhuma mudança de estado ou republicação automática.
 
-Smokes médicos opt-in reutilizam scripts existentes com Node/Playwright/Edge:
+Smokes opt-in reutilizam scripts existentes com Node/Playwright e navegador
+previamente instalado; configuração detalhada na seção 6:
 
 ```powershell
 python manage.py test preconsultas.visual_smoke
@@ -199,11 +200,12 @@ python manage.py test preconsultas.visual_smoke
 Esse módulo NÃO é descoberto pela suíte padrão/CI. StaticLiveServerTestCase cria
 banco temporário e porta livre (não 8000/8001); credencial aleatória só no processo
 de teste, sem imprimir/salvar segredo ou credencial padrão. Executa dashboard_smoke,
-browser_smoke e publication_smoke em desktop/mobile; seed/feedback/correção somente
+browser_smoke, publication_smoke (inclusive obsolescência), reception_smoke,
+permissions_smoke e patient_registration_smoke em desktop/mobile; seed/feedback/correção somente
 no banco TEMPORÁRIO. Capturas de dados fictícios em subdiretórios UUID de artifacts/
 ignorados; não incluir no commit. Node deve resolver Playwright instalado (NODE_PATH
-do runtime local se necessário); não é nova dependência da aplicação/CI. Referência
-Windows de Edge permanece a dos smokes existentes. Nenhum servidor preservado é parado.
+do runtime local se necessário); não é nova dependência da aplicação/CI. Nenhum
+servidor preservado é parado. PR 06 não acrescenta migração nem altera schema ai.v1.
 
 ### Simulador de ingestão — somente banco fictício isolado
 
@@ -260,6 +262,7 @@ No ambiente configurado de desenvolvimento/teste, nunca com conexão de produç�
 ```powershell
 python manage.py check
 python manage.py makemigrations --check --dry-run
+python manage.py migrate --plan
 python manage.py test
 ```
 
@@ -267,16 +270,61 @@ Django usa banco temporário no backend escolhido. Não apontar o teste para um
 banco de validação como `TEST.NAME`, nem usar `--keepdb` sobre dados preservados.
 No PostgreSQL, o usuário de teste precisa poder criar o banco de teste.
 
-Smokes existentes, opcionais nesta PR documental: `browser_smoke.cjs`,
-`dashboard_smoke.cjs`, `reception_smoke.cjs`, `permissions_smoke.cjs` e
-`patient_registration_smoke.cjs`. Requerem Node/Playwright e Edge no caminho
-atualmente fixado pelos scripts. Não constituem smokes portáveis de deploy.
-Forneça `SMOKE_BASE_URL`, `SMOKE_USERNAME`, `SMOKE_PASSWORD` apenas no ambiente,
-sem imprimir valores; use conta já configurada e perfil apropriado. O smoke de
-permissões usa `SMOKE_ROLE`; o de pacientes exige os campos `SMOKE_PATIENT_*`,
-`SMOKE_DOCTOR_ID` e `SMOKE_CLINIC_ID` documentados no próprio script. O smoke de
-pré-consulta registra interações demonstrativas; não rodá-lo indiscriminadamente
-sobre o banco de validação. Registre scripts realmente executados no ROADMAP.
+### E2E de backend e contrato offline
+
+```powershell
+python manage.py test preconsultas.test_pre_ai_integration
+python -S -m preconsultas.ai_examples
+```
+
+O E2E usa cadastro HTTP, consentimento/estados/ingestão/proveniência, três operações
+fake, publicação e revisão. Sem migração no DB preservado, estado forçado no caminho
+positivo ou serviço externo. Dois novos ensaios concorrentes exigem PostgreSQL;
+os dez anteriores permanecem. SQLite aprovado não comprova serialização de linhas.
+O comando com -S usa apenas biblioteca padrão e fixtures, sem Django/.env/DB.
+Início do adaptador stubado e fronteiras: [handoff](ai/handoff.md).
+
+### Smokes isolados, desktop/mobile
+
+Requerem Node e Playwright já disponíveis; não fazem npm install, download de
+navegadores ou alteração de configurações pessoais automaticamente. O runner
+`python manage.py test preconsultas.visual_smoke` usa DB temporário/porta livre
+e cria senha aleatória somente em memória/processo de teste. Executa seis scripts
+reutilizados, oito invocações incluindo perfis recepção/admin e caso obsoleto.
+Não exige conta padrão nem lê senha de conta local. Capturas UUID em artifacts/
+ficam ignoradas pelo Git. Não rodar scripts mutantes contra DB preservado.
+
+Seleção centralizada em `scripts/smoke_browser.cjs`, nesta ordem:
+
+1. `SMOKE_BROWSER_PATH`: caminho ABSOLUTO de um navegador existente.
+2. OU `SMOKE_BROWSER_CHANNEL`: `chromium`, `chrome` ou `msedge`. Não combinar
+   caminho e canal. Chromium deve estar provisionado; Chrome/Edge são canais locais.
+3. Sem seleção explícita: Chromium do Playwright se instalado; depois Edge em
+   dois caminhos Windows conhecidos. Sem fallback silencioso se a opção explícita falhar.
+
+Se nenhum existir, o smoke falha com diagnóstico e NÃO conta como aprovado.
+Não baixar browser automaticamente para resolver a falha. Em outras plataformas,
+use Chromium já disponível ou seleção explícita; disponibilidade não é presumida.
+`SMOKE_NODE_BINARY` pode apontar ao executável Node; alternativamente use PATH.
+`NODE_PATH` é opcional para localizar Playwright previamente instalado fora do
+projeto. Nenhum caminho de runtime pessoal é distribuído como configuração padrão.
+
+```powershell
+node --test scripts/smoke_browser.test.cjs
+python manage.py test preconsultas.visual_smoke
+```
+
+Oito testes Node verificam seleção/erros sem navegador. São diferentes de executar
+smokes reais. Invocação direta de scripts exige `SMOKE_BASE_URL`, `SMOKE_USERNAME`,
+`SMOKE_PASSWORD` no ambiente e pasta artifacts/ existente no diretório de execução;
+prefira o runner isolado. Não imprimir credenciais. `permissions_smoke` usa
+`SMOKE_ROLE`; `patient_registration_smoke` usa `SMOKE_PATIENT_*`, `SMOKE_DOCTOR_ID`
+e `SMOKE_CLINIC_ID`. O runner preenche tudo com fixtures locais temporárias.
+`publication_smoke` usa `SMOKE_CASE_SLUG`; modo obsoleto usa `SMOKE_EXPECT_STALE=1`
+e `SMOKE_SOURCE_KEY` após materialização legítima de fonte adicional pelo runner.
+
+Evidências por cenário: [validação pré-IA](planning/PRE_AI_VALIDATION.md).
+Capturas inspecionadas não são homologação clínica nem produtiva.
 
 ## 7. CI existente e gates propostos
 
@@ -289,6 +337,11 @@ A CI não faz deploy, smoke browser, backup/restore ou validação de HTTPS. PR 
 inclui dois ensaios concorrentes de domínio no PostgreSQL; isso não constitui
 teste de carga nem validação completa de produção. Check aprovado não comprova
 prontidão para dados reais.
+Na PR 06, a suíte padrão inclui o E2E e doze testes de concorrência PostgreSQL
+(dez anteriores + dois novos). Smokes permanecem opt-in LOCAIS: workflow não
+provisiona Node/Playwright/browser. Não foi adicionado gate dependente de browser
+ausente nem workflow manual não validado. Um job visual futuro exige navegador
+explicitamente provisionado e validação própria; helper já suporta Chromium.
 Publicação da PR 00 autorizada após revisão local; resultados da CI da entrega
 serão registrados no ROADMAP, sem inferir aprovação da configuração do workflow.
 Evidência histórica da base e resultados locais ficam no [ROADMAP](planning/ROADMAP.md).
@@ -338,3 +391,251 @@ Atualizar dependências/variáveis/procedimentos quando mudarem, segundo a
 [política de contribuição](../CONTRIBUTING.md). Registrar sempre no ROADMAP
 o que foi executado, em qual backend/SHA, resultados e limitações; separar
 planejamento de infraestrutura efetivamente provisionada.
+
+
+## 11. Especificação offline E1 do novo piloto — 19/11/2026
+
+O pacote preconsultas.pilot_contracts usa apenas biblioteca padrão e não está
+conectado a settings, URLs, models ou serviços da aplicação. Não requer .env,
+banco ou rede. [Uso offline e exportação explícita](contracts/pilot/README.md#uso-offline)
+e [cenários](contracts/pilot/SCENARIOS.md) documentam os comandos específicos.
+
+requirements.txt, seleção de banco, configurações existentes e migrações não
+mudaram. A suíte Django continua usando o procedimento desta referência.
+Nenhuma instalação, Docker Compose ou integração foi executada em E1.
+EvolutionAPI v2.3.7 e Celery/Redis são decisões para a futura preparação E2;
+imagem/digest, compatibilidade e pins completos serão verificados nessa etapa.
+
+## 12. Ambiente Docker isolado do piloto — E2
+
+Use o checkout de trabalho do piloto no Docker Desktop para Windows, com
+contêineres Linux. O projeto Compose se chama preconsulta-e2. Antes de baixar
+imagens, confira o espaço livre no disco que armazena a imagem do Docker
+(Configurações → Resources → Advanced). Para usar a GPU
+NVIDIA no contêiner do Ollama, o Docker Desktop precisa do backend WSL 2.
+
+~~~powershell
+.\infra\e2\pilot.ps1 -Action up
+.\infra\e2\pilot.ps1 -Action check
+.\infra\e2\pilot.ps1 -Action status
+~~~
+
+O primeiro comando gera quatro credenciais aleatórias em .env.e2.local,
+ignorado pelo Git, e constrói a imagem da aplicação. Guarde o arquivo junto
+dos volumes deste ambiente. Ele permanece em uso nas próximas inicializações.
+As migrações existentes são aplicadas por um serviço de execução única no
+PostgreSQL da E2. A suíte cria e descarta um banco de teste separado nesse
+PostgreSQL. O comando check usa os nomes padrão dos cookies apenas no processo
+da suíte, conforme os testes existentes. A configuração nativa do Django continua
+em sua própria pasta.
+
+| Serviço | Acesso e persistência |
+| --- | --- |
+| Django | http://127.0.0.1:18000/accounts/login/ |
+| EvolutionAPI 2.3.7 | http://127.0.0.1:18080/, com chave gerada para a E2 |
+| PostgreSQL 17.11 da aplicação | Rede app, banco e volume próprios |
+| PostgreSQL 15.18 da EvolutionAPI | Rede channel, banco e volume próprios |
+| Celery 5.7.0 e Redis 7.4.9 | Rede app, Redis próprio com AOF |
+| Cache Redis 7.4.9 da EvolutionAPI | Rede channel, volume próprio |
+| Armazenamento de documentos | Volume privado documents em /var/lib/preconsulta/documents |
+| Ollama 0.17.7 | Perfil opcional ai, acessível por nome de serviço na rede app |
+
+A E2 abre a tela de login com banco novo. O ambiente usa apenas os serviços
+do Compose e a cópia de trabalho. As duas portas publicadas estão vinculadas
+a 127.0.0.1. O Compose reserva redes e volumes com seu próprio nome e a imagem
+da aplicação é construída uma vez para web, migrador e worker. As imagens
+externas são fixadas por versão e digest. As dependências Python adicionais e
+transitivas desta imagem ficam fixadas em infra/e2/requirements.txt.
+
+Para subir também o servidor de modelos com acesso à GPU:
+
+~~~powershell
+.\infra\e2\pilot.ps1 -Action up -Ai -Gpu
+.\infra\e2\pilot.ps1 -Action status -Ai -Gpu
+~~~
+
+Use -Ai sozinho para executar o Ollama em CPU. A E2 testa a disponibilidade
+do servidor e da GPU. Seleção, download e avaliação do modelo ficam na E6.
+O worker Celery disponibiliza a infraestrutura da fila. O adaptador e o
+pareamento da conta do WhatsApp ficam na E4.
+
+Para suspender os contêineres mantendo os volumes:
+
+~~~powershell
+.\infra\e2\pilot.ps1 -Action stop
+~~~
+
+Use -Action restart com os mesmos parâmetros -Ai/-Gpu usados na inicialização
+para reiniciar o ambiente desejado. A reinicialização preserva os volumes.
+Os documentos conceituais do piloto estão em
+[contratos e cenários da E1](contracts/pilot/README.md).
+
+Referências técnicas:
+- [EvolutionAPI 2.3.7](https://github.com/evolution-foundation/evolution-api/releases/tag/2.3.7)
+- [Celery 5.7](https://docs.celeryq.dev/en/stable/history/whatsnew-5.7.html)
+- [GPU no Docker Desktop para Windows](https://docs.docker.com/desktop/features/gpu/)
+- [Ollama em Docker](https://docs.ollama.com/docker)
+
+
+## 13. Validação do motor da entrevista — E3
+
+No checkout do piloto, suba a cópia isolada e rode a suíte de regressão:
+
+~~~powershell
+.\infra\e2\pilot.ps1 -Action up -Ai -Gpu
+.\infra\e2\pilot.ps1 -Action check -Ai -Gpu
+~~~
+
+O migrador do Compose aplica 0011_interview_engine apenas ao PostgreSQL da
+aplicação do piloto. A migração cria duas tabelas e suas restrições, sem
+preencher dados existentes. O comando check exercita o roteiro fictício em
+banco temporário, inclusive a concorrência no PostgreSQL. Os acessos usados
+pelos testes são temporários e o banco do portal não recebe os casos de teste.
+
+O roteiro é validado pelos testes de serviço. A tela de login e os painéis
+existentes continuam disponíveis no ambiente da E2. Um roteiro visível no
+portal, pareamento de WhatsApp e processamento de documentos pertencem aos
+incrementos próprios.
+
+
+## 14. Piloto WhatsApp — E4
+
+No checkout isolado, habilite a extensão do Compose e prepare a instância
+preconsulta-piloto-e4:
+
+~~~powershell
+.\infra\e2\pilot.ps1 -Action up -Ai -Gpu -WhatsApp
+.\infra\e2\pilot.ps1 -Action wa-configure
+.\infra\e2\pilot.ps1 -Action wa-status
+~~~
+
+O Compose gera uma chave de webhook nesta cópia e liga somente web e worker à
+rede da EvolutionAPI. O comando de configuração cadastra o callback interno
+com autenticação própria. A versão 2.3.7 aceita cabeçalhos no cadastro do evento.
+Veja o [código oficial da versão](https://github.com/evolution-foundation/evolution-api/blob/2.3.7/src/api/integrations/event/webhook/webhook.controller.ts).
+
+Com o telefone dedicado do piloto em mãos, gere um QR novo:
+
+~~~powershell
+.\infra\e2\pilot.ps1 -Action wa-pair
+~~~
+
+Abra artifacts/e4-pareamento.png imediatamente. No telefone dedicado use
+**WhatsApp → Aparelhos conectados → Conectar um aparelho** e escaneie o QR.
+Se expirar, gere outro. O arquivo fica em uma pasta ignorada pelo Git.
+A opção wa-status deve mostrar open antes de enviar o convite.
+
+Em um PowerShell interativo, use um segundo número autorizado para o piloto:
+
+~~~powershell
+.\infra\e2\pilot.ps1 -Action wa-invite
+.\infra\e2\pilot.ps1 -Action wa-result
+~~~
+
+O número é informado no terminal com entrada oculta, no formato internacional
+com DDI e DDD. Confirme ENVIAR para criar um único convite. No aparelho que
+recebeu o convite, responda exatamente ACEITO ou RECUSO seguido do código
+mostrado na própria mensagem. O resultado mostra o estado do convite e a
+manifestação. accepted significa aceite pelo provedor para envio. A resposta
+aplicada comprova a chegada do código ao aparelho e a volta do evento.
+
+Se houver resultado incerto, consulte o aparelho antes de qualquer nova
+tentativa. A fila mantém o registro e evita novo envio automático. O comando
+de demonstração bloqueia um segundo convite para o mesmo ensaio.
+
+A E4 usa apenas um convite e a decisão do P0. O aceite posiciona a sessão em P1.
+Reserve a conta e os números para o piloto com dados fictícios. Use
+-WhatsApp ao reiniciar ou conferir a instalação para manter a configuração
+do canal:
+
+~~~powershell
+.\infra\e2\pilot.ps1 -Action check -Ai -Gpu -WhatsApp
+~~~
+
+O Compose versionado usa a imagem oficial fixada da Evolution API. O ensaio
+real concluído em 29/11/2026 usou uma imagem local da mesma versão com ajustes
+no Baileys para pareamento e recepção. O registro documenta as propostas
+testadas e o resultado. O override e a imagem ajustada ficaram no ambiente
+do ensaio. Em um checkout novo, os testes automatizados validam o conector
+com eventos fictícios e o ensaio com aparelhos deve ser repetido para confirmar
+a compatibilidade da imagem instalada.
+[Histórico do ensaio](planning/ROADMAP.md#20-e4--convite-e-resposta-inicial-pelo-whatsapp--20112026).
+
+## 15. Avaliação local da entrevista — E5
+
+No PostgreSQL do piloto, os testes usam consultas e respostas fictícias
+num banco temporário. O comando abaixo exercita o motor E5 com o roteiro
+P0–P9, o retorno à pergunta ativa e o limite de esclarecimentos.
+
+~~~powershell
+docker --context desktop-linux exec preconsulta-e2-web-1 python manage.py test preconsultas.test_answer_evaluation --noinput
+~~~
+
+O ponto de entrada é `preconsultas.interview.evaluate_response`, disponível no
+shell Django com um médico ativo atribuído à consulta fictícia, ID da sessão,
+pergunta atual já apresentada e revisão esperada. O resultado inclui o estado e,
+quando necessário, um texto de esclarecimento ou de decisão. Para confirmar a
+apresentação de um esclarecimento no ensaio, chame `interview.clarify` com
+`action="accepted"` e a revisão devolvida pela avaliação. Use `not_sent` quando
+a apresentação falhar de forma conhecida. Esta operação é interna. O teste real
+por WhatsApp usa o caminho P0 da E4.
+
+## 16. Ensaio local de modelo — E6
+
+No checkout isolado, mantenha o Docker Desktop em execução. O volume do
+Ollama guarda o modelo baixado. Na GTX 1650 Ti usada no ensaio, o
+complemento GPU da E6 seleciona CUDA 12 e desativa Flash Attention.
+Se o portal já estiver ativo, a operação abaixo só ajusta o Ollama.
+
+~~~powershell
+docker --context desktop-linux compose -p preconsulta-e2 --env-file .env.e2.local -f compose.e2.yaml -f compose.e2.gpu.yaml -f compose.e6.gpu.yaml --profile ai up -d --no-deps ollama
+docker --context desktop-linux exec preconsulta-e2-ollama-1 ollama pull qwen3:4b-instruct-2507-q4_K_M
+~~~
+
+Construa a imagem Django da cópia isolada e rode o ensaio num contêiner
+descartável. Os dados de entrada são fixos e fictícios. O ensaio usa a
+rede interna para chamar o Ollama. A saída JSON Lines contém o digest,
+o resultado por caso e as métricas do lote.
+
+~~~powershell
+docker --context desktop-linux compose -p preconsulta-e2 --env-file .env.e2.local -f compose.e2.yaml build web
+docker --context desktop-linux compose -p preconsulta-e2 --env-file .env.e2.local -f compose.e2.yaml run --rm --no-deps -T web python -B -S -m preconsultas.pilot_model_benchmark
+~~~
+
+Para medir uma partida fria separadamente, descarregue esse modelo do
+Ollama antes da execução. Um resultado rejeitado pelo contrato é
+registrado como falha do ensaio e não produz ação na entrevista.
+
+## 17. Processamento local de documentos — E7
+
+O Compose isolado inclui o trabalhador `document-worker` na fila
+`pilot_documents`, com um processo. O worker principal agenda a consulta da
+fila a cada cinco segundos. O volume privado `documents` é compartilhado com
+o Django e o trabalhador. A migração `0013_pilot_documents` cria as tabelas
+de documentos, versões e tentativas no banco do piloto.
+
+Com o piloto iniciado pela configuração isolada habitual, rode os testes com
+PDFs e imagens gerados a partir de texto fictício. O Django usa um banco
+temporário para o teste.
+
+~~~powershell
+docker --context desktop-linux exec preconsulta-e2-web-1 python manage.py test preconsultas.test_pilot_documents --noinput
+docker --context desktop-linux exec preconsulta-e2-document-worker-1 celery -A infra.e2.worker:app inspect --timeout=5 --destination=documents@localhost active_queues
+~~~
+
+Para o ensaio no shell Django, use uma sessão fictícia em P7, com a pergunta
+já apresentada e o médico atribuído. Com o arquivo fictício aberto em modo
+binário dentro do contêiner, chame `preconsultas.pilot_documents.register_document`
+com o ID da sessão, `actor`, a `expected_revision` atual, `upload`,
+`filename` e `declared_type`. O recibo traz o `document_id`. Consulte a
+versão vigente e o resultado com `read_document(session_id, document_id,
+actor=actor)`. Para substituir em P7 ou após a conclusão, passe também o
+`document_id` à função de registro.
+
+O piloto aceita arquivos de até 10 MiB, PDFs de até 50 páginas, imagens de
+até 16 milhões de pixels e texto de até 8000 caracteres por página. PDF
+protegido, arquivo inválido e página ilegível retornam erro explícito. Cada
+tentativa tem prazo de 180 segundos, com repetição apenas em falha transitória
+e intervalos de 5 e 30 segundos antes das próximas tentativas. O resultado
+final mantém escopo privado e o status após P9 é consultado na versão do
+documento. Use apenas dados e arquivos fictícios no ensaio.
