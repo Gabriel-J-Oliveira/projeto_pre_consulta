@@ -114,6 +114,15 @@ def register_document(session_id, *, actor, expected_revision, upload, filename,
             )
             if not late:
                 interview._finish(session)
+            elif session.state == "completed":
+                # The replacement is durable and current before E8 invalidates any
+                # candidate/publication. The session row was locked first above.
+                from .pilot_publication import record_document_change_locked
+                record_document_change_locked(
+                    session, version,
+                    result_version=fingerprint({"document_version": version.version, "state": version.state}),
+                    source_ids=[version.pk], change_type="replaced",
+                )
             return _document_reference(version)
     except Exception:
         if path is not None:
@@ -221,6 +230,14 @@ def _finish_attempt(session, version, attempt, result, transient):
     )
     if not late:
         interview._finish(session)
+    elif session.state == "completed":
+        # Invalidation is committed atomically with the persisted result and its
+        # E7 event, including a terminal failure that changes acknowledged gaps.
+        from .pilot_publication import record_document_change_locked
+        record_document_change_locked(
+            session, version, result_version=attempt.result_version,
+            source_ids=[attempt.pk], change_type="added",
+        )
 
 
 @transaction.atomic

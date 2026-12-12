@@ -79,6 +79,8 @@
                   Abrir pré-consulta
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
                 </a>
+              {% elif next_appointment.pilot_publication_url %}
+                <a class="open-button" href="{{ next_appointment.pilot_publication_url }}">Publicação e revisão do piloto</a>
               {% elif next_appointment.publish_execution_id %}
                 <span class="no-action">Síntese técnica disponível; publique na agenda abaixo.</span>
               {% else %}
@@ -193,6 +195,10 @@
                     </a>
                   {% elif appointment.can_open %}
                     <span class="featured-note">Em destaque acima</span>
+                  {% elif appointment.pilot_publication_url %}
+                    <a href="{{ appointment.pilot_publication_url }}" aria-label="Abrir publicação e revisão do piloto de {{ appointment.patient.name }}">
+                      Publicação e revisão do piloto
+                    </a>
                   {% elif appointment.publish_execution_id %}
                     <form method="post" action="{% url 'preconsultas:publish' appointment.slug %}">
                       {% csrf_token %}

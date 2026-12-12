@@ -639,3 +639,41 @@ tentativa tem prazo de 180 segundos, com repetição apenas em falha transitóri
 e intervalos de 5 e 30 segundos antes das próximas tentativas. O resultado
 final mantém escopo privado e o status após P9 é consultado na versão do
 documento. Use apenas dados e arquivos fictícios no ensaio.
+
+## 18. Publicação e revisão médica — E8
+
+O painel versionado fica em `/medico/piloto/sessoes/<session_id>/publicacao/`.
+O link aparece na agenda do médico para uma entrevista P9 concluída. O acesso
+confere usuário ativo, cadastro médico atribuído, clínica vinculada e consulta;
+recepção, `staff`/superusuário sem vínculo e acesso direto fora do escopo recebem
+bloqueio no servidor. POSTs têm CSRF. A página permite gerar/atualizar candidato,
+reconhecer lacunas, publicar, iniciar/concluir revisão, registrar correção e retirar.
+
+A migração aditiva `0014_e8_publication_review` contém os snapshots, evidências,
+versões e eventos do fluxo E8. Em um ambiente isolado, o runner de testes cria um
+banco temporário e aplica a migração automaticamente:
+
+~~~powershell
+python manage.py check
+python manage.py makemigrations --check --dry-run
+python manage.py test preconsultas.test_pilot_publication --noinput
+python manage.py test --noinput
+~~~
+
+Para comprovar PUB-07/08, configure uma instância PostgreSQL **descartável e
+separada** conforme as variáveis já documentadas para o backend local e execute
+os mesmos testes nessa configuração. As corridas são ignoradas em SQLite; um
+resultado SQLite não comprova concorrência PostgreSQL. Não aponte os testes ao
+banco da aplicação em execução. Não execute `migrate`, `load_demo`, reinicialize
+Compose ou altere os dados E2 preservados para revisar a E8.
+
+`publication.v1`, `medical_review.v1` e `evidence.v1` são validados no serviço
+`preconsultas.pilot_publication`; seus recibos e eventos ficam no histórico E8.
+As ações são explícitas e internas. Não há chamada a IA, WhatsApp, transcrição,
+serviço externo ou envio de mensagem. Uma publicação parcial mantém o sinalizador
+parcial mesmo após reconhecimento de falha. Evidência material posterior invalida
+a versão corrente e exige novo candidato/republicação; a interface não apresenta
+conteúdo obsoleto/retirado como publicação atual. Correções são vinculadas a uma
+revisão e preservam snapshot, origem e valor original. A comparação de respostas
+com documentos é lado a lado e requer avaliação médica; não há detector semântico
+automático de divergências.

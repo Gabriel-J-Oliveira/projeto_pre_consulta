@@ -17,6 +17,7 @@ from .demo_media import DEMO_MEDIA_FILES
 from .permissions import doctor_for, doctor_consultations, reception_clinics
 from .clinical_access import require_clinical, clinical_guard
 from .publication import PublicationError, publication_candidate, publish_consultation, review_action
+from . import pilot_publication as pilot_publication_service
 from .forms import (
     CorrectionForm,
     DoctorNoteForm,
@@ -32,6 +33,7 @@ from .models import (
     OperationalEvent,
     SourceItem,
     SummaryItem,
+    InterviewSession,
 )
 
 
@@ -105,6 +107,15 @@ def _decorate_appointment(consultation, today=None, actor=None):
         reverse("preconsultas:demo") if consultation.slug == DEMO_SLUG
         else reverse("preconsultas:detail", args=[consultation.slug])
     )
+    consultation.pilot_publication_url = None
+    if actor is not None:
+        completed_session = InterviewSession.objects.filter(
+            consultation=consultation, state="completed",
+        ).order_by("-pk").first()
+        if completed_session is not None:
+            consultation.pilot_publication_url = reverse(
+                "preconsultas:pilot_publication", args=[completed_session.pk],
+            )
     return consultation
 
 
@@ -551,3 +562,90 @@ def publish(request, slug):
     except PublicationError:
         return JsonResponse({"ok": False, "message": "Publicação indisponível; exige nova validação explícita."}, status=409)
     return redirect("preconsultas:detail", slug=slug)
+
+
+@login_required
+@require_GET
+def pilot_publication(request, session_id):
+    """E8 server-rendered medical panel; the service enforces doctor/clinic scope."""
+    workspace = pilot_publication_service.publication_workspace(session_id, actor=request.user)
+    content = (workspace["candidate"].content if workspace["candidate"] else
+               workspace["publication"].content_snapshot if workspace["publication"] else {})
+    correction_items = []
+    for answer in content.get("answers", []):
+        question_id = answer.get("question_id")
+        correction_items.append({"key": f"answer:{question_id}", "label": f"Resposta {question_id}"})
+        for field in answer.get("structured_fields", {}):
+            correction_items.append({"key": f"answer_field:{question_id}:{field}",
+                                     "label": f"{question_id} · {field}"})
+    for doc in content.get("documents", []):
+        for page in doc.get("pages", []):
+            correction_items.append({"key": f"document:{doc['document_id']}:{page['number']}",
+                                     "label": f"Documento {doc['document_id']} · página {page['number']}"})
+    return render(request, "preconsultas/pilot_publication.html", {
+        **workspace,
+        "correction_items": correction_items,
+        "workspace_url": reverse("preconsultas:pilot_publication", args=[session_id]),
+    })
+
+
+@login_required
+@require_POST
+def pilot_publication_action(request, session_id, action):
+    """CSRF-protected E8 command endpoint. Inputs are validated by the domain service."""
+    try:
+        current = pilot_publication_service.publication_workspace(session_id, actor=request.user)
+        session = current["session"]
+        expected_revision = int(request.POST.get("expected_revision", "-1"))
+        acknowledged = []
+        for token in request.POST.getlist("ack_document"):
+            document_id, version, state = token.split("|", 2)
+            acknowledged.append({"document_id": int(document_id), "version": version, "status": state})
+        if action == "build":
+            pilot_publication_service.build_candidate(
+                session_id, actor=request.user, expected_revision=expected_revision,
+            )
+            messages.success(request, "Candidato versionado atualizado a partir das evidências atuais.")
+        elif action == "publish":
+            candidate_id = int(request.POST.get("candidate_id", "0"))
+            pilot_publication_service.publish_candidate(
+                session_id, candidate_id, actor=request.user, expected_revision=expected_revision,
+                acknowledged_documents=acknowledged,
+            )
+            messages.success(request, "Publicação registrada. A revisão médica permanece explícita.")
+        elif action == "withdraw":
+            pilot_publication_service.withdraw_publication(
+                session_id, int(request.POST.get("publication_id", "0")), actor=request.user,
+                expected_revision=expected_revision,
+                expected_publication_revision=int(request.POST.get("publication_revision", "0")),
+                reason=request.POST.get("reason", ""),
+            )
+            messages.success(request, "Publicação retirada; o histórico foi preservado.")
+        elif action in {"review-start", "review-correct", "review-complete"}:
+            mapped = {"review-start": "start", "review-correct": "correct", "review-complete": "complete"}[action]
+            pilot_publication_service.review_action(
+                session_id, int(request.POST.get("publication_id", "0")), actor=request.user,
+                expected_revision=expected_revision,
+                publication_revision=int(request.POST.get("publication_revision", "0")),
+                expected_review_revision=int(request.POST.get("review_revision", "-1")),
+                action=mapped,
+                item_key=request.POST.get("item_key") if mapped == "correct" else None,
+                replacement=request.POST.get("replacement") if mapped == "correct" else None,
+                reason=request.POST.get("reason") if mapped == "correct" else None,
+                acknowledged_documents=acknowledged if mapped == "complete" else [],
+            )
+            messages.success(request, {
+                "start": "Revisão médica iniciada para esta versão.",
+                "correct": "Correção registrada sem alterar o conteúdo original publicado.",
+                "complete": "Revisão concluída para esta versão específica.",
+            }[mapped])
+        else:
+            return JsonResponse({"ok": False, "code": "invalid_contract"}, status=400)
+    except PermissionDenied:
+        raise
+    except (ValueError, TypeError, pilot_publication_service.PilotPublicationError,
+            pilot_publication_service.PilotContractError) as error:
+        code = getattr(error, "code", "invalid_contract")
+        message = error.messages[0] if isinstance(error, ValidationError) else "Dados inválidos para a operação."
+        return JsonResponse({"ok": False, "code": code, "message": message}, status=409)
+    return redirect("preconsultas:pilot_publication", session_id=session_id)

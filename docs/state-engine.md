@@ -200,3 +200,25 @@ Revalidar/republicar ready requer política futura; não há reabertura automát
 Legado é identificação explícita de fixture, não ausência genérica de publicação.
 Detalhes e limites: [conceito](planning/README.md#19-publicação-e-revisão-pr-05--complemento-d04-aprovado),
 [operação segura](deploy.md). Nenhum termo/consentimento real aprovado por isso.
+
+## Publicação versionada E8 — separada do estado simulado pré-IA
+
+O motor da entrevista continua separado de `Consultation.status`: fechar P9 deixa
+`InterviewSession.state=completed` e não promove a consulta nem publica conteúdo.
+Na E8, somente uma ação POST/CSRF do médico atribuído, com candidato/contexto e
+pendências revalidados, faz a primeira promoção operacional `completed → ready`.
+Republicar mantém `ready`. Essa ação é própria do serviço `pilot_publication`;
+ela não adiciona uma aresta automática ao `state_engine` nem altera a trilha
+legada `ClinicalPublication`/`publication.py`.
+
+O estado da publicação tem seu próprio histórico: `current`,
+`requires_revalidation` ou `withdrawn`. Evidência documental material tardia
+invalida o candidato/publicação vigente e bloqueia a leitura até republicação
+explícita. Mudanças operacionais entre estados pendentes não alteram o contexto
+material; a publicação/revisão exige reconhecimento do estado atual exato. Retirar
+preserva o histórico e não serve a versão retirada como atual. Cada publicação
+tem uma revisão médica independente e correções append-only com proveniência.
+
+O serviço reutiliza a sessão do piloto como primeiro lock, seguindo E7. A migração
+E8 é aditiva, não altera o grafo de transições e não backfilla registros antigos.
+Detalhes do contrato e rotas: [conceito E8](planning/README.md#29-e8--publicação-versionada-e-revisão-médica).
