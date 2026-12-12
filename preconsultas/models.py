@@ -711,3 +711,188 @@ class PilotDocumentAttempt(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["document_version", "number"], name="pilot_doc_attempt_unique"),
         ]
+
+
+class PilotEvidenceContext(models.Model):
+    """Current material-evidence fingerprint, independent from interview revision."""
+
+    session = models.OneToOneField(InterviewSession, on_delete=models.PROTECT, related_name="evidence_context")
+    revision = models.PositiveBigIntegerField(default=0)
+    context_id = models.CharField(max_length=64)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class PilotPublicationCandidate(models.Model):
+    """Versioned immutable snapshot assembled from the confirmed P9 and E7 evidence."""
+
+    CURRENT = "current"
+    SUPERSEDED = "superseded"
+    session = models.ForeignKey(InterviewSession, on_delete=models.PROTECT, related_name="publication_candidates")
+    number = models.PositiveBigIntegerField()
+    version = models.CharField(max_length=64)
+    context_id = models.CharField(max_length=64)
+    evidence_revision = models.PositiveBigIntegerField()
+    interview_revision = models.PositiveBigIntegerField()
+    content = models.JSONField()
+    evidence = models.JSONField(default=list)
+    gaps = models.JSONField(default=dict)
+    state = models.CharField(max_length=16, default=CURRENT)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                   related_name="pilot_publication_candidates")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["session", "number"], name="pilot_candidate_session_number"),
+            models.UniqueConstraint(fields=["session"], condition=models.Q(state="current"),
+                                    name="pilot_one_current_candidate"),
+            models.CheckConstraint(condition=models.Q(state__in=["current", "superseded"]),
+                                   name="pilot_candidate_state"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            original = type(self).objects.get(pk=self.pk)
+            immutable = ("session_id", "number", "version", "context_id", "evidence_revision",
+                         "interview_revision", "content", "evidence", "gaps", "created_by_id", "created_at")
+            if any(getattr(self, name) != getattr(original, name) for name in immutable):
+                raise ValidationError("Candidatos versionados não podem ser sobrescritos.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Candidatos versionados devem ser preservados.")
+
+
+class PilotPublication(models.Model):
+    """Versioned E8 publication; deliberately separate from legacy ClinicalPublication."""
+
+    CURRENT = "current"
+    REVALIDATION = "requires_revalidation"
+    WITHDRAWN = "withdrawn"
+    session = models.ForeignKey(InterviewSession, on_delete=models.PROTECT, related_name="pilot_publications")
+    candidate = models.ForeignKey(PilotPublicationCandidate, on_delete=models.PROTECT,
+                                  related_name="publications")
+    revision = models.PositiveBigIntegerField()
+    state = models.CharField(max_length=24, default=CURRENT)
+    partial = models.BooleanField(default=False)
+    evidence_revision = models.PositiveBigIntegerField()
+    context_id = models.CharField(max_length=64)
+    candidate_version = models.CharField(max_length=64)
+    content_snapshot = models.JSONField()
+    evidence_snapshot = models.JSONField(default=list)
+    gaps_snapshot = models.JSONField(default=dict)
+    acknowledged_documents = models.JSONField(default=list)
+    published_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                     related_name="pilot_publications")
+    published_at = models.DateTimeField(auto_now_add=True)
+    withdrawn_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                     related_name="pilot_publications_withdrawn")
+    withdrawn_at = models.DateTimeField(null=True, blank=True)
+    withdrawal_reason = models.CharField(max_length=1000, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["session", "revision"], name="pilot_publication_session_revision"),
+            models.UniqueConstraint(fields=["session"], condition=models.Q(state="current"),
+                                    name="pilot_one_current_publication"),
+            models.CheckConstraint(condition=models.Q(state__in=["current", "requires_revalidation", "withdrawn"]),
+                                   name="pilot_publication_state"),
+            models.CheckConstraint(
+                condition=(models.Q(state="withdrawn", withdrawn_by__isnull=False, withdrawn_at__isnull=False)
+                           | (~models.Q(state="withdrawn") & models.Q(withdrawn_by__isnull=True,
+                                                                    withdrawn_at__isnull=True))),
+                name="pilot_withdrawal_metadata",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            original = type(self).objects.get(pk=self.pk)
+            immutable = ("session_id", "candidate_id", "revision", "partial", "evidence_revision",
+                         "context_id", "candidate_version", "content_snapshot", "evidence_snapshot",
+                         "gaps_snapshot", "acknowledged_documents", "published_by_id", "published_at")
+            if any(getattr(self, name) != getattr(original, name) for name in immutable):
+                raise ValidationError("Versões de publicação não podem ser sobrescritas.")
+        elif self.candidate.session_id != self.session_id:
+            raise ValidationError("Candidato e publicação devem pertencer à mesma entrevista.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Histórico de publicação deve ser preservado.")
+
+
+class MedicalReview(models.Model):
+    PENDING = "pending"
+    IN_REVIEW = "in_review"
+    COMPLETED = "completed"
+    publication = models.OneToOneField(PilotPublication, on_delete=models.PROTECT, related_name="medical_review")
+    revision = models.PositiveBigIntegerField(default=0)
+    state = models.CharField(max_length=16, default=PENDING)
+    started_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                   related_name="pilot_reviews_started")
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                                     related_name="pilot_reviews_completed")
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(state__in=["pending", "in_review", "completed"]),
+                                   name="pilot_review_state"),
+            models.CheckConstraint(
+                condition=(models.Q(state="pending", started_by__isnull=True, started_at__isnull=True,
+                                    completed_by__isnull=True, completed_at__isnull=True)
+                           | models.Q(state="in_review", started_by__isnull=False, started_at__isnull=False,
+                                     completed_by__isnull=True, completed_at__isnull=True)
+                           | models.Q(state="completed", started_by__isnull=False, started_at__isnull=False,
+                                     completed_by__isnull=False, completed_at__isnull=False)),
+                name="pilot_review_actor_timestamps",
+            ),
+        ]
+
+
+class MedicalCorrection(models.Model):
+    review = models.ForeignKey(MedicalReview, on_delete=models.PROTECT, related_name="corrections")
+    publication_revision = models.PositiveBigIntegerField()
+    item_key = models.CharField(max_length=120)
+    previous_value = models.TextField()
+    replacement = models.TextField()
+    reason = models.CharField(max_length=1000)
+    evidence_references = models.JSONField(default=list)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="pilot_medical_corrections")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Correções médicas devem ser preservadas como eventos append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Correções médicas devem ser preservadas.")
+
+
+class PilotPublicationEvent(models.Model):
+    """Append-only domain audit for candidate, publication, evidence and review actions."""
+
+    session = models.ForeignKey(InterviewSession, on_delete=models.PROTECT, related_name="publication_events")
+    candidate = models.ForeignKey(PilotPublicationCandidate, null=True, blank=True,
+                                  on_delete=models.PROTECT, related_name="events")
+    publication = models.ForeignKey(PilotPublication, null=True, blank=True,
+                                    on_delete=models.PROTECT, related_name="events")
+    review = models.ForeignKey(MedicalReview, null=True, blank=True,
+                               on_delete=models.PROTECT, related_name="events")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+                              related_name="pilot_publication_events")
+    action = models.CharField(max_length=32)
+    origin = models.CharField(max_length=32)
+    occurred_at = models.DateTimeField(auto_now_add=True)
+    data = models.JSONField(default=dict)
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Eventos de publicação não podem ser sobrescritos.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Eventos de publicação devem ser preservados.")

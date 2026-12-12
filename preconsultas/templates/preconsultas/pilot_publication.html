@@ -1,0 +1,101 @@
+{% load static %}
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Publicação do piloto | Lume Saúde</title>
+  <link rel="stylesheet" href="{% static 'preconsultas/demo.css' %}">
+</head>
+<body>
+  <header class="topbar"><div class="topbar__inner">
+    <a class="brand" href="{% url 'preconsultas:dashboard' %}"><span>Lume<span>saúde</span></span></a>
+    <span class="prototype-pill"><span></span> Piloto — dados fictícios</span>
+  </div></header>
+  <main class="dashboard-main">
+    <p><a href="{% url 'preconsultas:dashboard' %}">← Painel médico</a></p>
+    <section class="agenda-card" aria-labelledby="e8-title">
+      <div class="agenda-card__heading"><div>
+        <span class="eyebrow eyebrow--green">E8 · publicação versionada</span>
+        <h1 id="e8-title">{{ session.consultation.patient.name }}</h1>
+        <p>{{ session.consultation.clinic.name }} · entrevista P9 confirmada · revisão {{ session.revision }}</p>
+      </div></div>
+      {% if messages %}<div class="server-messages" role="status">{% for message in messages %}<p>{{ message }}</p>{% endfor %}</div>{% endif %}
+      <p>Gerar candidato, publicar e concluir a revisão são ações distintas. Nenhuma etapa chama IA ou WhatsApp.</p>
+      <form method="post" action="{% url 'preconsultas:pilot_publication_action' session.pk 'build' %}">
+        {% csrf_token %}<input type="hidden" name="expected_revision" value="{{ session.revision }}">
+        <button class="filter-button" type="submit">Gerar ou atualizar candidato</button>
+      </form>
+    </section>
+
+    {% if candidate %}
+      <section class="agenda-card" aria-labelledby="candidate-title">
+        <h2 id="candidate-title">Candidato {{ candidate.number }}</h2>
+        <p>Versão <code>{{ candidate.version }}</code> · contexto <code>{{ candidate.context_id }}</code> · evidência {{ candidate.evidence_revision }}</p>
+        <h3>Respostas estruturadas e origem</h3>
+        {% for answer in candidate.content.answers %}
+          <article class="summary-item"><h4>{{ answer.question_id }} · {{ answer.outcome }}</h4>
+            {% if answer.text %}<p>{{ answer.text }}</p>{% endif %}
+            {% for key, value in answer.structured_fields.items %}<p><strong>{{ key }}:</strong> {{ value }}</p>{% endfor %}
+            <small>Referências: {% for ref in answer.references %}evento {{ ref.source_id }} ({{ ref.version|slice:':12' }}){% if not forloop.last %}, {% endif %}{% endfor %}</small>
+          </article>
+        {% endfor %}
+        <h3>Documentos e proveniência</h3>
+        {% for document in candidate.content.documents %}
+          <article class="summary-item"><h4>Documento {{ document.document_id }} · {{ document.state }} · versão {{ document.version|slice:':12' }}</h4>
+            {% for page in document.pages %}<p>Página {{ page.number }}: {{ page.text }}</p>{% endfor %}
+            {% for limitation in document.limitations %}<p>{{ limitation }}</p>{% endfor %}
+          </article>
+        {% empty %}<p>Nenhum documento registrado.</p>{% endfor %}
+        <h3>Comparação entre relato e documentos</h3>
+        <p>As origens são mantidas lado a lado para avaliação médica; o sistema não classifica divergências clínicas automaticamente.</p>
+        {% for comparison in candidate.content.comparisons %}<p>{{ comparison.question_id }} × documento {{ comparison.document_id }} — comparação médica pendente.</p>{% empty %}<p>Sem pares de evidências para comparar.</p>{% endfor %}
+        <h3>Pendências documentais</h3>
+        {% for item in candidate.gaps.pending_documents %}<p>Documento {{ item.document_id }} · {{ item.status }} · {{ item.version|slice:':12' }}</p>{% empty %}<p>Sem documentos pendentes.</p>{% endfor %}
+        {% for item in candidate.gaps.failed_documents %}<p>Documento {{ item.document_id }} · {{ item.status }} · {{ item.version|slice:':12' }}</p>{% empty %}<p>Sem documentos com falha.</p>{% endfor %}
+        {% if can_publish %}
+          <form method="post" action="{% url 'preconsultas:pilot_publication_action' session.pk 'publish' %}">
+            {% csrf_token %}<input type="hidden" name="expected_revision" value="{{ session.revision }}">
+            <input type="hidden" name="candidate_id" value="{{ candidate.pk }}">
+            {% for item in candidate.gaps.pending_documents %}<label><input type="checkbox" name="ack_document" value="{{ item.document_id }}|{{ item.version }}|{{ item.status }}"> Reconheço: documento {{ item.document_id }} pendente ({{ item.status }})</label><br>{% endfor %}
+            {% for item in candidate.gaps.failed_documents %}<label><input type="checkbox" name="ack_document" value="{{ item.document_id }}|{{ item.version }}|{{ item.status }}"> Reconheço: documento {{ item.document_id }} com falha ({{ item.status }})</label><br>{% endfor %}
+            <button class="filter-button" type="submit">Confirmar publicação médica{% if candidate.gaps.pending_documents or candidate.gaps.failed_documents %} parcial{% endif %}</button>
+          </form>
+        {% endif %}
+      </section>
+    {% endif %}
+
+    {% if publication %}
+      <section class="agenda-card" aria-labelledby="publication-title">
+        <h2 id="publication-title">Versão publicada {{ publication.revision }}{% if publication.partial %} · parcial{% endif %}</h2>
+        <p>Estado: {{ publication.state }} · publicada em {{ publication.published_at|date:'d/m/Y H:i' }} · revisão {{ publication.medical_review.state }} ({{ publication.medical_review.revision }})</p>
+        <h3>Conteúdo versionado atual</h3>
+        {% for answer in publication.content_snapshot.answers %}<article class="summary-item"><h4>{{ answer.question_id }} · {{ answer.outcome }}</h4><p>{{ answer.text }}</p>{% for key, value in answer.structured_fields.items %}<p><strong>{{ key }}:</strong> {{ value }}</p>{% endfor %}</article>{% endfor %}
+        {% for document in publication.content_snapshot.documents %}<article class="summary-item"><h4>Documento {{ document.document_id }} · {{ document.state }}</h4>{% for page in document.pages %}<p>Página {{ page.number }}: {{ page.text }}</p>{% endfor %}</article>{% endfor %}
+        <h3>Correções registradas nesta versão</h3>
+        {% for correction in corrections %}<article class="summary-item"><h4>{{ correction.item_key }}</h4><p><strong>Original preservado:</strong> {{ correction.previous_value }}</p><p><strong>Substituição do médico:</strong> {{ correction.replacement }}</p><p>Motivo: {{ correction.reason }} · evidências vinculadas: {{ correction.evidence_references|length }}</p></article>{% empty %}<p>Nenhuma correção registrada.</p>{% endfor %}
+        {% if publication.medical_review.state == 'pending' %}<form method="post" action="{% url 'preconsultas:pilot_publication_action' session.pk 'review-start' %}">{% csrf_token %}<input type="hidden" name="expected_revision" value="{{ session.revision }}"><input type="hidden" name="publication_id" value="{{ publication.pk }}"><input type="hidden" name="publication_revision" value="{{ publication.revision }}"><input type="hidden" name="review_revision" value="{{ publication.medical_review.revision }}"><button class="filter-button" type="submit">Iniciar revisão desta versão</button></form>{% endif %}
+        {% if publication.medical_review.state == 'in_review' %}
+          <form method="post" action="{% url 'preconsultas:pilot_publication_action' session.pk 'review-correct' %}">
+            {% csrf_token %}<input type="hidden" name="expected_revision" value="{{ session.revision }}"><input type="hidden" name="publication_id" value="{{ publication.pk }}"><input type="hidden" name="publication_revision" value="{{ publication.revision }}"><input type="hidden" name="review_revision" value="{{ publication.medical_review.revision }}">
+            <label>Item <select name="item_key">{% for item in correction_items %}<option value="{{ item.key }}">{{ item.label }}</option>{% endfor %}</select></label>
+            <label>Substituição <textarea name="replacement" maxlength="2000" required></textarea></label><label>Motivo <input name="reason" maxlength="1000" required></label><button class="filter-button" type="submit">Registrar correção</button>
+          </form>
+          <form method="post" action="{% url 'preconsultas:pilot_publication_action' session.pk 'review-complete' %}">
+            {% csrf_token %}<input type="hidden" name="expected_revision" value="{{ session.revision }}"><input type="hidden" name="publication_id" value="{{ publication.pk }}"><input type="hidden" name="publication_revision" value="{{ publication.revision }}"><input type="hidden" name="review_revision" value="{{ publication.medical_review.revision }}">
+            {% for item in publication.gaps_snapshot.pending_documents %}<label><input type="checkbox" name="ack_document" value="{{ item.document_id }}|{{ item.version }}|{{ item.status }}"> Reconheço pendência {{ item.document_id }} ({{ item.status }})</label><br>{% endfor %}
+            {% for item in publication.gaps_snapshot.failed_documents %}<label><input type="checkbox" name="ack_document" value="{{ item.document_id }}|{{ item.version }}|{{ item.status }}"> Reconheço falha {{ item.document_id }} ({{ item.status }})</label><br>{% endfor %}
+            <button class="filter-button" type="submit">Concluir revisão desta versão</button>
+          </form>
+        {% endif %}
+        <form method="post" action="{% url 'preconsultas:pilot_publication_action' session.pk 'withdraw' %}">{% csrf_token %}<input type="hidden" name="expected_revision" value="{{ session.revision }}"><input type="hidden" name="publication_id" value="{{ publication.pk }}"><input type="hidden" name="publication_revision" value="{{ publication.revision }}"><label>Motivo da retirada <input name="reason" maxlength="1000" required></label><button class="filter-button" type="submit">Retirar publicação</button></form>
+      </section>
+    {% endif %}
+
+    <section class="agenda-card"><h2>Histórico auditável</h2>
+      {% for item in history %}<p>Versão {{ item.revision }} · {{ item.state }}{% if item.partial %} · parcial{% endif %} · {{ item.published_at|date:'d/m/Y H:i' }}{% if item.withdrawn_at %} · retirada em {{ item.withdrawn_at|date:'d/m/Y H:i' }}{% endif %}</p>{% empty %}<p>Nenhuma publicação registrada.</p>{% endfor %}
+    </section>
+    <p class="dashboard-footnote">Conteúdo fictício para revisão médica. Correções são anexadas à versão, preservam o conteúdo e as fontes originais e não representam diagnóstico ou prescrição.</p>
+  </main>
+</body>
+</html>

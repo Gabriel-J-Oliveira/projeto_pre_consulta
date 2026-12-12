@@ -828,3 +828,66 @@ O [handoff E0–E7](../contracts/pilot/HANDOFF.md) reúne os passos para obter
 a branch do PR, iniciar no ambiente mínimo, escolher o ponto de entrada da
 tarefa e carregar um novo chat de IA. Os contratos permanecem no catálogo e
 os procedimentos ficam no guia de deploy.
+
+## 29. E8 — publicação versionada e revisão médica
+
+E8 acrescenta um fluxo versionado ao piloto E0–E7, separado de `ClinicalPublication`
+e do publicador simulado de `ai.v1`. P9 continua apenas encerrando a entrevista:
+nenhum candidato é publicado automaticamente. `preconsultas.pilot_publication`
+constrói snapshots explícitos a partir do fechamento P9, respostas estruturadas,
+eventos de origem, versões atuais de documentos e resultado/páginas processadas.
+Cada versão registra hash do candidato/contexto, revisão da entrevista, revisão
+de evidências e referências exatas. Conteúdo original, proveniência, lacunas e
+correções ficam em registros distintos.
+
+Modelos E8 aditivos: `PilotEvidenceContext`, `PilotPublicationCandidate`,
+`PilotPublication`, `MedicalReview`, `MedicalCorrection` e `PilotPublicationEvent`
+(migração `0014_e8_publication_review`). Os eventos e correções são append-only
+no serviço/modelo; candidatos e conteúdo de publicação não podem ser sobrescritos.
+Uma restrição parcial no PostgreSQL garante no máximo um candidato e publicação
+atuais por entrevista. `PilotDocument`/`PilotDocumentVersion`/`PilotDocumentAttempt`
+continuam sendo as fontes E7; nenhuma tabela ou texto é copiado para o publicador
+legado.
+
+Documentos pendentes são reconhecidos por documento, versão e estado exatos;
+documentos com falha/rejeição também podem ser reconhecidos, mas a publicação
+permanece parcial. Mudança material de versão, conteúdo, sucesso/falha ou pendência
+altera o contexto, marca candidato anterior como superado e publicação corrente
+como `requires_revalidation`. A conclusão posterior de P7/P9 não altera o snapshot
+P9 nem publica automaticamente. Mudanças transitórias entre estados pendentes
+(por exemplo, `queued`/`processing`) não mudam o contexto material; a ação ainda
+confere o estado exato reconhecido. A atualização de contexto e o evento
+`evidence.v1 changed` são gravados com o resultado E7 na transação que mantém
+o lock da sessão como primeiro lock.
+
+A primeira publicação exige P9 confirmado, consulta operacional `completed`,
+candidato e reconhecimento explícitos. A própria ação médica grava publicação,
+revisão pendente, evento e `completed → ready` em uma transação. Republicação
+exige novo candidato e autorização explícita, cria revisão seguinte e mantém
+`ready`; a versão anterior segue como `requires_revalidation`. Retirada registra
+autor, horário e motivo, preserva a versão e elimina a publicação vigente sem
+apagar histórico. O leitor serve apenas uma versão `current` cuja revisão/contexto
+continuam atuais; histórico expõe somente metadados, nunca conteúdo retirado ou
+ultrapassado.
+
+Cada versão cria uma revisão médica própria: `pending → in_review → completed`.
+Correções append-only preservam o valor anterior, substituição, motivo, autor,
+data, revisão da publicação e referências de evidência. Não reescrevem o snapshot,
+não alteram a origem e não são copiadas à versão seguinte. Concluir revisão parcial
+exige reconhecer novamente as lacunas atuais exatas. Ser `staff`/superusuário não
+autoriza o acesso; o serviço bloqueia usuário ativo, sessão, consulta, perfil
+médico atribuído e vínculo médico–clínica. Recepção, IDs conhecidos e URLs diretas
+não liberam conteúdo. O endpoint usa login, POST/CSRF e a interface está no painel
+médico em `/medico/piloto/sessoes/<id>/publicacao/`.
+
+As comparações candidato/documento mantêm as duas origens lado a lado e exigem
+comparação médica; não há classificador semântico de contradições. Não se faz
+inferência clínica ou decisão automática de divergência. Nenhuma operação chama
+LLM, WhatsApp, transcrição ou storage externo. O publicador legado continua
+inalterado e suas rotas não leem publicações E8.
+
+Aceite cobre PUB-01–08, AUTH-01–03 e DOC-07 em
+`preconsultas.test_pilot_publication`; os testes de corrida PUB-07/08 exigem
+PostgreSQL real e são ignorados no SQLite. Os resultados por branch/SHA e os
+limites efetivamente validados constam no [ROADMAP](ROADMAP.md) e no
+[procedimento de teste E8](../deploy.md#18-publicação-e-revisão-médica--e8).

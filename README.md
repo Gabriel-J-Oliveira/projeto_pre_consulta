@@ -24,6 +24,7 @@ Referências oficiais da trilha Pré-IA:
 - [Convite e aceite pelo WhatsApp — E4](docs/deploy.md#14-piloto-whatsapp--e4).
 - [Ensaio de modelo local — E6](docs/deploy.md#16-ensaio-local-de-modelo--e6).
 - [Processamento de documentos fictícios — E7](docs/deploy.md#17-processamento-local-de-documentos--e7).
+- [Publicação versionada e revisão médica — E8](docs/planning/README.md#29-e8--publicação-versionada-e-revisão-médica) e [validação operacional](docs/deploy.md#18-publicação-e-revisão-médica--e8).
 
 PR 00 é preparação documental. A cadeia empilhada PRs 01–06 implementa partes
 simuladas da trilha, ainda em revisão, sem merge ou IA/WhatsApp reais. Contrato
@@ -37,6 +38,14 @@ automaticamente o handoff do outro desenvolvedor.
 A base histórica está integrada em `main`; os incrementos empilhados ainda não.
 O [registro da migração de repositório](docs/repository-migration.md)
 documenta as branches históricas, os commits preservados e a correspondência das PRs.
+
+A E8 em desenvolvimento fica em uma branch de tarefa a partir de
+`chore/pre-ai-handoff` no SHA documentado no ROADMAP. A publicação/revisão
+versionadas do piloto são distintas da simulação pré-IA. P9 não publica
+automaticamente e uma evidência material tardia exige republicação explícita.
+Consulte a seção 29 do contexto e o registro E8 do ROADMAP para o estado real de
+implementação, testes e limites; a presença do código nesta branch não significa
+que esteja implantado no ambiente compartilhado.
 
 O piloto E0–E7 acrescenta, em um Compose separado, o motor de entrevista,
 convite e aceite por WhatsApp até P1, avaliação de respostas por regras, ensaio

@@ -6,6 +6,9 @@ from . import views
 app_name = "preconsultas"
 
 urlpatterns = [
+    path("piloto/sessoes/<int:session_id>/publicacao/", views.pilot_publication, name="pilot_publication"),
+    path("piloto/sessoes/<int:session_id>/publicacao/<slug:action>/",
+         views.pilot_publication_action, name="pilot_publication_action"),
     path("pre-consultas/<slug:slug>/publicar/", views.publish, name="publish"),
     path("painel/", views.dashboard, name="dashboard"),
     path("pre-consultas/demo/", views.demo, name="demo"),

@@ -1318,3 +1318,40 @@ acesso de leitura ao repositório original.
 O PR inclui o [handoff para o segundo desenvolvedor](../contracts/pilot/HANDOFF.md).
 Os resultados locais estão nas seções anteriores. Acompanhe a revisão
 e os checks pelo PR. A E8 aguarda autorização.
+
+## 27. E8 — publicação versionada e revisão médica — 12/12/2026
+
+E8 autorizada pelo solicitante para começar no commit de referência
+`d93a440d30221ad67a36e518392fb8744affe5eb`, branch-base
+`chore/pre-ai-handoff`. Trabalho isolado em `feature/e8-publication-review`;
+checkout Windows anterior e stack compartilhada `/opt/preconsulta` não foram
+alterados. Nenhuma migração foi aplicada ao PostgreSQL compartilhado.
+
+- Adicionada migração aditiva `0014_e8_publication_review` e serviço
+  `preconsultas.pilot_publication`, mantendo `ClinicalPublication`/`publication.py`
+  legados separados. Candidato versiona fechamento P9, respostas/eventos, páginas
+  de documentos, hashes e referências. Pendências/falhas têm reconhecimento exato.
+- Publicar pela ação explícita cria versão/histórico e revisão pendente na mesma
+  transação; a primeira publicação promove `completed → ready`, e republicação
+  preserva `ready`. Retirada registra autor/motivo/data sem apagar a versão.
+  Evidência E7 material tardia atualiza `evidence.v1`, invalida candidato/publicação
+  e bloqueia leitura até nova publicação explícita.
+- Revisão é vinculada à versão. Correções append-only armazenam valor anterior,
+  substituição, motivo, ator, data e refs de evidência sem reescrever o snapshot.
+  A interface foi adicionada no painel médico; o serviço revalida usuário ativo,
+  médico, consulta e vínculo de clínica em cada ação. Admin técnico/recepção sem
+  vínculo clínico não recebem acesso.
+- Comparações resposta/documento ficam lado a lado para avaliação do médico.
+  Não foi criado classificador semântico de divergência. Sem LLM, WhatsApp,
+  transcrição ou integração externa.
+- Django check e drift passaram; 341 testes Django passaram em SQLite temporário,
+  com 19 skips por recursos opcionais, entre eles as três corridas que requerem
+  bloqueios PostgreSQL. Em PostgreSQL 17.11 descartável e isolado, check, drift,
+  migração e a suíte completa de 341 testes passaram; os 18 testes E8, incluindo
+  PUB-07/08 e os casos de documento tardio, passaram sem skips. Nenhum dado ou
+  volume da aplicação compartilhada foi usado ou alterado. O diff final, commit,
+  push, CI e PR ainda estão pendentes.
+
+Estado: implementação validada em worktree e PostgreSQL descartável; ainda não
+publicada. Não aplicar a migração ao ambiente compartilhado até revisão e
+aprovação; não marcar E8 concluída antes da revisão do outro desenvolvedor.
