@@ -1361,7 +1361,10 @@ aprovação; não marcar E8 concluída antes da revisão do outro desenvolvedor.
 Implementação na branch `feature/e9-whatsapp-interview`, derivada diretamente
 de `feature/e8-publication-review` em `619d92f91117dfa93ee84e4cd3fb7203cd102b0a`.
 Trabalho em worktree separado; o checkout original, as branches/PRs E8 e o
-ambiente compartilhado não foram alterados. Ainda não publicada.
+ambiente compartilhado não foram alterados. Publicada como PR #17 em
+`feature/e9-whatsapp-interview`, base `feature/e8-publication-review`, HEAD
+`1641c666d7d0cd196e0711c26e467f4596580944`. A CI da PR está aguardando
+execução no GitHub; não declarar PostgreSQL validado até sua conclusão.
 
 - O serviço inicia no `Consultation` existente, confere o perfil/clínica, a
   compatibilidade médico-clínica e a correspondência do número confirmado com
@@ -1398,4 +1401,4 @@ automaticamente a consulta operacional nem publica E8. A equipe deve decidir
 como a transição operacional explícita será feita antes de usar E9 real como
 entrada para publicação médica. Arquivos WhatsApp, status delivered/read,
 agrupamento temporal e integração Meta permanecem fora do escopo. Próximo passo:
-revisar o diff e o PR dependente da base E8, sem merge automático.
+revisar a PR #17 dependente da PR #16, sem merge automático.
