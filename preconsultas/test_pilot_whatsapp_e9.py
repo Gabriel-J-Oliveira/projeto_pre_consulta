@@ -137,6 +137,26 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         self.assertEqual(PilotWhatsAppInvite.objects.count(), 1)
         self.assertEqual(Consultation.objects.count(), self.consultation_count)
 
+    def test_cancelled_appointment_cannot_start_invite_or_change_existing_interview(self):
+        from .whatsapp import ChannelError
+        session = InterviewSession.objects.get(pk=self.session_id)
+        session.state = "in_progress"
+        session.save(update_fields=["state"])
+        self.case.appointment_status = Consultation.APPOINTMENT_CANCELLED
+        self.case.save(update_fields=["appointment_status"])
+        event_count = PilotWhatsAppOperationalEvent.objects.filter(consultation=self.case).count()
+
+        with self.assertRaisesRegex(ChannelError, "appointment_cancelled"):
+            whatsapp.start_from_consultation(
+                self.case.pk, actor=self.reception_user, recipient=RECIPIENT,
+                config=CONFIG, send_authorized=True,
+            )
+
+        session.refresh_from_db()
+        self.assertEqual(session.state, "in_progress")
+        self.assertEqual(PilotWhatsAppInvite.objects.count(), 1)
+        self.assertEqual(PilotWhatsAppOperationalEvent.objects.filter(consultation=self.case).count(), event_count)
+
     def test_operational_start_requires_csrf(self):
         csrf_client = Client(enforce_csrf_checks=True)
         csrf_client.force_login(self.reception_user)

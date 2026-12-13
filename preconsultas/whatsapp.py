@@ -118,6 +118,9 @@ def start_from_consultation(consultation_id, *, actor, recipient, config, send_a
         raise PermissionDenied
     if not authorized_roles(actor, case):
         raise PermissionDenied
+    if (case.appointment_status == Consultation.APPOINTMENT_CANCELLED
+            or case.status == Consultation.STATUS_CANCELLED):
+        raise ChannelError("appointment_cancelled")
     if not case.doctor.clinics.filter(pk=case.clinic_id).exists():
         raise PermissionDenied
     recipient = normalize_recipient(recipient)
