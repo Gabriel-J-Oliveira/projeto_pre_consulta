@@ -188,7 +188,7 @@ class PermissionTests(TestCase):
     def test_default_login_destination_matches_explicit_profile(self):
         for user, destination in (
             (self.medical_user, reverse("preconsultas:dashboard")),
-            (self.reception_user, reverse("recepcao:preconsultations")),
+            (self.reception_user, reverse("recepcao:aurora")),
             (self.admin, reverse("admin:index")),
             (self.unassigned, reverse("accounts:access_denied")),
         ):

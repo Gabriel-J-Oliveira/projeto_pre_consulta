@@ -1,0 +1,480 @@
+"""Reception-facing Aurora operations over the existing Django domain."""
+from datetime import datetime, timedelta
+import re
+import unicodedata
+from uuid import uuid4
+
+from django.core.exceptions import PermissionDenied
+from django.db import transaction
+from django.db.models import F, Q
+from django.utils import timezone
+
+from .models import (
+    Clinic, Consultation, Doctor, InterviewSession, OperationalEvent, Patient,
+    PatientClinic, PilotDocumentVersion, PilotWhatsAppInvite, PilotWhatsAppOperationalEvent,
+    ReceptionActivity,
+)
+from .permissions import reception_clinics
+
+
+class ReceptionInputError(ValueError):
+    pass
+
+
+def allowed_clinics(actor):
+    return reception_clinics(actor)
+
+
+def normalize_name(value):
+    return " ".join(unicodedata.normalize("NFKC", str(value or "")).split()).casefold()
+
+
+def normalize_phone(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\+?[0-9() .-]+", value.strip()):
+        raise ReceptionInputError("Informe um telefone válido.")
+    digits = re.sub(r"\D", "", value)
+    if not 8 <= len(digits) <= 15 or digits.startswith("0"):
+        raise ReceptionInputError("Informe um telefone com código do país e DDD, se aplicável.")
+    return digits
+
+
+def patient_scope(clinics):
+    """Current direct links plus legacy consultation links, always clinic filtered."""
+    return Patient.objects.filter(
+        Q(clinic_links__clinic__in=clinics) | Q(consultation__clinic__in=clinics)
+    ).distinct()
+
+
+def find_patient_candidates(*, name, phone, clinics, exclude_id=None):
+    normalized = normalize_name(name)
+    digits = normalize_phone(phone)
+    if not normalized:
+        return []
+    base = patient_scope(clinics).only("id", "name", "phone").order_by("pk")
+    if exclude_id:
+        base = base.exclude(pk=exclude_id)
+    # Use the final four digits as a portable index-friendly prefilter (these
+    # remain contiguous in supported phone formats), then compare the full
+    # normalized values so the suffix alone never causes a duplicate match.
+    base = base.filter(phone__icontains=digits[-4:])
+    return [patient for patient in base.iterator()
+            if normalize_name(patient.name) == normalized
+            and re.sub(r"\D", "", patient.phone) == digits]
+
+
+def patient_search_ids(query, clinics):
+    """Match a partial phone query against normalized, clinic-scoped legacy values."""
+    digits = re.sub(r"\D", "", str(query or ""))
+    if len(digits) < 4:
+        return []
+    return [patient.pk for patient in patient_scope(clinics).only("id", "phone").iterator()
+            if digits in re.sub(r"\D", "", patient.phone)]
+
+
+def _patient_in_clinic(patient, clinic, clinics):
+    if clinic.pk not in {item.pk for item in clinics}:
+        return False
+    return (PatientClinic.objects.filter(patient=patient, clinic=clinic).exists()
+            or patient.consultation_set.filter(clinic=clinic).exists())
+
+
+def _json_time(value):
+    return timezone.localtime(value).isoformat() if value else None
+
+
+def _session_projection(consultation):
+    session = (InterviewSession.objects.filter(consultation=consultation)
+               .order_by("-pk").first())
+    invite = None
+    if session:
+        invite = PilotWhatsAppInvite.objects.filter(session=session).first()
+    state_map = {
+        "created": "Preparação pendente",
+        "awaiting_acceptance": "Aguardando aceite",
+        "in_progress": "Em coleta",
+        "awaiting_confirmation": "Aguardando confirmação",
+        "paused": "Pausada pelo paciente",
+        "completed": "Pré-consulta concluída",
+        "declined": "Participação recusada",
+        "cancelled": "Pré-consulta cancelada",
+    }
+    if not session:
+        operational = {
+            Consultation.STATUS_READY: "Em acompanhamento",
+            Consultation.STATUS_IN_PROGRESS: "Em coleta",
+            Consultation.STATUS_NOT_STARTED: "Agendada",
+            Consultation.STATUS_INCOMPLETE: "Pré-consulta incompleta",
+            Consultation.STATUS_CONSENT_DECLINED: "Participação recusada",
+            Consultation.STATUS_AWAITING_CONSENT: "Aguardando consentimento",
+            Consultation.STATUS_AWAITING_PATIENT: "Aguardando confirmação",
+            Consultation.STATUS_COMPLETED: "Pré-consulta concluída",
+            Consultation.STATUS_CANCELLED: "Pré-consulta cancelada",
+        }.get(consultation.status, "Em acompanhamento")
+        return session, invite, operational
+    operational = state_map.get(session.state, "Em acompanhamento")
+    if session.state == "created" and invite:
+        operational = {
+            "pending": "Convite na fila", "sending": "Enviando convite",
+            "retry": "Aguardando nova tentativa", "failed": "Falha no envio",
+            "uncertain": "Conferir resultado do envio", "accepted": "Aguardando aceite",
+        }.get(invite.state, operational)
+    return session, invite, operational
+
+
+def _document_state(session):
+    if not session:
+        return "Sem solicitação"
+    versions = PilotDocumentVersion.objects.filter(document__session=session)
+    if not versions.exists():
+        return "Sem solicitação"
+    states = set(versions.values_list("state", flat=True))
+    if states & {"failed", "invalid", "rejected"}:
+        return "Conferir documento"
+    if states & {"queued", "processing"}:
+        return "Em processamento"
+    if states and states <= {"completed", "succeeded", "accepted"}:
+        return "Recebido"
+    return "Pendente"
+
+
+def _progress(session):
+    if not session or session.state in {"created", "awaiting_acceptance", "declined", "cancelled"}:
+        return 0
+    if session.state == "completed":
+        return 100
+    question = session.current_question or "P0"
+    try:
+        index = int(question[1:])
+    except (ValueError, IndexError):
+        index = 0
+    return min(95, max(5, index * 10))
+
+
+def serialize_appointment(consultation, *, include_phone=True):
+    session, invite, operational = _session_projection(consultation)
+    patient = consultation.patient
+    phone = patient.phone if include_phone else patient.masked_phone
+    return {
+        "id": consultation.pk,
+        "patient_id": patient.pk,
+        "patient": patient.name,
+        "phone": phone,
+        "doctor_id": consultation.doctor_id,
+        "doctor": consultation.doctor.name,
+        "clinic_id": consultation.clinic_id,
+        "clinic": consultation.clinic.name,
+        "date": timezone.localtime(consultation.scheduled_for).date().isoformat(),
+        "time": timezone.localtime(consultation.scheduled_for).strftime("%H:%M"),
+        "scheduled_for": _json_time(consultation.scheduled_for),
+        "duration": consultation.duration_minutes,
+        "type": consultation.appointment_type,
+        "appointment_cancelled": consultation.appointment_status == Consultation.APPOINTMENT_CANCELLED,
+        "status": operational,
+        "progress": _progress(session),
+        "document_status": _document_state(session),
+        "invite_status": {
+            "pending": "Convite na fila", "sending": "Enviando convite",
+            "retry": "Aguardando nova tentativa", "failed": "Falha no envio",
+            "uncertain": "Conferir resultado do envio", "accepted": "Aguardando aceite",
+        }.get(invite.state, "Não enviado") if invite else "Não enviado",
+        "has_interview": bool(session),
+        "contact_lead_hours": consultation.contact_lead_hours,
+    }
+
+
+def appointment_queryset(clinics):
+    # The doctor's relationship must match the consultation's own clinic, not
+    # merely any other clinic the reception user happens to be allowed to view.
+    return (Consultation.objects.filter(clinic__in=clinics, doctor__clinics=F("clinic_id"))
+            .select_related("patient", "doctor", "clinic")
+            .order_by("scheduled_for", "pk"))
+
+
+def _activity(*, patient, consultation, clinic, actor, kind, data=None):
+    return ReceptionActivity.objects.create(
+        patient=patient, consultation=consultation, clinic=clinic, actor=actor,
+        kind=kind, data=data or {},
+    )
+
+
+def patient_payload(patient, *, clinics):
+    scoped_consultations = appointment_queryset(clinics).filter(patient=patient)
+    appointments = [serialize_appointment(item) for item in scoped_consultations]
+    histories = []
+    for activity in patient.reception_activities.filter(clinic__in=clinics).select_related("clinic", "actor")[:30]:
+        summary = dict(ReceptionActivity.KIND_CHOICES).get(activity.kind, "Atualização")
+        if activity.kind == ReceptionActivity.CONTACT_RECORDED:
+            summary = {
+                "completed": "Contato realizado", "no_answer": "Sem resposta",
+                "callback": "Retorno combinado", "wrong_number": "Número incorreto",
+            }.get(activity.data.get("result"), "Contato registrado")
+        histories.append({"kind": activity.kind, "label": summary,
+                          "occurred_at": _json_time(activity.occurred_at),
+                          "clinic": activity.clinic.name,
+                          "actor": activity.actor.get_full_name() or activity.actor.get_username()})
+    return {
+        "id": patient.pk, "name": patient.name, "phone": patient.phone,
+        "consultation_count": len(appointments), "appointments": appointments,
+        "activities": histories,
+    }
+
+
+def _parse_datetime(date_text, time_text):
+    try:
+        date_value = datetime.strptime(date_text, "%Y-%m-%d").date()
+        time_value = datetime.strptime(time_text, "%H:%M").time()
+    except (TypeError, ValueError):
+        raise ReceptionInputError("Informe uma data e um horário válidos.") from None
+    value = datetime.combine(date_value, time_value)
+    return timezone.make_aware(value, timezone.get_current_timezone())
+
+
+def _validate_schedule_scope(*, clinic_id, doctor_id, clinics):
+    clinic = Clinic.objects.filter(pk=clinic_id, pk__in=clinics).first()
+    if clinic is None:
+        raise PermissionDenied
+    doctor = Doctor.objects.filter(pk=doctor_id, clinics=clinic).first()
+    if doctor is None:
+        raise ReceptionInputError("O profissional não está vinculado à unidade selecionada.")
+    return clinic, doctor
+
+
+def _validate_selection(*, clinic_id, doctor_id, patient_id, clinics):
+    clinic, doctor = _validate_schedule_scope(clinic_id=clinic_id, doctor_id=doctor_id, clinics=clinics)
+    patient = patient_scope(clinics).filter(pk=patient_id).first()
+    if patient is None:
+        raise PermissionDenied
+    return patient, clinic, doctor
+
+
+@transaction.atomic
+def save_patient(*, actor, clinics, patient_id=None, name, phone, clinic_id,
+                 duplicate_choice=None):
+    name = " ".join(unicodedata.normalize("NFKC", str(name or "")).split())
+    if not name or len(name) > 160:
+        raise ReceptionInputError("Informe o nome completo do paciente.")
+    phone = normalize_phone(phone)
+    clinic = Clinic.objects.filter(pk=clinic_id, pk__in=clinics).first()
+    if clinic is None:
+        raise PermissionDenied
+    # Serialize duplicate checks in the reception's authorized clinic scope.
+    list(Clinic.objects.select_for_update().filter(pk__in=clinics).order_by("pk").values_list("pk", flat=True))
+    patient = None
+    if patient_id:
+        if not patient_scope(clinics).filter(pk=patient_id).exists():
+            raise PermissionDenied
+        patient = Patient.objects.select_for_update().filter(pk=patient_id).first()
+        if patient is None or not _patient_in_clinic(patient, clinic, clinics):
+            raise PermissionDenied
+    candidates = find_patient_candidates(name=name, phone=phone, clinics=clinics,
+                                         exclude_id=patient.pk if patient else None)
+    if candidates:
+        if duplicate_choice == "new":
+            pass
+        elif patient_id:
+            raise ReceptionInputError("A edição não mescla cadastros; confirme que deseja manter os registros separados.")
+        elif duplicate_choice and duplicate_choice.isdigit():
+            chosen = next((item for item in candidates if str(item.pk) == duplicate_choice), None)
+            if chosen is None:
+                raise ReceptionInputError("A opção de cadastro duplicado não está mais disponível.")
+            patient = chosen
+        else:
+            raise ReceptionInputError("Escolha reutilizar um cadastro ou criar outro explicitamente.")
+    if patient is None:
+        patient = Patient.objects.create(name=name, phone=phone)
+        patient.clinics.add(clinic, through_defaults={"created_by": actor})
+        _activity(patient=patient, consultation=None, clinic=clinic, actor=actor,
+                  kind=ReceptionActivity.PATIENT_CREATED)
+        return patient, "created"
+    patient.name = name
+    patient.phone = phone
+    patient.save(update_fields=["name", "phone"])
+    if not PatientClinic.objects.filter(patient=patient, clinic=clinic).exists():
+        patient.clinics.add(clinic, through_defaults={"created_by": actor})
+    _activity(patient=patient, consultation=None, clinic=clinic, actor=actor,
+              kind=ReceptionActivity.PATIENT_UPDATED)
+    return patient, "updated"
+
+
+@transaction.atomic
+def save_appointment(*, actor, clinics, payload):
+    appointment_id = payload.get("id")
+    if appointment_id:
+        consultation = appointment_queryset(clinics).select_for_update().filter(pk=appointment_id).first()
+        if consultation is None:
+            raise PermissionDenied
+        if consultation.appointment_status == Consultation.APPOINTMENT_CANCELLED:
+            raise ReceptionInputError("Reative a consulta somente por um novo agendamento explícito.")
+    else:
+        consultation = None
+    patient_id = payload.get("patient_id")
+    patient_name = payload.get("patient_name")
+    phone = payload.get("phone")
+    clinic_id = payload.get("clinic_id")
+    doctor_id = payload.get("doctor_id")
+    if patient_id:
+        patient, clinic, doctor = _validate_selection(
+            clinic_id=clinic_id, doctor_id=doctor_id, patient_id=patient_id, clinics=clinics,
+        )
+        if not _patient_in_clinic(patient, clinic, clinics):
+            raise PermissionDenied
+    elif consultation is None:
+        patient = None
+        clinic, doctor = _validate_schedule_scope(clinic_id=clinic_id, doctor_id=doctor_id, clinics=clinics)
+    else:
+        patient = consultation.patient
+        scoped_patient, clinic, doctor = _validate_selection(
+            clinic_id=clinic_id, doctor_id=doctor_id, patient_id=patient.pk, clinics=clinics,
+        )
+        patient = scoped_patient
+
+    appointment_type = str(payload.get("appointment_type") or "Consulta clínica").strip()
+    if not appointment_type or len(appointment_type) > 100:
+        raise ReceptionInputError("Informe o tipo do atendimento.")
+    try:
+        duration = int(payload.get("duration_minutes", 30))
+        lead = int(payload.get("contact_lead_hours", 48))
+    except (TypeError, ValueError):
+        raise ReceptionInputError("Duração ou antecedência inválida.") from None
+    if duration not in {15, 20, 30, 40, 45, 60, 90} or lead not in {24, 48, 72}:
+        raise ReceptionInputError("Duração ou antecedência inválida.")
+    scheduled_for = _parse_datetime(payload.get("date"), payload.get("time"))
+    if patient is None:
+        if not patient_name:
+            raise ReceptionInputError("Selecione um paciente ou informe um novo cadastro.")
+        # Patient creation and appointment creation share this transaction.
+        patient, result = save_patient(
+            actor=actor, clinics=clinics, name=patient_name, phone=phone,
+            clinic_id=clinic.pk, duplicate_choice=payload.get("duplicate_choice"),
+        )
+    else:
+        result = "reused"
+    # Serialize bookings for the selected patient and doctor before checking
+    # availability so concurrent requests cannot reserve the same slot.
+    patient = Patient.objects.select_for_update().get(pk=patient.pk)
+    doctor = Doctor.objects.select_for_update().get(pk=doctor.pk)
+    # The UI can preview availability, but the authoritative collision check is
+    # repeated here inside the write transaction for both create and reschedule.
+    window_start = scheduled_for - timedelta(minutes=90)
+    window_end = scheduled_for + timedelta(minutes=duration)
+    nearby = Consultation.objects.filter(
+        appointment_status=Consultation.APPOINTMENT_SCHEDULED,
+    ).filter(
+        Q(doctor=doctor) | Q(patient=patient),
+    ).filter(
+        scheduled_for__gte=window_start,
+        scheduled_for__lt=window_end,
+    ).exclude(pk=consultation.pk if consultation else None).select_related("patient")
+    for other in nearby:
+        other_end = other.scheduled_for + timedelta(minutes=other.duration_minutes)
+        if scheduled_for < other_end and other.scheduled_for < window_end and (
+            other.doctor_id == doctor.pk or other.patient_id == patient.pk
+        ):
+            raise ReceptionInputError("Este horário conflita com outra consulta do profissional ou paciente.")
+    if consultation:
+        previous = consultation.scheduled_for
+        changed = any([
+            previous != scheduled_for, consultation.doctor_id != doctor.pk,
+            consultation.clinic_id != clinic.pk, consultation.patient_id != patient.pk,
+            consultation.duration_minutes != duration,
+            consultation.appointment_type != appointment_type,
+        ])
+        consultation.patient, consultation.doctor, consultation.clinic = patient, doctor, clinic
+        consultation.scheduled_for = scheduled_for
+        consultation.duration_minutes = duration
+        consultation.appointment_type = appointment_type
+        consultation.contact_lead_hours = lead
+        consultation.save(update_fields=["patient", "doctor", "clinic", "scheduled_for", "duration_minutes",
+                                         "appointment_type", "contact_lead_hours"])
+        if not PatientClinic.objects.filter(patient=patient, clinic=clinic).exists():
+            patient.clinics.add(clinic, through_defaults={"created_by": actor})
+        if changed:
+            _activity(patient=patient, consultation=consultation, clinic=clinic, actor=actor,
+                      kind=ReceptionActivity.APPOINTMENT_RESCHEDULED,
+                      data={"date": scheduled_for.date().isoformat(), "time": scheduled_for.strftime("%H:%M")})
+        return consultation, result
+    consultation = Consultation.objects.create(
+        slug=f"aurora-{uuid4().hex[:20]}", patient=patient, doctor=doctor, clinic=clinic,
+        scheduled_for=scheduled_for, duration_minutes=duration, appointment_type=appointment_type,
+        contact_lead_hours=lead, status=Consultation.STATUS_NOT_STARTED,
+        appointment_status=Consultation.APPOINTMENT_SCHEDULED,
+    )
+    if not PatientClinic.objects.filter(patient=patient, clinic=clinic).exists():
+        patient.clinics.add(clinic, through_defaults={"created_by": actor})
+    now = timezone.now()
+    OperationalEvent.objects.create(
+        consultation=consultation, event_key=f"{consultation.slug}-created", kind=OperationalEvent.KIND_CREATED,
+        occurred_at=now, detail="Agendamento registrado pela recepção.", actor=actor, origin="reception",
+    )
+    _activity(patient=patient, consultation=consultation, clinic=clinic, actor=actor,
+              kind=ReceptionActivity.APPOINTMENT_CREATED,
+              data={"date": scheduled_for.date().isoformat(), "time": scheduled_for.strftime("%H:%M")})
+    return consultation, result
+
+
+@transaction.atomic
+def cancel_appointment(*, actor, clinics, appointment_id):
+    consultation = appointment_queryset(clinics).select_for_update().filter(pk=appointment_id).first()
+    if consultation is None:
+        raise PermissionDenied
+    if consultation.appointment_status == Consultation.APPOINTMENT_CANCELLED:
+        return consultation
+    consultation.appointment_status = Consultation.APPOINTMENT_CANCELLED
+    consultation.save(update_fields=["appointment_status"])
+    OperationalEvent.objects.create(
+        consultation=consultation, event_key=f"appt-cancel-{uuid4().hex}",
+        kind=OperationalEvent.KIND_CREATED, occurred_at=timezone.now(),
+        detail="Agendamento cancelado pela recepção.", actor=actor, origin="reception",
+    )
+    _activity(patient=consultation.patient, consultation=consultation, clinic=consultation.clinic,
+              actor=actor, kind=ReceptionActivity.APPOINTMENT_CANCELLED,
+              data={"date": timezone.localtime(consultation.scheduled_for).date().isoformat(),
+                    "time": timezone.localtime(consultation.scheduled_for).strftime("%H:%M")})
+    return consultation
+
+
+@transaction.atomic
+def record_contact(*, actor, clinics, patient_id, clinic_id, result, consultation_id=None):
+    allowed_results = {"completed", "no_answer", "callback", "wrong_number"}
+    if result not in allowed_results:
+        raise ReceptionInputError("Escolha um resultado de contato disponível.")
+    if not patient_scope(clinics).filter(pk=patient_id).exists():
+        raise PermissionDenied
+    patient = Patient.objects.select_for_update().filter(pk=patient_id).first()
+    clinic = Clinic.objects.filter(pk=clinic_id, pk__in=clinics).first()
+    if patient is None or clinic is None or not _patient_in_clinic(patient, clinic, clinics):
+        raise PermissionDenied
+    consultation = None
+    if consultation_id:
+        consultation = appointment_queryset(clinics).filter(pk=consultation_id, patient=patient).first()
+        if consultation is None:
+            raise PermissionDenied
+    _activity(patient=patient, consultation=consultation, clinic=clinic, actor=actor,
+              kind=ReceptionActivity.CONTACT_RECORDED, data={"result": result})
+    return patient
+
+
+def operational_timeline(consultation, *, clinics):
+    """Timeline maps stored events to safe reception labels; never returns event.detail."""
+    result = []
+    for event in consultation.operational_events.filter(origin="reception").select_related("actor"):
+        label = {
+            "appointment_rescheduled": "Consulta reagendada",
+            "appointment_cancelled": "Consulta cancelada",
+            "contact_recorded": "Contato registrado",
+        }.get(event.kind)
+        if label:
+            result.append({"label": label, "occurred_at": _json_time(event.occurred_at)})
+    for activity in consultation.reception_activities.select_related("actor"):
+        label = dict(ReceptionActivity.KIND_CHOICES).get(activity.kind, "Atualização")
+        if activity.kind == ReceptionActivity.CONTACT_RECORDED:
+            label = {
+                "completed": "Contato realizado", "no_answer": "Sem resposta",
+                "callback": "Retorno combinado", "wrong_number": "Número incorreto",
+            }.get(activity.data.get("result"), "Contato registrado")
+        result.append({"label": label, "occurred_at": _json_time(activity.occurred_at)})
+    for event in consultation.pilot_wa_events.all():
+        label = dict(PilotWhatsAppOperationalEvent.KIND_CHOICES).get(event.kind, "Atualização da pré-consulta")
+        result.append({"label": label, "occurred_at": _json_time(event.occurred_at)})
+    result.sort(key=lambda item: item["occurred_at"] or "", reverse=True)
+    return result[:30]

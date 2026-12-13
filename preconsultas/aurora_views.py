@@ -1,0 +1,232 @@
+"""JSON endpoints and SPA entry point for the approved Aurora reception UI."""
+import json
+from datetime import date, timedelta, datetime, time
+
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import PermissionDenied
+from django.db.models import Count, Q
+from django.http import JsonResponse
+from django.shortcuts import render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.http import require_GET, require_POST
+
+from . import aurora_services as service
+from .models import Clinic, Doctor, PatientClinic
+
+
+MAX_JSON_BYTES = 16_384
+
+
+def _payload(request):
+    if request.content_type != "application/json" or len(request.body) > MAX_JSON_BYTES:
+        raise service.ReceptionInputError("Requisição inválida.")
+    try:
+        value = json.loads(request.body)
+    except (ValueError, UnicodeDecodeError):
+        raise service.ReceptionInputError("Requisição inválida.") from None
+    if not isinstance(value, dict):
+        raise service.ReceptionInputError("Requisição inválida.")
+    return value
+
+
+def _safe_response(view):
+    """Convert domain errors to small, non-sensitive JSON responses."""
+    def wrapper(request, *args, **kwargs):
+        try:
+            return view(request, *args, **kwargs)
+        except PermissionDenied:
+            return JsonResponse({"error": "forbidden"}, status=403)
+        except service.ReceptionInputError as error:
+            return JsonResponse({"error": str(error)}, status=400)
+    wrapper.__name__ = view.__name__
+    return wrapper
+
+
+@login_required
+@require_GET
+@_safe_response
+def aurora_reception(request):
+    service.allowed_clinics(request.user)
+    return render(request, "preconsultas/aurora_reception.html")
+
+
+@login_required
+@require_GET
+@_safe_response
+def api_reference(request):
+    clinics = list(service.allowed_clinics(request.user).order_by("name"))
+    clinic_ids = [item.pk for item in clinics]
+    doctors = (Doctor.objects.filter(clinics__in=clinic_ids).distinct().order_by("name"))
+    return JsonResponse({
+        "clinics": [{"id": item.pk, "name": item.name} for item in clinics],
+        "doctors": [{"id": item.pk, "name": item.name,
+                     "clinic_ids": list(item.clinics.filter(pk__in=clinic_ids).values_list("pk", flat=True))}
+                    for item in doctors],
+    })
+
+
+@login_required
+@require_GET
+@_safe_response
+def api_appointments(request):
+    clinics = service.allowed_clinics(request.user)
+    today = timezone.localdate()
+    try:
+        start = date.fromisoformat(request.GET.get("start", (today - timedelta(days=2)).isoformat()))
+        end = date.fromisoformat(request.GET.get("end", (today + timedelta(days=35)).isoformat()))
+    except ValueError:
+        raise service.ReceptionInputError("Período inválido.") from None
+    if end < start or (end - start).days > 62:
+        raise service.ReceptionInputError("Selecione um período de até 63 dias.")
+    start_at = timezone.make_aware(datetime.combine(start, time.min), timezone.get_current_timezone())
+    end_at = timezone.make_aware(datetime.combine(end + timedelta(days=1), time.min),
+                                 timezone.get_current_timezone())
+    queryset = service.appointment_queryset(clinics).filter(scheduled_for__gte=start_at,
+                                                             scheduled_for__lt=end_at)
+    clinic_id = request.GET.get("clinic", "")
+    doctor_id = request.GET.get("doctor", "")
+    query = request.GET.get("q", "").strip()[:100]
+    if clinic_id:
+        queryset = queryset.filter(clinic_id=clinic_id)
+    if doctor_id:
+        queryset = queryset.filter(doctor_id=doctor_id)
+    if query:
+        phone_ids = service.patient_search_ids(query, clinics)
+        queryset = queryset.filter(Q(patient__name__icontains=query) | Q(patient_id__in=phone_ids))
+    items = list(queryset[:501])
+    if len(items) > 500:
+        raise service.ReceptionInputError("Refine a busca para exibir menos atendimentos.")
+    result = []
+    for consultation in items:
+        item = service.serialize_appointment(consultation)
+        item["timeline"] = service.operational_timeline(consultation, clinics=clinics)
+        item["whatsapp_start_url"] = reverse("recepcao:whatsapp_start", args=[consultation.pk])
+        item["whatsapp_status_url"] = reverse("recepcao:whatsapp_status", args=[consultation.pk])
+        result.append(item)
+    return JsonResponse({"appointments": result, "start": start.isoformat(), "end": end.isoformat()})
+
+
+@login_required
+@require_GET
+@_safe_response
+def api_patients(request):
+    clinics = service.allowed_clinics(request.user)
+    scope = Q_consultation_clinics(clinics)
+    clinic_id = request.GET.get("clinic", "")
+    if clinic_id:
+        if not str(clinic_id).isdigit() or not clinics.filter(pk=clinic_id).exists():
+            raise PermissionDenied
+        scope = Q(consultation__clinic_id=clinic_id) | Q(clinic_links__clinic_id=clinic_id)
+    queryset = service.patient_scope(clinics).annotate(
+        appointments_count=Count("consultation", filter=Q_consultation_clinics(clinics), distinct=True),
+    ).filter(scope).order_by("name", "pk")
+    query = request.GET.get("q", "").strip()[:100]
+    if query:
+        phone_ids = service.patient_search_ids(query, clinics)
+        queryset = queryset.filter(Q(name__icontains=query) | Q(pk__in=phone_ids))
+    filter_value = request.GET.get("filter", "all")
+    if filter_value == "without_appointments":
+        queryset = queryset.filter(appointments_count=0)
+    patients = list(queryset[:101])
+    if len(patients) > 100:
+        patients = patients[:100]
+    rows = []
+    for patient in patients:
+        clinic_ids = set(PatientClinic.objects.filter(patient=patient, clinic__in=clinics)
+                         .values_list("clinic_id", flat=True))
+        clinic_ids.update(patient.consultation_set.filter(clinic__in=clinics)
+                          .values_list("clinic_id", flat=True))
+        rows.append({"id": patient.pk, "name": patient.name, "phone": patient.phone,
+                     "consultation_count": patient.appointments_count,
+                     "clinic_ids": sorted(clinic_ids)})
+    return JsonResponse({"patients": rows, "total": len(rows)})
+
+
+def Q_consultation_clinics(clinics):
+    return Q(consultation__clinic__in=clinics)
+
+
+@login_required
+@require_GET
+@_safe_response
+def api_patient_detail(request, patient_id):
+    clinics = service.allowed_clinics(request.user)
+    patient = service.patient_scope(clinics).filter(pk=patient_id).first()
+    if patient is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    payload = service.patient_payload(patient, clinics=clinics)
+    clinic_ids = set(PatientClinic.objects.filter(patient=patient, clinic__in=clinics)
+                     .values_list("clinic_id", flat=True))
+    clinic_ids.update(patient.consultation_set.filter(clinic__in=clinics)
+                      .values_list("clinic_id", flat=True))
+    payload["clinics"] = list(Clinic.objects.filter(pk__in=clinic_ids).order_by("name")
+                               .values("id", "name"))
+    return JsonResponse(payload)
+
+
+@login_required
+@require_GET
+@_safe_response
+def api_duplicates(request):
+    clinics = service.allowed_clinics(request.user)
+    candidates = service.find_patient_candidates(
+        name=request.GET.get("name", ""), phone=request.GET.get("phone", ""), clinics=clinics,
+    )
+    return JsonResponse({"candidates": [
+        {"id": item.pk, "name": item.name, "phone": item.phone}
+        for item in candidates[:8]
+    ]})
+
+
+@login_required
+@require_POST
+@_safe_response
+def api_patient_save(request):
+    payload = _payload(request)
+    clinics = service.allowed_clinics(request.user)
+    patient, action = service.save_patient(
+        actor=request.user, clinics=clinics, patient_id=payload.get("id"),
+        name=payload.get("name"), phone=payload.get("phone"), clinic_id=payload.get("clinic_id"),
+        duplicate_choice=str(payload.get("duplicate_choice") or ""),
+    )
+    return JsonResponse({"patient": service.patient_payload(patient, clinics=clinics), "action": action},
+                        status=201 if action == "created" else 200)
+
+
+@login_required
+@require_POST
+@_safe_response
+def api_appointment_save(request):
+    payload = _payload(request)
+    appointment, patient_action = service.save_appointment(
+        actor=request.user, clinics=service.allowed_clinics(request.user), payload=payload,
+    )
+    item = service.serialize_appointment(appointment)
+    item["timeline"] = service.operational_timeline(appointment, clinics=service.allowed_clinics(request.user))
+    item["whatsapp_start_url"] = reverse("recepcao:whatsapp_start", args=[appointment.pk])
+    item["whatsapp_status_url"] = reverse("recepcao:whatsapp_status", args=[appointment.pk])
+    return JsonResponse({"appointment": item, "patient_action": patient_action}, status=201)
+
+
+@login_required
+@require_POST
+@_safe_response
+def api_appointment_cancel(request, appointment_id):
+    appointment = service.cancel_appointment(
+        actor=request.user, clinics=service.allowed_clinics(request.user), appointment_id=appointment_id,
+    )
+    return JsonResponse({"appointment": service.serialize_appointment(appointment)})
+
+
+@login_required
+@require_POST
+@_safe_response
+def api_contact_record(request, patient_id):
+    payload = _payload(request)
+    patient = service.record_contact(
+        actor=request.user, clinics=service.allowed_clinics(request.user), patient_id=patient_id,
+        clinic_id=payload.get("clinic_id"), result=payload.get("result"),
+        consultation_id=payload.get("consultation_id"),
+    )
+    return JsonResponse({"patient": {"id": patient.pk, "name": patient.name}})

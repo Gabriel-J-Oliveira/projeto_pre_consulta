@@ -8,7 +8,7 @@ def default_login_destination(user):
     if Doctor.objects.filter(user=user, clinics__isnull=False).exists():
         return "preconsultas:dashboard"
     if ReceptionProfile.objects.filter(user=user, clinics__isnull=False).exists():
-        return "recepcao:preconsultations"
+        return "recepcao:aurora"
     if user.is_active and user.is_staff:
         return "admin:index"
     return "accounts:access_denied"

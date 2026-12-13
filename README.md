@@ -187,3 +187,13 @@ O desenvolvimento acontece em branches curtas por tarefa, sempre integradas por
 Pull Request para `main`, com CI aprovado e revisão do outro desenvolvedor. Consulte
 [`CONTRIBUTING.md`](CONTRIBUTING.md) para os padrões de branches, revisão e cuidados
 com dados e arquivos locais.
+
+## Aurora funcional
+
+A integração funcional das telas aprovadas está em desenvolvimento na branch
+`feature/aurora-functional-integration`, baseada na E9 e ainda sem implantação no
+ambiente compartilhado. A Central, Agenda e Gestão de Pacientes reutilizam o app
+Django `preconsultas`; detalhes e limitações estão no
+[handoff técnico Aurora](docs/planning/aurora-functional-handoff.md), com o estado
+real e os testes no [ROADMAP](docs/planning/ROADMAP.md). A migração 0016 depende
+de E8/E9 integradas; não a aplique ao banco compartilhado antes da sequência de PRs.

@@ -1403,3 +1403,126 @@ como a transição operacional explícita será feita antes de usar E9 real como
 entrada para publicação médica. Arquivos WhatsApp, status delivered/read,
 agrupamento temporal e integração Meta permanecem fora do escopo. Próximo passo:
 revisar a PR #17 dependente da PR #16, sem merge automático.
+## 29. Integração funcional Aurora — em revisão — 13/12/2026
+
+Branch isolada `feature/aurora-functional-integration`, baseada no HEAD E9
+`eb6c86eb0df337d8d18a8217e944a9e1c09e46c5`, sem alterar as PRs #16/#17,
+main, checkout principal ou banco compartilhado. A proposta de integração é
+manter a sequência PR #16 (E8) → PR #17 (E9) → PR Aurora; nenhum merge foi
+executado nesta entrega.
+
+- A tela de recepção servida em `/recepcao/` reúne Central, Agenda e Diretório
+  Aurora em uma SPA. O CSS/tema aprovado foi preservado como asset. O endpoint
+  legado `/recepcao/pre-consultas/` permanece como compatibilidade sem acesso na
+  navegação Aurora.
+- API e serviços novos consultam dados PostgreSQL do domínio atual com escopo de
+  `ReceptionProfile.clinics`, cadastro e duplicidade explícitos, agenda e
+  operações persistidas. `PatientClinic`, duração e estado de agenda separados,
+  `ReceptionActivity` e o backfill aditivo exigem migração 0016 (dependência
+  `0015_interviewevent_channel_incoming_and_more`). A migração preserva consultas,
+  entrevistas e documentos; nada foi aplicado no banco compartilhado.
+- O convite E9 continua ligado a `Consultation` existente e exige confirmação
+  explícita; agendar/cadastrar não envia mensagens. O painel mostra projeção
+  operacional sanitizada e atualiza periodicamente, sem promover estados ou
+  liberar conteúdo clínico à recepção.
+- Dependências documentais: handoff
+  [Aurora](aurora-functional-handoff.md); operação e atualização estão na seção
+  [20 do deploy](../deploy.md#20-central-da-recepção-aurora-funcional).
+
+Validação local em banco SQLite temporário e somente com registros fictícios:
+`manage.py check` sem alertas; `makemigrations --check --dry-run` sem drift; suíte
+Django completa com 374 testes executados, 354 aprovados e 20 ignorados por
+dependências de backend/serviços; `node --check` e `git diff --check` aprovados. Como SQLite não
+executa os bloqueios transacionais de PostgreSQL, as verificações concorrentes
+precisam rodar na CI PostgreSQL da PR Aurora; não se declara validação PostgreSQL
+local. O preview navegável comprovou Central, Agenda, cadastro independente,
+criação de agendamento e atualização do histórico, sem envio WhatsApp; capturas
+locais foram salvas fora do repositório em `.../Lume-E9/aurora-functional-*.png`.
+
+Durante a revisão, regressões específicas passaram a cobrir o vínculo do médico
+à mesma clínica da consulta e a comparação de telefones legados formatados. A
+projeção da agenda exige essa igualdade; a detecção de duplicidade normaliza o
+telefone completo após uma busca preliminar pelos últimos quatro dígitos.
+
+A validação foi executada no worktree e DB temporários; não usou nem alterou
+registros/volumes compartilhados. Nenhuma migração foi aplicada à VM. A PR #18 foi
+aberta em rascunho sobre `feature/e9-whatsapp-interview`, dependente da #17 e, por
+consequência, da #16:
+https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/18. O run CI
+49131765441 falhou no PostgreSQL: três testes revelaram `FOR UPDATE` aplicado a
+queries com `DISTINCT`, que PostgreSQL não permite. A consulta de agenda agora não
+usa `DISTINCT` (a relação médico-clínica é única) e os locks de paciente usam a
+linha-base `Patient` depois da checagem de escopo. A regressão foi corrigida nesta
+branch. O run 49132121330 então encontrou um `event_key` de cancelamento maior que
+50 caracteres no PostgreSQL; SQLite não aplica esse limite. A chave agora usa um
+prefixo curto e UUID completo, e uma regressão exige até 50 caracteres. A CI do
+commit `95700d40c6142960099bed789403ebc02dd9adf3` passou no run GitHub
+49132873166: checks, drift, migração, `load_demo` repetido e suíte PostgreSQL 17.
+A PR #18 não tem revisão humana e permanece em rascunho.
+Sequência recomendada permanece #16 → atualizar #17 para `main`/revalidar CI e
+aprovação → integrar #17 → atualizar/revalidar Aurora.
+
+## 30. Homologação Aurora na VM compartilhada — 13/12/2026
+
+Por autorização explícita, a Aurora foi implantada diretamente para homologação
+sem mesclar ou alterar a base das PRs empilhadas. A cadeia continuou aberta:
+PR #16 (#E8) sobre `chore/pre-ai-handoff`, PR #17 (E9) sobre #16, PR #18
+(Aurora) sobre `feature/e9-whatsapp-interview`. Todas permaneceram abertas;
+nenhum merge ou alteração de base foi realizado.
+
+Antes da implantação, a VM estava em `619d92f` com a migração 0014 aplicada e
+um diretório local não rastreado `infra/e2/evolution-fixed/`. Esse diretório foi
+preservado; o checkout da VM avançou sem alterações forçadas para
+`37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e`. O ajuste nesse SHA impede no serviço
+E9 iniciar convite em consulta com agenda cancelada (incluindo estado legado);
+uma entrevista ativa permanece intacta. O teste de regressão cobre os dois
+comportamentos. A CI PostgreSQL 17 da revisão atual passou no run
+[49143714316](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49143714316).
+
+O plano de migração foi conferido antes da aplicação: 0015 adiciona proveniência,
+inbox/outbox e eventos operacionais, e preenche metadados legados; 0016 adiciona
+estado de agenda, duração, vínculo Patient–Clinic e histórico administrativo,
+preenchendo os vínculos a partir das consultas. Não há operações de remoção.
+Um backup PostgreSQL restrito a root foi guardado em
+`/var/backups/preconsulta/preaurora-before-37f2eb1-20261213T180113Z.dump` antes
+da aplicação. As migrações 0015 e 0016 foram aplicadas com sucesso. Os totais
+confirmados antes/depois foram 9 pacientes, 9 consultas, 2 entrevistas, 2
+documentos e 4 contas.
+
+A imagem `preconsulta-e2-app:local` foi reconstruída. Somente os containers
+`web`, `worker` e `document-worker` foram recriados. PostgreSQL, Redis, Evolution,
+seus volumes, a instância `preconsulta-piloto-e4`, o webhook e o número conectado
+foram preservados. Após o restart, todos os serviços estavam saudáveis; os dois
+workers responderam ping, Django check, migration drift/check e contrato offline
+passaram. A Evolution reportou `open`; o webhook continuou habilitado para
+`MESSAGES_UPSERT`, com URL interna e header autenticado. Nenhum convite ou outra
+mensagem foi enviado.
+
+O túnel SSH local foi iniciado para `http://127.0.0.1:18000/recepcao/`. A página
+de login respondeu HTTP 200, a rota protegida redirecionou para login, e os assets
+Aurora CSS/JS responderam HTTP 200. A automação de navegador não conseguiu capturar
+a janela Chrome deste ambiente; isso não foi classificado como falha da aplicação.
+As telas logadas não foram inspecionadas visualmente nesta implantação. A conta
+`recepcao.demo` existe, está ativa e possui vínculo com uma clínica; a senha não
+foi exibida nem alterada. Os testes funcionais autenticados permaneceram no banco
+temporário local e na CI, nunca no banco compartilhado.
+
+Limites visuais conhecidos: a Agenda permite navegação Hoje/Semana anterior/Próxima
+semana e seleção de dia, sem calendário mensal nem intervalo arbitrário. O
+acompanhamento expandido é um painel contextual lateral com resumo, status de
+documentos, estado operacional, timeline e ações; não é uma tela ampla separada
+como no protótipo de expansão. Esses desvios não bloqueiam cadastro, agendamento,
+acompanhamento básico ou preparação do convite.
+
+O serviço E9 agora rejeita iniciar um convite em consulta cancelada antes de
+criar sessão/convite. O cancelamento não muda o estado de entrevistas já ativas;
+interrupção automática continua sem transição aprovada. Para o teste real, a
+recepção deve cadastrar o paciente pela Aurora, agendar com clínica/médico,
+selecionar o atendimento e conferir o painel. O envio só ocorrerá após a ação de
+confirmação explícita. Não pré-cadastrar telefone, não executar `load_demo` e não
+testar o envio nesta etapa.
+
+Estado: homologação implantada, pronta para revisão manual visual e cadastro do
+atendimento demonstrativo. E3–E9 foram cobertos pela suíte local temporária e CI
+PostgreSQL; não houve teste da suíte no banco compartilhado. A PR #18 permanece
+rascunho e depende da integração ordenada das PRs #16 e #17.
