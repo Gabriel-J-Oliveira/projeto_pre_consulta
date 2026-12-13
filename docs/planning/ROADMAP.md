@@ -1530,7 +1530,9 @@ rascunho e depende da integração ordenada das PRs #16 e #17.
 ## 31. Normalização de telefones e recuperação E4 — 13/12/2026
 
 Branch local `fix/whatsapp-phone-normalization-recovery`, derivada da integração
-Aurora. Nenhuma alteração foi publicada no GitHub; sem push, PR ou CI remota.
+Aurora. Implementação registrada localmente no commit
+`e1eb5127dd7507bf73724cde6d2573666faed1ae`; esse commit contém o código e a
+documentação operacional. Não foi publicado no GitHub; sem push, PR ou CI remota.
 A VM estava em `37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e`, detached, com o diretório
 local não rastreado `infra/e2/evolution-fixed/`; ele permaneceu intocado. A
 alteração foi aplicada como patch revisável, sem checkout Windows alterado.
@@ -1584,4 +1586,5 @@ explícita para usar **Recuperar convite incerto** no acompanhamento da Central.
 Essa ação pode enviar uma mensagem real; não clicar até confirmar o destinatário.
 Depois, observar resultado registrado e eventual resposta E4 sem iniciar P1–P9
 automaticamente. A conexão permaneceu `open`. A CI PostgreSQL 17 e os testes de
-concorrência devem ser executados em PR; ainda não houve commit ou publicação.
+concorrência devem ser executados antes de revisão/integração. Não houve push, PR
+ou CI remota.
