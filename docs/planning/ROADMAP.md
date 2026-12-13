@@ -1363,8 +1363,9 @@ de `feature/e8-publication-review` em `619d92f91117dfa93ee84e4cd3fb7203cd102b0a`
 Trabalho em worktree separado; o checkout original, as branches/PRs E8 e o
 ambiente compartilhado não foram alterados. Publicada como PR #17 em
 `feature/e9-whatsapp-interview`, base `feature/e8-publication-review`, HEAD
-`1641c666d7d0cd196e0711c26e467f4596580944`. A CI da PR está aguardando
-execução no GitHub; não declarar PostgreSQL validado até sua conclusão.
+`c764a1aafb5c9c442f70c1679ec2393a8f65d7fb`. CI real no GitHub passou no
+PostgreSQL 17 no run [49125990602](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49125990602):
+migrações e `load_demo` passaram; 354 testes executados, 3 ignorados.
 
 - O serviço inicia no `Consultation` existente, confere o perfil/clínica, a
   compatibilidade médico-clínica e a correspondência do número confirmado com
@@ -1390,8 +1391,8 @@ execução no GitHub; não declarar PostgreSQL validado até sua conclusão.
   dos contratos: 35 testes passaram. Suíte Django completa em banco SQLite
   temporário: 354 executados, 334 passaram e 20 foram ignorados por recursos ausentes. Testes dirigidos
   E4/E9: 26 passaram e o teste E9 de concorrência foi ignorado em SQLite por
-  depender de `select_for_update`. Sem PostgreSQL 17/Docker disponível localmente;
-  CI real PostgreSQL ainda pendente. `git diff --check` passou.
+  depender de `select_for_update`. O teste PostgreSQL executou na CI 17. Sem
+  PostgreSQL/Docker disponível localmente. `git diff --check` passou.
 - O fluxo P0–P9 foi validado em teste com consultas, respostas e número fictícios;
   não houve envio real, tela Aurora ou alteração de dados compartilhados.
 
