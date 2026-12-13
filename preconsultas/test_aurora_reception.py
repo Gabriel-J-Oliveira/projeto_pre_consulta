@@ -237,6 +237,10 @@ class AuroraReceptionApiTests(TestCase):
         self.consultation.refresh_from_db()
         self.assertEqual(self.consultation.appointment_status, Consultation.APPOINTMENT_CANCELLED)
         self.assertEqual(self.consultation.status, Consultation.STATUS_NOT_STARTED)
+        cancel_event = OperationalEvent.objects.get(
+            consultation=self.consultation, origin="reception", kind=OperationalEvent.KIND_CREATED,
+        )
+        self.assertLessEqual(len(cancel_event.event_key), 50)
 
     def test_operational_projection_never_exposes_clinical_content_or_raw_event_details(self):
         OperationalEvent.objects.create(

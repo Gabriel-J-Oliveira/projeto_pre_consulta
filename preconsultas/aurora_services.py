@@ -422,7 +422,7 @@ def cancel_appointment(*, actor, clinics, appointment_id):
     consultation.appointment_status = Consultation.APPOINTMENT_CANCELLED
     consultation.save(update_fields=["appointment_status"])
     OperationalEvent.objects.create(
-        consultation=consultation, event_key=f"{consultation.slug}-appointment-cancelled-{uuid4().hex[:8]}",
+        consultation=consultation, event_key=f"appt-cancel-{uuid4().hex}",
         kind=OperationalEvent.KIND_CREATED, occurred_at=timezone.now(),
         detail="Agendamento cancelado pela recepção.", actor=actor, origin="reception",
     )

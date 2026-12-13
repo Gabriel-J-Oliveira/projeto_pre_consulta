@@ -1453,6 +1453,9 @@ https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/18. O run CI
 queries com `DISTINCT`, que PostgreSQL não permite. A consulta de agenda agora não
 usa `DISTINCT` (a relação médico-clínica é única) e os locks de paciente usam a
 linha-base `Patient` depois da checagem de escopo. A regressão foi corrigida nesta
-branch; nova CI está pendente. A PR não tem revisão humana e permanece em rascunho.
+branch. O run 49132121330 então encontrou um `event_key` de cancelamento maior que
+50 caracteres no PostgreSQL; SQLite não aplica esse limite. A chave agora usa um
+prefixo curto e UUID completo, e uma regressão exige até 50 caracteres. A próxima
+CI está pendente. A PR não tem revisão humana e permanece em rascunho.
 Sequência recomendada permanece #16 → atualizar #17 para `main`/revalidar CI e
 aprovação → integrar #17 → atualizar/revalidar Aurora.
