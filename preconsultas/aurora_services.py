@@ -185,7 +185,7 @@ def serialize_appointment(consultation, *, include_phone=True):
 def appointment_queryset(clinics):
     # The doctor's relationship must match the consultation's own clinic, not
     # merely any other clinic the reception user happens to be allowed to view.
-    return (Consultation.objects.filter(clinic__in=clinics, doctor__clinics=F("clinic_id")).distinct()
+    return (Consultation.objects.filter(clinic__in=clinics, doctor__clinics=F("clinic_id"))
             .select_related("patient", "doctor", "clinic")
             .order_by("scheduled_for", "pk"))
 
@@ -261,7 +261,9 @@ def save_patient(*, actor, clinics, patient_id=None, name, phone, clinic_id,
     list(Clinic.objects.select_for_update().filter(pk__in=clinics).order_by("pk").values_list("pk", flat=True))
     patient = None
     if patient_id:
-        patient = patient_scope(clinics).select_for_update().filter(pk=patient_id).first()
+        if not patient_scope(clinics).filter(pk=patient_id).exists():
+            raise PermissionDenied
+        patient = Patient.objects.select_for_update().filter(pk=patient_id).first()
         if patient is None or not _patient_in_clinic(patient, clinic, clinics):
             raise PermissionDenied
     candidates = find_patient_candidates(name=name, phone=phone, clinics=clinics,
@@ -436,7 +438,9 @@ def record_contact(*, actor, clinics, patient_id, clinic_id, result, consultatio
     allowed_results = {"completed", "no_answer", "callback", "wrong_number"}
     if result not in allowed_results:
         raise ReceptionInputError("Escolha um resultado de contato disponível.")
-    patient = patient_scope(clinics).select_for_update().filter(pk=patient_id).first()
+    if not patient_scope(clinics).filter(pk=patient_id).exists():
+        raise PermissionDenied
+    patient = Patient.objects.select_for_update().filter(pk=patient_id).first()
     clinic = Clinic.objects.filter(pk=clinic_id, pk__in=clinics).first()
     if patient is None or clinic is None or not _patient_in_clinic(patient, clinic, clinics):
         raise PermissionDenied

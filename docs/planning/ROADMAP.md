@@ -1448,9 +1448,11 @@ A validação foi executada no worktree e DB temporários; não usou nem alterou
 registros/volumes compartilhados. Nenhuma migração foi aplicada à VM. A PR #18 foi
 aberta em rascunho sobre `feature/e9-whatsapp-interview`, dependente da #17 e, por
 consequência, da #16:
-https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/18. O commit de
-implementação é `b504a86a43005fe41f3c23d7160d6bbe27fdf143`. Na primeira consulta,
-o check GitHub `Django checks and tests` estava enfileirado no run 49131705786,
-sem revisão humana; a CI PostgreSQL ainda não está aprovada. Sequência
-recomendada permanece #16 → atualizar #17 para `main`/revalidar CI e aprovação
-→ integrar #17 → atualizar/revalidar Aurora.
+https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/18. O run CI
+49131765441 falhou no PostgreSQL: três testes revelaram `FOR UPDATE` aplicado a
+queries com `DISTINCT`, que PostgreSQL não permite. A consulta de agenda agora não
+usa `DISTINCT` (a relação médico-clínica é única) e os locks de paciente usam a
+linha-base `Patient` depois da checagem de escopo. A regressão foi corrigida nesta
+branch; nova CI está pendente. A PR não tem revisão humana e permanece em rascunho.
+Sequência recomendada permanece #16 → atualizar #17 para `main`/revalidar CI e
+aprovação → integrar #17 → atualizar/revalidar Aurora.
