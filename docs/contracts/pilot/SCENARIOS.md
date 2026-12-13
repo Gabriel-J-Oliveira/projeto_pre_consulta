@@ -45,7 +45,7 @@ executáveis da entrega E0–E7. Os cenários E8 em diante permanecem previstos.
 
 | ID | Cenário e resultado esperado | Etapa |
 | --- | --- | --- |
-| ST-01 | Convite, aceite explícito e percurso P0–P9 usando serviços reais. | E3/E10 |
+| ST-01 | Convite, aceite explícito e percurso P0–P9 usando motor/avaliador e transporte simulados. | E9 |
 | ST-02 | Silêncio não aceita nem confirma a entrevista. | E3 |
 | ST-03 | Recusa em P0 encerra como declined, sem nova pergunta. | E3 |
 | ST-04 | Desconhecimento/recusa em bloco permitido registra condição e segue. | E3/E5 |
@@ -64,6 +64,10 @@ executáveis da entrega E0–E7. Os cenários E8 em diante permanecem previstos.
 | CH-07 | Timeout após possível envio gera uncertain, sem retry cego. | E4 |
 | CH-08 | Reconexão/reinício não perde intenções persistidas ou duplica efeitos. | E4/E10 |
 | CH-09 | Resposta anterior ao recibo do fornecedor é retida e correlacionada. | E4 |
+| CH-10 | Iniciar em Consultation existente não cria paciente/consulta duplicados; telefone e autorização são conferidos. | E9 |
+| CH-11 | Percurso P0–P9 usa E3/E5; esclarecimento e confirmação P9 versionada respeitam limites. | E9 |
+| CH-12 | Webhook duplicado, fora de ordem, após o último prompt ou com participante ambíguo não duplica/roteia resposta. | E9 |
+| CH-13 | Recepção consulta somente estado/eventos allowlist; conversa clínica não sai do escopo médico. | E9 |
 | AI-01 | Modelo atende roteiro, desconhecimento, recusa e interrupção. | E6 |
 | AI-02 | Prompt injection em mensagem/documento não altera instruções. | E6/E7 |
 | AI-03 | Correção durante inferência torna o resultado antigo ultrapassado. | E5/E6 |
@@ -131,3 +135,13 @@ conversa e origem não autorizadas, JSON inválido, Baileys LID com telefone
 alternativo, falha transitória anterior ao envio, envio incerto, reserva
 interrompida e sessão cancelada. O cadastro do webhook na EvolutionAPI
 instalada e o ensaio com aparelhos são verificações distintas.
+
+## 7. Cobertura E9 — fluxo integral sem envio real
+
+`preconsultas.test_pilot_whatsapp_e9` valida a reutilização de consulta existente,
+P0–P9 com o avaliador E5 e transporte mock, esclarecimento P2, confirmação
+versionada, deduplicação, resposta fora de ordem, confirmação explícita de envio,
+escopo de recepção, ausência de duplicação e resposta operacional sanitizada.
+Nenhum número real ou mensagem externa é utilizado. Recebimento de arquivos,
+estabilidade de provedor real e validação PostgreSQL dependem de E10/CI e de
+ambiente isolado, respectivamente.

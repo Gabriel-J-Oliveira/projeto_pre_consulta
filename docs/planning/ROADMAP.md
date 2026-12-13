@@ -1355,3 +1355,47 @@ alterados. Nenhuma migração foi aplicada ao PostgreSQL compartilhado.
 Estado: implementação validada em worktree e PostgreSQL descartável; ainda não
 publicada. Não aplicar a migração ao ambiente compartilhado até revisão e
 aprovação; não marcar E8 concluída antes da revisão do outro desenvolvedor.
+
+## 28. E9 — entrevista completa pelo WhatsApp — 13/12/2026
+
+Implementação na branch `feature/e9-whatsapp-interview`, derivada diretamente
+de `feature/e8-publication-review` em `619d92f91117dfa93ee84e4cd3fb7203cd102b0a`.
+Trabalho em worktree separado; o checkout original, as branches/PRs E8 e o
+ambiente compartilhado não foram alterados. Ainda não publicada.
+
+- O serviço inicia no `Consultation` existente, confere o perfil/clínica, a
+  compatibilidade médico-clínica e a correspondência do número confirmado com
+  o contato registrado. Reutiliza sessão criada sem convite e repetições
+  idênticas; não cria paciente ou consulta.
+- O worker E4 reaproveitado drena inbox e novo outbox transacional. E5 avalia
+  texto P1–P8; P0 exige código do convite, P9 recapitula respostas registradas,
+  exige a versão integral atual e permite pedir correção de P1–P8. Esclarecimento,
+  decisão, pausa/retomada, chegada antes do recibo, mensagens fora de ordem,
+  duplicadas e tardias têm tratamento específico. Timeouts de saída ficam
+  incertos sem retry cego. P7 não recebe arquivos.
+- Eventos de fala registram origem WhatsApp e vínculo ao inbox sem atribuir
+  autoria à recepção/médico. API operacional por clínica expõe apenas estado,
+  eventos allowlist e horário; não expõe conversa, telefone, respostas ou anexos.
+  O endpoint de início exige login, CSRF e confirmação explícita. Admin/staff sem
+  perfil continua sem acesso clínico.
+- Migração aditiva `0015_interviewevent_channel_incoming_and_more` acrescenta
+  proveniência, datas, inbox/outbox e eventos operacionais. A migração preserva
+  linhas existentes e preenche origem/horário de eventos E4 legados. Nenhuma
+  migração foi aplicada ao PostgreSQL compartilhado. Não houve mudança no Compose,
+  segredo ou dependência.
+- `manage.py check` e `makemigrations --check --dry-run` passaram. Harness offline
+  dos contratos: 35 testes passaram. Suíte Django completa em banco SQLite
+  temporário: 354 executados, 334 passaram e 20 foram ignorados por recursos ausentes. Testes dirigidos
+  E4/E9: 26 passaram e o teste E9 de concorrência foi ignorado em SQLite por
+  depender de `select_for_update`. Sem PostgreSQL 17/Docker disponível localmente;
+  CI real PostgreSQL ainda pendente. `git diff --check` passou.
+- O fluxo P0–P9 foi validado em teste com consultas, respostas e número fictícios;
+  não houve envio real, tela Aurora ou alteração de dados compartilhados.
+
+Pendências para revisão: executar concorrência em PostgreSQL 17 na CI; a
+`InterviewSession` segue independente de `Consultation.status`, e P9 não promove
+automaticamente a consulta operacional nem publica E8. A equipe deve decidir
+como a transição operacional explícita será feita antes de usar E9 real como
+entrada para publicação médica. Arquivos WhatsApp, status delivered/read,
+agrupamento temporal e integração Meta permanecem fora do escopo. Próximo passo:
+revisar o diff e o PR dependente da base E8, sem merge automático.

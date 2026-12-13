@@ -891,3 +891,12 @@ Aceite cobre PUB-01–08, AUTH-01–03 e DOC-07 em
 PostgreSQL real e são ignorados no SQLite. Os resultados por branch/SHA e os
 limites efetivamente validados constam no [ROADMAP](ROADMAP.md) e no
 [procedimento de teste E8](../deploy.md#18-publicação-e-revisão-médica--e8).
+
+## 30. E9 — entrevista pelo WhatsApp
+
+E9 conecta uma consulta já criada pela recepção ao transporte E4, reutilizando
+o motor P0–P9 de E3 e o avaliador determinístico E5. Não cria Patient/Consultation,
+não chama LLM/Ollama e não implementa as telas Aurora. O detalhe de serviços,
+rotas, segurança, fila e limitações está no [handoff E9](../contracts/pilot/E9-WHATSAPP.md).
+O estado desta entrega, SHA, testes e pendências será registrado no
+[ROADMAP](ROADMAP.md) sem concluir E10 ou implantar migração no banco compartilhado.

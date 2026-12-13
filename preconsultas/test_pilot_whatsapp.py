@@ -23,6 +23,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.fake.config = CONFIG
         self.fake.state.return_value = "open"
         self.fake.send_invite.return_value = "OUT-001"
+        self.fake.send_text.return_value = "OUT-E9-001"
         self.invite_id = whatsapp.queue_invite(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
             recipient=f"+{RECIPIENT}", config=CONFIG,

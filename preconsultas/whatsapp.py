@@ -9,9 +9,11 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import interview
-from .models import InterviewSession, PilotWhatsAppIncoming, PilotWhatsAppInvite
+from .models import (Consultation, InterviewSession, PilotWhatsAppIncoming,
+                     PilotWhatsAppInvite, PilotWhatsAppOperationalEvent, PilotWhatsAppOutbound)
 from .pilot_contracts import fingerprint, validate
 from .pilot_contracts.validation import event_identity
+from .state_engine import authorized_roles
 from .whatsapp_evolution import EvolutionClient, EvolutionConfig, TransportError, phone_jid, valid_message_id
 
 REPLY = re.compile(r"(ACEITO|RECUSO) ([A-F0-9]{12})", re.ASCII | re.IGNORECASE)
@@ -27,7 +29,9 @@ class ChannelError(ValueError):
 def normalize_recipient(number):
     if not isinstance(number, str):
         raise ChannelError("invalid_recipient")
-    number = number.strip().removeprefix("+")
+    if not re.fullmatch(r"\+?[0-9() .-]+", number.strip()):
+        raise ChannelError("invalid_recipient")
+    number = re.sub(r"\D", "", number)
     if not re.fullmatch(r"[1-9][0-9]{7,14}", number):
         raise ChannelError("invalid_recipient")
     return number
@@ -70,10 +74,7 @@ def _parse(raw, instance):
     text = message.get("conversation")
     if text is None and isinstance(message.get("extendedTextMessage"), dict):
         text = message["extendedTextMessage"].get("text")
-    if not isinstance(text, str) or len(text) > 80:
-        return None
-    tagged = REPLY.fullmatch(text.strip())
-    if tagged is None:
+    if not isinstance(text, str) or len(text) > 2000:
         return None
     provider_id = key.get("id")
     timestamp = data.get("messageTimestamp")
@@ -83,13 +84,12 @@ def _parse(raw, instance):
         occurred = datetime.fromtimestamp(timestamp, tz=utc.utc)
     except (ValueError, OSError, OverflowError):
         raise ChannelError("invalid_event") from None
-    decision, code = (s.upper() for s in tagged.groups())
-    return recipient, code, decision, provider_id, occurred
+    return recipient, text.strip(), provider_id, occurred
 
 
 @transaction.atomic
 def queue_invite(session_id, *, actor, expected_revision, recipient, config):
-    session, operator = interview._locked(session_id, actor, expected_revision, doctor_only=True)
+    session, operator = interview._locked(session_id, actor, expected_revision)
     if session.state != "created":
         raise ChannelError("not_invitable")
     recipient = normalize_recipient(recipient)
@@ -107,19 +107,114 @@ def queue_invite(session_id, *, actor, expected_revision, recipient, config):
 
 
 @transaction.atomic
+def start_from_consultation(consultation_id, *, actor, recipient, config, send_authorized=False):
+    """Start against an existing appointment. This function never creates Patient/Consultation."""
+    if send_authorized is not True:
+        raise PermissionDenied("Envio exige confirmação explícita.")
+    case = Consultation.objects.select_for_update().select_related("patient", "doctor").filter(
+        pk=consultation_id,
+    ).first()
+    if case is None:
+        raise PermissionDenied
+    if not authorized_roles(actor, case):
+        raise PermissionDenied
+    if not case.doctor.clinics.filter(pk=case.clinic_id).exists():
+        raise PermissionDenied
+    recipient = normalize_recipient(recipient)
+    try:
+        registered_number = normalize_recipient(case.patient.phone)
+    except ChannelError:
+        raise ChannelError("patient_contact_missing") from None
+    if recipient != registered_number:
+        raise ChannelError("recipient_mismatch")
+    current = case.interviews.filter(state__in=("created", "awaiting_acceptance", "in_progress",
+                                                 "awaiting_confirmation", "paused")).order_by("-pk").first()
+    if current is not None:
+        interview._session(current.pk, actor)
+        existing = getattr(current, "wa_invite", None)
+        if existing and (existing.recipient, existing.instance) == (recipient, config.instance):
+            return current.pk, existing.pk
+        if existing is None and current.state == "created":
+            progress = interview.progress(current.pk, actor=actor)
+            invite_id = queue_invite(current.pk, actor=actor, expected_revision=progress.revision,
+                                     recipient=recipient, config=config)
+            PilotWhatsAppOperationalEvent.objects.create(consultation=case, kind="invitation_queued")
+            return current.pk, invite_id
+        raise ChannelError("active_interview_conflict")
+    previous = case.interviews.order_by("-pk").first()
+    progress = interview.create_session(case.pk, actor=actor,
+                                        previous_session_id=previous.pk if previous else None)
+    invite_id = queue_invite(progress.session_id, actor=actor, expected_revision=progress.revision,
+                             recipient=recipient, config=config)
+    PilotWhatsAppOperationalEvent.objects.create(consultation=case, kind="invitation_queued")
+    return progress.session_id, invite_id
+
+
+def _prompt_text(session, *, override=None):
+    if override:
+        return override
+    from .pilot_contracts.roster import PROMPTS
+    index = int(session.current_question[1:])
+    prompt = PROMPTS[index]
+    if index == 9:
+        lines = ["Recapitulação das suas respostas (sem interpretação clínica):"]
+        for key in sorted(session.answers, key=lambda value: int(value[1:])):
+            answer = session.answers[key]
+            text = answer.get("text")
+            if text:
+                lines.append(f"{key}: {text}")
+        lines.append(f"{prompt} Para confirmar esta versão, responda CONFIRMO {session.recap_version.upper()}.")
+        return "\n".join(lines)[:3500]
+    if index == 7:
+        prompt += " Nesta etapa não envie arquivos pelo WhatsApp; informe apenas sua decisão."
+    return prompt
+
+
+def _queue_outbound(invite, progress, *, kind="question", text=None):
+    session = InterviewSession.objects.get(pk=progress.session_id)
+    if session.state not in {"in_progress", "awaiting_confirmation"} or not session.current_question:
+        return None
+    body = _prompt_text(session, override=text)
+    key = f"wa:{invite.pk}:{session.revision}:{session.current_question}:{kind}"
+    message, _ = PilotWhatsAppOutbound.objects.get_or_create(
+        idempotency_key=key,
+        defaults={"invite": invite, "revision": session.revision, "question_id": session.current_question,
+                  "kind": kind, "text": body},
+    )
+    return message.pk
+
+
+@transaction.atomic
 def receive_webhook(raw, config):
     parsed = _parse(raw, config.instance)
     if parsed is None:
         return "ignored"
-    recipient, code, decision, provider_id, occurred = parsed
-    invite = PilotWhatsAppInvite.objects.select_for_update().filter(
-        instance=config.instance, recipient=recipient, reply_code=code,
-        state__in=("sending", "accepted", "uncertain"),
-    ).first()
+    recipient, text, provider_id, occurred = parsed
+    tagged = REPLY.fullmatch(text)
+    if tagged:
+        decision, code = (part.upper() for part in tagged.groups())
+        invite = PilotWhatsAppInvite.objects.select_for_update().filter(
+            instance=config.instance, recipient=recipient, reply_code=code,
+            state__in=("sending", "accepted", "uncertain"),
+        ).first()
+    else:
+        decision, code = None, None
+        candidates = list(PilotWhatsAppInvite.objects.select_for_update().filter(
+            instance=config.instance, recipient=recipient, active=True, state="accepted",
+            session__state__in=("in_progress", "awaiting_confirmation", "paused"),
+        ).select_related("session").order_by("pk")[:2])
+        if not candidates:
+            # Retain a late message only when its historical session is unambiguous;
+            # apply_reply records it without reopening a terminal interview.
+            candidates = list(PilotWhatsAppInvite.objects.select_for_update().filter(
+                instance=config.instance, recipient=recipient, active=False, state="accepted",
+                session__state__in=("completed", "declined", "cancelled"),
+            ).select_related("session").order_by("-started_at", "-pk")[:2])
+        invite = candidates[0] if len(candidates) == 1 else None
     if (invite is None or invite.started_at is None
             or occurred < invite.started_at.replace(microsecond=0)):
         return "ignored"
-    stable = {"provider_message_id": provider_id, "decision": decision, "occurred_at": occurred.isoformat()}
+    stable = {"provider_message_id": provider_id, "text": text, "occurred_at": occurred.isoformat()}
     event_version = fingerprint(stable)
     event = validate({
         "contract_version": "channel.v1", "operation": "message_received",
@@ -129,12 +224,13 @@ def receive_webhook(raw, config):
             "participant_ref": f"pilot-{invite.pk}", "provider_message_id": provider_id,
             "event_version": event_version, "occurred_at": occurred.isoformat(),
             "received_at": timezone.now().isoformat(), "direction": "inbound",
-            "content": {"kind": "text", "text": f"{decision} {code}"},
+            "content": {"kind": "text", "text": text},
         },
     })
     identity = event_identity(event)
     known, created = PilotWhatsAppIncoming.objects.get_or_create(
-        identity=identity, defaults={"invite": invite, "event_version": event_version, "normalized": event},
+        identity=identity, defaults={"invite": invite, "event_version": event_version,
+                                    "normalized": event, "occurred_at": occurred},
     )
     if not created and known.event_version != event_version:
         return "conflict"
@@ -150,7 +246,7 @@ def _claim(invite_id, config):
         return None
     try:
         session, _ = interview._locked(
-            invite.session_id, invite.operator, invite.expected_revision, doctor_only=True,
+            invite.session_id, invite.operator, invite.expected_revision,
         )
         if session.state != "created":
             raise ChannelError("not_invitable")
@@ -184,7 +280,15 @@ def _finalize(invite_id, state, message_id=None, failure=""):
         except (PermissionDenied, ValidationError):
             # Delivery may already have happened; never resend.
             invite.state, invite.failure_code = "uncertain", "session_changed_after_send"
+        else:
+            PilotWhatsAppOperationalEvent.objects.create(
+                consultation_id=invite.session.consultation_id, kind="invitation_sent",
+            )
     invite.save(update_fields=["state", "failure_code", "provider_message_id", "available_at"])
+    if invite.state in {"failed", "uncertain"}:
+        PilotWhatsAppOperationalEvent.objects.create(
+            consultation_id=invite.session.consultation_id, kind="delivery_attention",
+        )
 
 
 def _dispatch(invite_id, client):
@@ -217,19 +321,218 @@ def apply_reply(reply_id):
     reply = PilotWhatsAppIncoming.objects.select_for_update().get(pk=reply_id)
     if reply.state != "pending" or invite.state != "accepted":
         return
-    try:
-        with transaction.atomic():
-            session = InterviewSession.objects.select_for_update().get(pk=invite.session_id)
-            text = reply.normalized["data"]["content"]["text"]
-            interview.record_whatsapp_agreement(
-                session.pk, actor=invite.operator, expected_revision=session.revision,
-                source_text=text, accepted=text.startswith("ACEITO "), channel_event_id=reply.pk,
+    text = reply.normalized["data"]["content"]["text"]
+    match = REPLY.fullmatch(text)
+    session = InterviewSession.objects.select_for_update().get(pk=invite.session_id)
+    if match:
+        decision, code = (part.upper() for part in match.groups())
+        if (session.state != "awaiting_acceptance" or session.current_question != "P0"
+                or code != invite.reply_code):
+            reply.state = "recorded"
+            reply.save(update_fields=["state"])
+            return
+        try:
+            with transaction.atomic():
+                progress = interview.record_whatsapp_agreement(
+                    session.pk, actor=invite.operator, expected_revision=session.revision,
+                    source_text=decision.casefold(), accepted=decision == "ACEITO", channel_event_id=reply.pk,
+                    channel_incoming=reply,
+                )
+        except (PermissionDenied, ValidationError):
+            reply.state = "recorded"
+        else:
+            reply.state = "applied"
+            if decision == "ACEITO":
+                PilotWhatsAppOperationalEvent.objects.create(
+                    consultation_id=session.consultation_id, kind="interview_started",
+                )
+                _queue_outbound(invite, progress)
+            else:
+                invite.active = False
+                invite.save(update_fields=["active"])
+                PilotWhatsAppOperationalEvent.objects.create(
+                    consultation_id=session.consultation_id, kind="interview_declined",
+                )
+        reply.save(update_fields=["state"])
+        return
+
+    last = invite.replies.filter(state="applied").exclude(pk=reply.pk).order_by("-occurred_at", "-pk").first()
+    latest_prompt = invite.outbound_messages.filter(state="accepted").order_by("-revision", "-pk").first()
+    sent_at = latest_prompt.started_at.replace(microsecond=0) if latest_prompt and latest_prompt.started_at else None
+    if ((last and (reply.occurred_at, reply.pk) < (last.occurred_at, last.pk))
+            or (sent_at and reply.occurred_at < sent_at)):
+        reply.state = "stale"
+        reply.save(update_fields=["state"])
+        return
+    latest_prompt = invite.outbound_messages.filter(question_id=session.current_question).order_by(
+        "-revision", "-pk",
+    ).first()
+    if latest_prompt is None or latest_prompt.state != "accepted":
+        if latest_prompt and latest_prompt.state in {"pending", "sending"}:
+            return
+        reply.state = "recorded"
+        reply.save(update_fields=["state"])
+        return
+    if session.state == "paused" and text.strip().casefold() in {"continuar", "retomar"}:
+        try:
+            progress = interview.record_whatsapp_resume(
+                session.pk, actor=invite.operator, expected_revision=session.revision, channel_incoming=reply,
             )
+        except (PermissionDenied, ValidationError):
+            reply.state = "recorded"
+        else:
+            reply.state = "applied"
+            PilotWhatsAppOperationalEvent.objects.create(
+                consultation_id=session.consultation_id, kind="interview_resumed",
+            )
+            _queue_outbound(invite, progress)
+        reply.save(update_fields=["state"])
+        return
+    if session.current_question is None:
+        reply.state = "recorded"
+        reply.save(update_fields=["state"])
+        return
+    if session.question_state == "not_presented":
+        # Persist and defer an unusually fast inbound answer until the provider
+        # receipt commits the presentation transition.
+        return
+    try:
+        if session.current_question == "P9":
+            correction = re.fullmatch(r"CORRIGIR\s+(P[1-8])", text.strip(), re.I)
+            if correction:
+                progress = interview.request_correction(
+                    session.pk, actor=invite.operator, expected_revision=session.revision,
+                    question_id=correction.group(1).upper(), source_text=text, channel_incoming=reply,
+                )
+                kind, override = "question", None
+            else:
+                confirmation = re.fullmatch(r"CONFIRMO\s+([A-F0-9]{64})", text.strip(), re.I)
+                expected = session.recap_version.upper() if session.recap_version else None
+                if confirmation is None or confirmation.group(1).upper() != expected:
+                    reply.state = "recorded"
+                    reply.save(update_fields=["state"])
+                    return
+                progress = interview.simulate_response(
+                    session.pk, actor=invite.operator, expected_revision=session.revision,
+                    question_id="P9", source_text="confirmo", recap_version=session.recap_version,
+                    channel_incoming=reply,
+                )
+                kind, override = "question", None
+        elif text.strip().casefold() in {"parar", "pausar", "quero parar", "quero pausar"}:
+            progress = interview.simulate_response(
+                session.pk, actor=invite.operator, expected_revision=session.revision,
+                question_id=session.current_question, source_text=text, channel_incoming=reply,
+            )
+            kind, override = "question", None
+        else:
+            evaluated = interview.evaluate_response(
+                session.pk, actor=invite.operator, expected_revision=session.revision,
+                question_id=session.current_question, source_text=text, channel_incoming=reply,
+            )
+            progress = evaluated.progress
+            kind = "clarification" if evaluated.prompt_kind == "clarification" else "decision" if evaluated.prompt_kind == "decision" else "question"
+            override = evaluated.prompt
     except (PermissionDenied, ValidationError):
         reply.state = "recorded"
     else:
         reply.state = "applied"
+        current = InterviewSession.objects.get(pk=invite.session_id)
+        if current.state == "paused":
+            PilotWhatsAppOperationalEvent.objects.create(
+                consultation_id=current.consultation_id, kind="interview_paused",
+            )
+        elif current.state == "completed":
+            invite.active = False
+            invite.save(update_fields=["active"])
+            PilotWhatsAppOperationalEvent.objects.create(
+                consultation_id=current.consultation_id, kind="interview_completed",
+            )
+        else:
+            _queue_outbound(invite, progress, kind=kind, text=override)
     reply.save(update_fields=["state"])
+
+
+@transaction.atomic
+def _claim_outbound(message_id, config):
+    item = PilotWhatsAppOutbound.objects.select_for_update().select_related("invite", "invite__operator").filter(
+        pk=message_id, invite__instance=config.instance, state="pending", available_at__lte=timezone.now(),
+    ).first()
+    if item is None:
+        return None
+    session = InterviewSession.objects.filter(pk=item.invite.session_id).first()
+    if (not item.invite.active or item.invite.state != "accepted" or session is None
+            or session.revision != item.revision or session.current_question != item.question_id):
+        item.state, item.failure_code = "cancelled", "stale_outbound"
+        item.save(update_fields=["state", "failure_code"])
+        return None
+    item.state, item.started_at = "sending", timezone.now()
+    item.attempts += 1
+    item.save(update_fields=["state", "started_at", "attempts"])
+    return item
+
+
+def _dispatch_outbound(message_id, client):
+    item = _claim_outbound(message_id, client.config)
+    if item is None:
+        return
+    try:
+        if client.state() != "open":
+            terminal = item.attempts > len(BACKOFF)
+            PilotWhatsAppOutbound.objects.filter(pk=item.pk, state="sending").update(
+                state="failed" if terminal else "pending", failure_code="not_connected",
+                available_at=timezone.now() + timedelta(seconds=(BACKOFF[item.attempts - 1]
+                                                                 if not terminal else 0)),
+            )
+            if terminal:
+                PilotWhatsAppOperationalEvent.objects.create(
+                    consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
+                )
+            return
+        provider_id = client.send_text(item.invite.recipient, item.text)
+    except TransportError as error:
+        # A transport timeout may have reached WhatsApp; never blindly resend it.
+        state = "failed" if error.status in (400, 401, 403, 404) else "uncertain"
+        PilotWhatsAppOutbound.objects.filter(pk=item.pk, state="sending").update(
+            state=state, failure_code=error.code,
+        )
+        PilotWhatsAppOperationalEvent.objects.create(
+            consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
+        )
+        return
+    with transaction.atomic():
+        current = PilotWhatsAppOutbound.objects.select_for_update().get(pk=item.pk)
+        if current.state != "sending":
+            return
+        current.state, current.provider_message_id = "accepted", provider_id
+        current.save(update_fields=["state", "provider_message_id"])
+        session = InterviewSession.objects.get(pk=item.invite.session_id)
+        if session.revision != current.revision or session.current_question != current.question_id:
+            current.state, current.failure_code = "uncertain", "session_changed_after_send"
+            current.save(update_fields=["state", "failure_code"])
+            PilotWhatsAppOperationalEvent.objects.create(
+                consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
+            )
+            return
+        if current.kind == "question" and session.question_state == "not_presented":
+            try:
+                interview.operate(session.pk, actor=item.invite.operator, expected_revision=session.revision,
+                                  action="present", channel_outbound=current)
+            except (PermissionDenied, ValidationError):
+                current.state, current.failure_code = "uncertain", "session_changed_after_send"
+                current.save(update_fields=["state", "failure_code"])
+                PilotWhatsAppOperationalEvent.objects.create(
+                    consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
+                )
+        elif current.kind == "clarification" and session.clarification_reservation == "reserved":
+            try:
+                interview.clarify(session.pk, actor=item.invite.operator, expected_revision=session.revision,
+                                  action="accepted", channel_outbound=current)
+            except (PermissionDenied, ValidationError):
+                current.state, current.failure_code = "uncertain", "session_changed_after_send"
+                current.save(update_fields=["state", "failure_code"])
+                PilotWhatsAppOperationalEvent.objects.create(
+                    consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
+                )
 
 
 def drain(client=None):
@@ -250,6 +553,14 @@ def drain(client=None):
         _dispatch(invite_id, client)
     pending = PilotWhatsAppIncoming.objects.filter(
         invite__instance=instance, invite__state="accepted", state="pending",
-    ).order_by("pk").values_list("pk", flat=True)
+    ).order_by("occurred_at", "pk").values_list("pk", flat=True)
     for reply_id in list(pending[:30]):
         apply_reply(reply_id)
+    PilotWhatsAppOutbound.objects.filter(
+        invite__instance=instance, state="sending", started_at__lt=timezone.now() - CLAIM_TIMEOUT,
+    ).update(state="uncertain", failure_code="interrupted_send")
+    outbound = PilotWhatsAppOutbound.objects.filter(
+        invite__instance=instance, state="pending", available_at__lte=timezone.now(),
+    ).order_by("pk").values_list("pk", flat=True)
+    for message_id in list(outbound[:20]):
+        _dispatch_outbound(message_id, client)
