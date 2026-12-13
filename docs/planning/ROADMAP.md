@@ -1737,3 +1737,17 @@ encerrado. A Evolution permaneceu `open` no mesmo container. Serviços e volumes
 foram preservados. Não foi enviado outro convite. A correção permanece em revisão:
 o percurso sintético PostgreSQL passa, mas a forma de remetente observada no
 tráfego real ainda não é compatível com a normalização segura.
+
+#### Preparação da PR empilhada de reconciliação E4
+
+A branch `fix/whatsapp-e4-acceptance` foi criada a partir de
+`feature/aurora-functional-integration` no HEAD remoto `999b868`. Ela contém as
+correções de normalização/recuperação, a reconciliação autenticada de convite
+incerto, a migração no-op de telemetria, testes PostgreSQL/Celery e o bloqueio
+existente de convites para consultas canceladas. A publicação será um PR em rascunho
+dependente da PR #18, que permanece aberta; não houve merge. O resultado real de
+19:01 foi incluído como limitação explícita: a forma de remetente vista não foi
+normalizada, logo esse percurso ainda não está operacional para o JID observado.
+O teste sintético isolado (45 testes PostgreSQL) e os checks foram executados na
+árvore de código implantada; o código funcional dessa branch coincide com a imagem
+`preconsulta-e2-app:e92e9ca` utilizada na validação. Não houve CI remoto ainda.
