@@ -107,14 +107,18 @@ class EvolutionClient:
         return self._request(f"/instance/connect/{self.config.instance}")
 
     def send_invite(self, recipient, reply_code):
+        return self.send_text(recipient, (
+            "Convite para um teste interno de pré-consulta com dados fictícios. "
+            f"Responda ACEITO {reply_code} ou RECUSO {reply_code}. "
+            "Por favor, não envie informações de saúde nem documentos."
+        ))
+
+    def send_text(self, recipient, text):
+        if (not isinstance(text, str) or not 1 <= len(text) <= 4000
+                or not re.fullmatch(r"[1-9][0-9]{7,14}", recipient)):
+            raise TransportError("invalid_message")
         result = self._request(f"/message/sendText/{self.config.instance}", {
-            "number": recipient,
-            "text": (
-                "Convite para um teste interno de pré-consulta com dados fictícios. "
-                f"Responda ACEITO {reply_code} ou RECUSO {reply_code}. "
-                "Por favor, não envie informações de saúde nem documentos."
-            ),
-            "linkPreview": False,
+            "number": recipient, "text": text, "linkPreview": False,
         })
         key = result.get("key") if isinstance(result, dict) else None
         message_id = key.get("id") if isinstance(key, dict) else None

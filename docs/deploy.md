@@ -677,3 +677,36 @@ conteúdo obsoleto/retirado como publicação atual. Correções são vinculadas
 revisão e preservam snapshot, origem e valor original. A comparação de respostas
 com documentos é lado a lado e requer avaliação médica; não há detector semântico
 automático de divergências.
+
+## 19. Entrevista pelo WhatsApp — E9
+
+E9 estende o E4 em uma branch aditiva. O início acontece a partir de uma
+consulta já existente e autorizada, com telefone conferido ao contato registrado
+e confirmação explícita do envio. A rota autenticada/CSRF usada pela futura
+Central é `POST /recepcao/consultas/<id>/pre-consulta/whatsapp/`; o payload é
+`{"recipient":"<contato cadastrado>","confirm_send":true}`. Não envie esse POST
+até o titular e o destinatário autorizarem o teste. Não cria paciente ou consulta.
+
+O endpoint `GET /recepcao/consultas/<id>/pre-consulta/operacao/` retorna estado
+e eventos allowlist; respostas, conversa, documentos, telefone e códigos não
+aparecem para a recepção. Médicos continuam usando os gates existentes. A
+descrição técnica completa e as limitações estão no [handoff E9](contracts/pilot/E9-WHATSAPP.md).
+
+Após revisão/integração da branch, aplique a migração `0015_interviewevent_channel_incoming_and_more`
+somente no banco de implantação apropriado e atualize apenas Django e worker
+com o Compose E4 habilitado. Nunca aplique ao banco demonstrativo para testar a
+branch. A fila existente `pilot.whatsapp.drain` processa mensagens e envios; não
+adicione outro worker ou engine. Em laboratório isolado, valide com banco
+temporário e `Mock` de transporte:
+
+~~~powershell
+python manage.py check
+python manage.py makemigrations --check --dry-run
+python manage.py test preconsultas.test_pilot_whatsapp preconsultas.test_pilot_whatsapp_e9 --noinput
+python manage.py test --noinput
+~~~
+
+O percurso automatizado E9 não envia mensagens. Teste de provedor real exige
+consulta demonstrativa nova, contato autorizado e confirmação explícita do
+titular. P7 não recebe arquivos nesta entrega; sua decisão apenas respeita os
+documentos já associados pelo fluxo E7. Não inicie E10 como parte desta operação.

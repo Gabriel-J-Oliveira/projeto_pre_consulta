@@ -22,6 +22,7 @@ Referências oficiais da trilha Pré-IA:
 - [Contratos do piloto WhatsApp/IA — E1](docs/contracts/pilot/README.md): esquemas e testes offline.
 - [Ambiente Docker isolado — E2](docs/deploy.md#12-ambiente-docker-isolado-do-piloto--e2).
 - [Convite e aceite pelo WhatsApp — E4](docs/deploy.md#14-piloto-whatsapp--e4).
+- [Entrevista WhatsApp P0–P9 — E9](docs/contracts/pilot/E9-WHATSAPP.md) e [operação](docs/deploy.md#19-entrevista-pelo-whatsapp--e9).
 - [Ensaio de modelo local — E6](docs/deploy.md#16-ensaio-local-de-modelo--e6).
 - [Processamento de documentos fictícios — E7](docs/deploy.md#17-processamento-local-de-documentos--e7).
 - [Publicação versionada e revisão médica — E8](docs/planning/README.md#29-e8--publicação-versionada-e-revisão-médica) e [validação operacional](docs/deploy.md#18-publicação-e-revisão-médica--e8).
@@ -47,11 +48,12 @@ Consulte a seção 29 do contexto e o registro E8 do ROADMAP para o estado real 
 implementação, testes e limites; a presença do código nesta branch não significa
 que esteja implantado no ambiente compartilhado.
 
-O piloto E0–E7 acrescenta, em um Compose separado, o motor de entrevista,
-convite e aceite por WhatsApp até P1, avaliação de respostas por regras, ensaio
-do modelo Qwen no Ollama e extração de documentos por OCR. A entrevista ainda
-usa as regras locais. Requisitos de reprodução e limites do ensaio real de
-WhatsApp estão no [guia do piloto](docs/deploy.md#14-piloto-whatsapp--e4).
+O piloto E0–E9 acrescenta o motor de entrevista, convite e aceite E4, avaliação
+determinística E5, ensaio Qwen/Ollama E6, OCR E7, publicação/revisão clínica E8
+e o transporte WhatsApp P0–P9 E9. O E9 reaproveita as regras locais, não chama
+LLM e não altera as telas Aurora. O fluxo completo em transporte simulado e os
+limites para teste real estão no [handoff E9](docs/contracts/pilot/E9-WHATSAPP.md);
+o pareamento/instalação continuam no [guia E4](docs/deploy.md#14-piloto-whatsapp--e4).
 
 ## Instalação local
 

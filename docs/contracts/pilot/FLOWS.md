@@ -177,3 +177,36 @@ insuficiente, o motor entra em awaiting_decision e oferece desconhecimento,
 recusa ou pausa conforme o bloco. O ensaio confirma os recibos pelo serviço
 `interview.clarify`. Em P7, documentos já associados exigem confirmar o fim do
 envio para avançar. P0 e P9 continuam exigindo confirmação explícita.
+
+## 9. Entrevista pelo WhatsApp — E9
+
+E9 reaproveita `InterviewSession`/`InterviewEvent` de E3, a avaliação determinística
+E5 e a caixa de entrada autenticada E4. A operação começa em uma `Consultation`
+já existente; não cria `Patient` nem `Consultation`. O serviço exige perfil com
+acesso à consulta, compatibilidade médico-clínica e que o número confirmado seja
+o mesmo contato cadastrado, após normalização. O envio exige confirmação explícita.
+
+Depois do convite, ACEITO/RECUSO ainda exige o código de 12 caracteres de P0.
+Somente após aceite, mensagens de texto da conversa privada são vinculadas à
+única sessão ativa daquela instância e número. Se houver mais de uma sessão
+compatível, a mensagem é ignorada como ambígua; não há roteamento por nome,
+telefone isolado ou clínica presumida. Reentrega é deduplicada pelo identificador
+estável do provedor. Mensagens anteriores ao último prompt, fora de ordem ou
+posteriores ao fechamento não alteram a sessão. Silêncio não avança estado.
+
+Cada pergunta, esclarecimento, decisão e recapitulação tem intenção durável de
+saída e chave idempotente. A próxima pergunta só é apresentada ao motor após o
+recibo de aceitação do provedor. Falha de conexão antes do envio pode aguardar
+nova tentativa; timeout depois de possível envio fica `uncertain` e não é repetido
+automaticamente. A confirmação P9 contém a versão integral corrente da
+recapitulação; `CORRIGIR P1` a `CORRIGIR P8` reabre apenas o bloco indicado e
+invalida a recapitulação anterior. P7 registra apenas a decisão; arquivos e
+anexos enviados pelo WhatsApp são ignorados nesta etapa e continuam no escopo E10.
+
+Entradas e respostas clínicas permanecem no histórico privado da entrevista,
+com origem WhatsApp e vínculo ao evento recebido. O ator de auditoria desses
+eventos é o participante (sem conta web), não a recepção nem o médico. A recepção
+consulta somente uma lista allowlist de estado operacional e eventos sanitizados;
+ela não recebe texto, códigos, número, respostas ou documentos. A leitura clínica
+continua sob as permissões existentes do médico atribuído e da clínica. Staff e
+superusuário sem vínculo não ganham acesso por flag administrativa.

@@ -1,0 +1,264 @@
+"""E9 transport tests use fictitious content and never call the provider."""
+import json
+from datetime import timedelta
+from unittest.mock import Mock
+
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
+from django.test import Client, TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from . import interview, whatsapp
+from .models import (Clinic, Consultation, InterviewEvent, InterviewSession, Patient, ReceptionProfile,
+                     PilotWhatsAppIncoming, PilotWhatsAppInvite, PilotWhatsAppOperationalEvent,
+                     PilotWhatsAppOutbound)
+from .test_interview import DemoActors, FIXTURE_ANSWERS
+from .test_pilot_whatsapp import CONFIG, RECIPIENT
+from .whatsapp_evolution import EvolutionClient
+
+
+class WhatsAppE9Tests(DemoActors, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.fake = Mock(spec=EvolutionClient)
+        self.fake.config = CONFIG
+        self.fake.state.return_value = "open"
+        self.fake.send_invite.return_value = "INVITE-1"
+        self.fake.send_text.return_value = "OUT-1"
+        self.patient_count = Patient.objects.count()
+        self.consultation_count = Consultation.objects.count()
+        Patient.objects.filter(pk=self.case.patient_id).update(phone=RECIPIENT)
+        self.session_id, self.invite_id = whatsapp.start_from_consultation(
+            self.case.pk, actor=self.reception_user, recipient=RECIPIENT,
+            config=CONFIG, send_authorized=True,
+        )
+
+    @property
+    def invite(self):
+        return PilotWhatsAppInvite.objects.get(pk=self.invite_id)
+
+    def event(self, text, provider_id, *, timestamp=None):
+        return {
+            "event": "messages.upsert", "instance": CONFIG.instance,
+            "data": {
+                "key": {"id": provider_id, "fromMe": False,
+                        "remoteJid": f"{RECIPIENT}@s.whatsapp.net"},
+                "message": {"conversation": text},
+                "messageTimestamp": int((timestamp or timezone.now()).timestamp()),
+            },
+        }
+
+    def post(self, payload):
+        from unittest.mock import patch
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            return self.client.post(
+                "/pilot/whatsapp/webhook/", json.dumps(payload), content_type="application/json",
+                headers={"X-Pilot-Webhook-Secret": CONFIG.webhook_secret},
+            )
+
+    def boot_invitation(self):
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.invite.state, "accepted")
+        self.assertEqual(interview.progress(self.session_id, actor=self.reception_user).state,
+                         "awaiting_acceptance")
+
+    def answer(self, text, provider_id):
+        response = self.post(self.event(text, provider_id))
+        self.assertEqual(response.status_code, 202)
+        whatsapp.drain(self.fake)
+
+    def test_reuses_existing_consultation_and_processes_fictional_p0_to_p9(self):
+        self.assertEqual(Patient.objects.count(), self.patient_count)
+        self.assertEqual(Consultation.objects.count(), self.consultation_count)
+        self.boot_invitation()
+        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0")
+        self.assertEqual(interview.progress(self.session_id, actor=self.reception_user).question_id, "P1")
+        for index in range(1, 9):
+            question = f"P{index}"
+            text, _fields = FIXTURE_ANSWERS[question]
+            if index == 7:
+                media = self.event("", "IN-P7-MEDIA")
+                media["data"]["message"] = {"documentMessage": {"mimetype": "application/pdf"}}
+                self.assertEqual(self.post(media).json(), {"status": "ignored"})
+                self.assertFalse(PilotWhatsAppIncoming.objects.filter(
+                    normalized__data__provider_message_id="IN-P7-MEDIA").exists())
+            self.answer(text, f"IN-{question}")
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual((state.state, state.current_question), ("awaiting_confirmation", "P9"))
+        self.answer(f"CONFIRMO {state.recap_version.upper()}", "IN-P9")
+        state.refresh_from_db()
+        self.assertEqual(state.state, "completed")
+        self.assertEqual(Patient.objects.count(), self.patient_count)
+        self.assertEqual(Consultation.objects.count(), self.consultation_count)
+        self.assertEqual(PilotWhatsAppIncoming.objects.filter(state="applied").count(), 10)
+        channel_events = InterviewEvent.objects.filter(session_id=self.session_id, origin="whatsapp_evolution")
+        incoming_events = channel_events.filter(channel_incoming__isnull=False)
+        self.assertEqual(incoming_events.count(), 10)
+        self.assertTrue(all(event.actor_id is None for event in incoming_events))
+        self.assertTrue(channel_events.filter(kind="present", channel_outbound__isnull=False).exists())
+        self.assertTrue(PilotWhatsAppOperationalEvent.objects.filter(
+            consultation=self.case, kind="interview_completed").exists())
+
+    def test_duplicate_inbound_is_idempotent_and_operational_api_is_sanitized(self):
+        self.boot_invitation()
+        payload = self.event(f"ACEITO {self.invite.reply_code}", "IN-1")
+        self.assertEqual(self.post(payload).json(), {"status": "recorded"})
+        self.assertEqual(self.post(payload).json(), {"status": "duplicate"})
+        whatsapp.drain(self.fake)
+        self.assertEqual(InterviewEvent.objects.filter(session_id=self.session_id, kind="accepted").count(), 1)
+        self.client.force_login(self.reception_user)
+        response = self.client.get(reverse("recepcao:whatsapp_status", args=[self.case.pk]))
+        self.assertEqual(response.status_code, 200)
+        encoded = response.content.decode()
+        self.assertNotIn("source_text", encoded)
+        self.assertNotIn("answers", encoded)
+        self.assertNotIn("recipient", encoded)
+        self.client.force_login(self.admin_user)
+        self.assertEqual(self.client.get(reverse("recepcao:whatsapp_status", args=[self.case.pk])).status_code, 404)
+
+    def test_reception_start_requires_explicit_send_confirmation_and_creates_no_duplicate(self):
+        self.assertEqual(Consultation.objects.count(), self.consultation_count)
+        self.assertEqual(Patient.objects.count(), self.patient_count)
+        self.assertEqual(whatsapp.start_from_consultation(
+            self.case.pk, actor=self.reception_user, recipient=RECIPIENT, config=CONFIG,
+            send_authorized=True,
+        ), (self.session_id, self.invite_id))
+        self.assertEqual(PilotWhatsAppInvite.objects.count(), 1)
+        self.assertEqual(PilotWhatsAppOutbound.objects.count(), 0)
+
+    def test_start_rejects_number_that_does_not_match_existing_patient_contact(self):
+        from .whatsapp import ChannelError
+        with self.assertRaises(ChannelError):
+            whatsapp.start_from_consultation(
+                self.case.pk, actor=self.reception_user, recipient="15550100002",
+                config=CONFIG, send_authorized=True,
+            )
+        self.assertEqual(PilotWhatsAppInvite.objects.count(), 1)
+        self.assertEqual(Consultation.objects.count(), self.consultation_count)
+
+    def test_operational_start_requires_csrf(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.reception_user)
+        from unittest.mock import patch
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            response = csrf_client.post(
+                reverse("recepcao:whatsapp_start", args=[self.case.pk]),
+                data=json.dumps({"recipient": RECIPIENT, "confirm_send": True}),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(PilotWhatsAppInvite.objects.count(), 1)
+
+    def test_reception_from_another_clinic_cannot_read_or_start_this_session(self):
+        other = get_user_model().objects.create_user(username="e9-outra-clinica")
+        other_clinic = Clinic.objects.create(name="Clínica fictícia fora do escopo E9")
+        ReceptionProfile.objects.create(user=other).clinics.add(other_clinic)
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(reverse("recepcao:whatsapp_status", args=[self.case.pk])).status_code, 404)
+        with self.assertRaises(PermissionDenied):
+            whatsapp.start_from_consultation(
+                self.case.pk, actor=other, recipient=RECIPIENT, config=CONFIG, send_authorized=True,
+            )
+
+
+
+    def test_generic_p0_text_is_not_accepted_without_invitation_code(self):
+        self.boot_invitation()
+        self.assertEqual(self.post(self.event("sim, aceito", "IN-UNTAGGED")).json(), {"status": "ignored"})
+        self.assertEqual(PilotWhatsAppIncoming.objects.count(), 0)
+
+    def test_insufficient_answer_uses_e5_clarification_without_advancing_early(self):
+        self.boot_invitation()
+        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0")
+        self.answer(FIXTURE_ANSWERS["P1"][0], "IN-P1")
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual(state.current_question, "P2")
+        self.answer("Começou ontem.", "IN-P2-PARTIAL")
+        state.refresh_from_db()
+        self.assertEqual(state.current_question, "P2")
+        self.assertEqual(state.question_state, "awaiting_clarification")
+        self.assertEqual(state.clarification_counts["P2"], 1)
+        self.assertTrue(PilotWhatsAppOutbound.objects.filter(invite=self.invite, kind="clarification",
+                                                             state="accepted").exists())
+        self.answer("Evoluiu e piorou.", "IN-P2-CLARIFY")
+        state.refresh_from_db()
+        self.assertEqual(state.current_question, "P3")
+        self.assertEqual(state.answers["P2"]["outcome"], "answered")
+
+    def test_reply_before_outbound_receipt_is_retained_then_applied_after_presentation(self):
+        self.boot_invitation()
+        self.assertEqual(self.post(self.event(f"ACEITO {self.invite.reply_code}", "IN-P0")).status_code, 202)
+        p0 = PilotWhatsAppIncoming.objects.get(normalized__data__provider_message_id="IN-P0")
+        whatsapp.apply_reply(p0.pk)
+        self.assertTrue(PilotWhatsAppOutbound.objects.filter(invite=self.invite, state="pending").exists())
+
+        results = []
+
+        def provider_race(_recipient, _text):
+            payload = self.event(FIXTURE_ANSWERS["P1"][0], "IN-P1-RACE",
+                                 timestamp=timezone.now() + timedelta(seconds=2))
+            results.append(whatsapp.receive_webhook(json.dumps(payload).encode(), CONFIG))
+            return "OUT-RACE"
+
+        self.fake.send_text.side_effect = provider_race
+        whatsapp.drain(self.fake)
+        self.assertEqual(results, ["recorded"])
+        early = PilotWhatsAppIncoming.objects.get(normalized__data__provider_message_id="IN-P1-RACE")
+        self.assertEqual(early.state, "pending")
+        whatsapp.drain(self.fake)
+        early.refresh_from_db()
+        self.assertEqual(early.state, "applied")
+        self.assertEqual(InterviewSession.objects.get(pk=self.session_id).current_question, "P2")
+
+    def test_out_of_order_arrival_is_ignored_after_newer_answer_is_applied(self):
+        from datetime import timedelta
+        self.boot_invitation()
+        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0")
+        base = timezone.now()
+        older = self.post(self.event(FIXTURE_ANSWERS["P1"][0], "IN-OLD", timestamp=base))
+        newer = self.post(self.event(FIXTURE_ANSWERS["P1"][0], "IN-NEW", timestamp=base + timedelta(seconds=30)))
+        self.assertEqual((older.status_code, newer.status_code), (202, 202))
+        old_row = PilotWhatsAppIncoming.objects.get(normalized__data__provider_message_id="IN-OLD")
+        new_row = PilotWhatsAppIncoming.objects.get(normalized__data__provider_message_id="IN-NEW")
+        whatsapp.apply_reply(new_row.pk)
+        whatsapp.apply_reply(old_row.pk)
+        old_row.refresh_from_db()
+        self.assertEqual(old_row.state, "stale")
+        self.assertEqual(InterviewEvent.objects.filter(session_id=self.session_id, question_id="P1",
+                                                       kind="response").count(), 1)
+        self.assertEqual(InterviewSession.objects.get(pk=self.session_id).current_question, "P2")
+
+    def test_late_message_is_retained_as_inbox_only_after_completion(self):
+        self.boot_invitation()
+        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0")
+        for index in range(1, 9):
+            self.answer(FIXTURE_ANSWERS[f"P{index}"][0], f"IN-{index}")
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.answer(f"CONFIRMO {state.recap_version.upper()}", "IN-P9")
+        before = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual(before.state, "completed")
+        self.assertEqual(self.post(self.event("Outra resposta tardia", "IN-LATE")).status_code, 202)
+        late = PilotWhatsAppIncoming.objects.get(normalized__data__provider_message_id="IN-LATE")
+        whatsapp.apply_reply(late.pk)
+        late.refresh_from_db()
+        after = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual(late.state, "recorded")
+        self.assertEqual((after.state, after.revision, after.answers),
+                         (before.state, before.revision, before.answers))
+
+    def test_reception_operational_start_endpoint_requires_confirmation_and_scope(self):
+        self.client.force_login(self.reception_user)
+        url = reverse("recepcao:whatsapp_start", args=[self.case.pk])
+        import unittest.mock
+        with unittest.mock.patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            response = self.client.post(url, data=json.dumps({"recipient": RECIPIENT}),
+                                        content_type="application/json")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(PilotWhatsAppInvite.objects.count(), 1)
+        self.client.force_login(self.admin_user)
+        with unittest.mock.patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            response = self.client.post(url, data=json.dumps({"recipient": RECIPIENT, "confirm_send": True}),
+                                        content_type="application/json")
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(PilotWhatsAppInvite.objects.count(), 1)

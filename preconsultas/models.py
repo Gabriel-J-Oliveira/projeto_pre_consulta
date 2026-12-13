@@ -619,9 +619,18 @@ class InterviewEvent(models.Model):
     """Private evidence and audit history. Late inputs have no session revision."""
 
     session = models.ForeignKey(InterviewSession, on_delete=models.PROTECT, related_name="events")
-    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT)
     revision = models.PositiveBigIntegerField(null=True)
     kind = models.CharField(max_length=36)
+    origin = models.CharField(max_length=24, default="internal")
+    channel_incoming = models.ForeignKey(
+        "PilotWhatsAppIncoming", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="interview_events",
+    )
+    channel_outbound = models.ForeignKey(
+        "PilotWhatsAppOutbound", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="interview_events",
+    )
     question_id = models.CharField(max_length=3, null=True, blank=True)
     data = models.JSONField(default=dict)
     recorded_at = models.DateTimeField(auto_now_add=True)
@@ -649,6 +658,7 @@ class PilotWhatsAppInvite(models.Model):
     failure_code = models.CharField(max_length=32, blank=True)
     available_at = models.DateTimeField(default=timezone.now)
     started_at = models.DateTimeField(null=True)
+    active = models.BooleanField(default=True)
 
     class Meta:
         indexes = [models.Index(fields=["state", "available_at"], name="pilot_wa_outbox_ready")]
@@ -663,9 +673,43 @@ class PilotWhatsAppIncoming(models.Model):
     normalized = models.JSONField()
     state = models.CharField(max_length=16, default="pending")
     recorded_at = models.DateTimeField(auto_now_add=True)
+    occurred_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
         indexes = [models.Index(fields=["state", "id"], name="pilot_wa_inbox_ready")]
+
+
+class PilotWhatsAppOutbound(models.Model):
+    """Durable, idempotent question/clarification/recap delivery intent."""
+    invite = models.ForeignKey(PilotWhatsAppInvite, on_delete=models.PROTECT, related_name="outbound_messages")
+    idempotency_key = models.CharField(max_length=96, unique=True)
+    revision = models.PositiveBigIntegerField()
+    question_id = models.CharField(max_length=3)
+    kind = models.CharField(max_length=16)
+    text = models.TextField()
+    state = models.CharField(max_length=16, default="pending")
+    attempts = models.PositiveSmallIntegerField(default=0)
+    available_at = models.DateTimeField(default=timezone.now)
+    started_at = models.DateTimeField(null=True)
+    provider_message_id = models.CharField(max_length=200, null=True)
+    failure_code = models.CharField(max_length=32, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["state", "available_at"], name="pilot_wa_out_ready")]
+
+
+class PilotWhatsAppOperationalEvent(models.Model):
+    """Allowlisted operational signals. Never stores participant content or identifiers."""
+    KIND_CHOICES = [
+        ("invitation_queued", "Convite na fila"), ("invitation_sent", "Convite enviado"),
+        ("interview_started", "Pré-consulta iniciada"), ("interview_paused", "Pré-consulta pausada"),
+        ("interview_resumed", "Pré-consulta retomada"), ("interview_completed", "Pré-consulta concluída"),
+        ("interview_declined", "Participação recusada"), ("delivery_attention", "Envio requer atenção"),
+    ]
+    consultation = models.ForeignKey(Consultation, on_delete=models.PROTECT, related_name="pilot_wa_events")
+    kind = models.CharField(max_length=32, choices=KIND_CHOICES)
+    occurred_at = models.DateTimeField(default=timezone.now)
 
 
 class PilotDocument(models.Model):

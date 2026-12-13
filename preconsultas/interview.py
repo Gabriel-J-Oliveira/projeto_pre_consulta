@@ -124,10 +124,12 @@ def _snapshot(session):
     })
 
 
-def _event(session, actor, kind, *, data=None, question_id=None, late=False):
+def _event(session, actor, kind, *, data=None, question_id=None, late=False,
+           origin="internal", channel_incoming=None, channel_outbound=None):
     return InterviewEvent.objects.create(
         session=session, actor=actor, revision=None if late else session.revision + 1,
-        kind=kind, question_id=question_id, data=data if data is not None else {},
+        kind=kind, origin=origin, channel_incoming=channel_incoming, channel_outbound=channel_outbound,
+        question_id=question_id, data=data if data is not None else {},
     )
 
 
@@ -229,9 +231,9 @@ def progress(session_id, *, actor):
 
 
 @transaction.atomic
-def operate(session_id, *, actor, expected_revision, action, reason=None):
+def operate(session_id, *, actor, expected_revision, action, reason=None, channel_outbound=None):
     """Explicit internal operation. 'invite' and 'present' simulate channel receipts."""
-    session, actor = _locked(session_id, actor, expected_revision)
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=False)
     old_question = session.current_question
     details = {}
     if action == "invite":
@@ -258,7 +260,9 @@ def operate(session_id, *, actor, expected_revision, action, reason=None):
         _end(session, "cancelled")
     else:
         raise InterviewError("Operação de entrevista desconhecida.", code="invalid_input")
-    _event(session, actor, action, data=details, question_id=old_question or session.current_question)
+    _event(session, actor, action, data=details, question_id=old_question or session.current_question,
+           origin="whatsapp_evolution" if channel_outbound else "internal",
+           channel_outbound=channel_outbound)
     return _finish(session)
 
 
@@ -273,7 +277,7 @@ def _resolved_answer(session, outcome, text, event, reason=None, *, previous_eve
 
 
 def _answer_regular(session, actor, source_text, outcome, fields, routine_visit, *,
-                    classification=None, previous_event=None):
+                    classification=None, previous_event=None, origin="internal", channel_incoming=None):
     key = session.current_question
     definition = session.script["questions"][int(key[1:])]
     _require(type(fields) is dict and set(fields) <= set(definition["allowed_fields"]), "invalid_input")
@@ -303,7 +307,8 @@ def _answer_regular(session, actor, source_text, outcome, fields, routine_visit,
         details["classification"] = classification
     if previous_event is not None:
         details["previous_reference"] = _reference(previous_event)
-    event = _event(session, actor, "response", question_id=key, data=details)
+    event = _event(session, actor, "response", question_id=key, data=details,
+                   origin=origin, channel_incoming=channel_incoming)
     _resolved_answer(session, outcome, source_text if outcome in {"answered", "partial"} else None, event,
                      previous_event=previous_event)
     if key == "P1":
@@ -311,11 +316,14 @@ def _answer_regular(session, actor, source_text, outcome, fields, routine_visit,
     _advance(session)
 
 
-def _commit_agreement(session, actor, source_text, accepted, channel_event_id=None):
+def _commit_agreement(session, actor, source_text, accepted, channel_event_id=None, channel_incoming=None):
     details = {"source_text": source_text}
     if channel_event_id is not None:
         details.update(origin="whatsapp_evolution", channel_event_id=channel_event_id)
-    event = _event(session, actor, "accepted" if accepted else "declined", question_id="P0", data=details)
+    event = _event(session, None if channel_incoming else actor,
+                   "accepted" if accepted else "declined", question_id="P0", data=details,
+                   origin="whatsapp_evolution" if channel_incoming else "internal",
+                   channel_incoming=channel_incoming)
     _resolved_answer(session, "answered" if accepted else "declined", source_text if accepted else None, event)
     if accepted:
         _advance(session)
@@ -326,9 +334,10 @@ def _commit_agreement(session, actor, source_text, accepted, channel_event_id=No
 
 @transaction.atomic
 def simulate_response(session_id, *, actor, expected_revision, question_id, source_text,
-                      outcome="answered", fields=None, routine_visit=False, recap_version=None):
+                      outcome="answered", fields=None, routine_visit=False, recap_version=None,
+                      channel_incoming=None):
     """Submit explicit fictitious evidence through the assigned doctor's rehearsal."""
-    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=channel_incoming is None)
     source_text = _text(source_text)
     command = _command(source_text)
     if session.state == "completed":
@@ -338,8 +347,10 @@ def simulate_response(session_id, *, actor, expected_revision, question_id, sour
     if command in STOP_PHRASES:
         released = session.clarification_reservation == "reserved"
         _pause(session)
-        _event(session, actor, "participant_pause", question_id=session.current_question,
-               data={"source_text": source_text, "released_reservation": released})
+        _event(session, None if channel_incoming else actor, "participant_pause", question_id=session.current_question,
+               data={"source_text": source_text, "released_reservation": released},
+               origin="whatsapp_evolution" if channel_incoming else "internal",
+               channel_incoming=channel_incoming)
         return _finish(session)
     _require(question_id == session.current_question and session.question_state in WAITING_STATES)
     _require(session.clarification_reservation != "uncertain", "uncertain_clarification")
@@ -349,13 +360,15 @@ def simulate_response(session_id, *, actor, expected_revision, question_id, sour
         _require(outcome == "answered" and fields in (None, {}) and routine_visit is False, "invalid_input")
     if question_id == "P0":
         _require(command in ACCEPT_PHRASES | DECLINE_PHRASES, "explicit_acceptance_required")
-        return _commit_agreement(session, actor, source_text, command in ACCEPT_PHRASES)
+        return _commit_agreement(session, actor, source_text, command in ACCEPT_PHRASES,
+                                 channel_incoming=channel_incoming)
     elif question_id == "P9":
         _require(command in CONFIRM_PHRASES, "explicit_confirmation_required")
         _require(recap_version is not None and recap_version == session.recap_version, "stale_recap")
-        event = _event(session, actor, "confirmed", question_id="P9", data={
+        event = _event(session, None if channel_incoming else actor, "confirmed", question_id="P9", data={
             "source_text": source_text, "recap_version": recap_version,
-        })
+        }, origin="whatsapp_evolution" if channel_incoming else "internal",
+            channel_incoming=channel_incoming)
         _resolved_answer(session, "answered", source_text, event)
         session.closure = {
             "confirmed_recap_version": recap_version,
@@ -364,20 +377,23 @@ def simulate_response(session_id, *, actor, expected_revision, question_id, sour
         }
         _end(session, "completed")
     else:
-        _answer_regular(session, actor, source_text, outcome, {} if fields is None else fields, routine_visit)
+        _answer_regular(session, None if channel_incoming else actor, source_text, outcome,
+                        {} if fields is None else fields, routine_visit,
+                        origin="whatsapp_evolution" if channel_incoming else "internal",
+                        channel_incoming=channel_incoming)
     return _finish(session)
 
 
 @transaction.atomic
-def request_correction(session_id, *, actor, expected_revision, question_id, source_text):
-    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+def request_correction(session_id, *, actor, expected_revision, question_id, source_text, channel_incoming=None):
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=channel_incoming is None)
     _require(session.state == "awaiting_confirmation" and session.question_state == "awaiting_answer")
     _require(question_id in QUESTIONS[1:9] and question_id in session.answers, "invalid_input")
     _require(session.answers[question_id]["outcome"] != "not_applicable", "invalid_input")
     old_answer = session.answers.pop(question_id)
-    _event(session, actor, "correction_requested", question_id=question_id, data={
+    _event(session, None if channel_incoming else actor, "correction_requested", question_id=question_id, data={
         "source_text": _text(source_text), "previous": old_answer, "recap_version": session.recap_version,
-    })
+    }, origin="whatsapp_evolution" if channel_incoming else "internal", channel_incoming=channel_incoming)
     session.state = "in_progress"
     session.recap_version = None
     _set_question(session, question_id)
@@ -397,15 +413,16 @@ def _partial_evidence(session):
 
 
 @transaction.atomic
-def evaluate_response(session_id, *, actor, expected_revision, question_id, source_text, recap_version=None):
+def evaluate_response(session_id, *, actor, expected_revision, question_id, source_text, recap_version=None,
+                      channel_incoming=None):
     """Apply a free-text answer in the fictitious pilot using the local evaluator."""
-    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=channel_incoming is None)
     source_text = _text(source_text)
     command = _command(source_text)
     if session.state == "completed" or command in STOP_PHRASES or question_id in {"P0", "P9"}:
         progress = simulate_response(
             session_id, actor=actor, expected_revision=expected_revision, question_id=question_id,
-            source_text=source_text, recap_version=recap_version,
+            source_text=source_text, recap_version=recap_version, channel_incoming=channel_incoming,
         )
         intent = "stop" if progress.state == "paused" else "decline" if progress.state == "declined" else "answer"
         return EvaluatedReply(progress, "sufficient", intent)
@@ -431,8 +448,10 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
         if carried:
             fields = previous | fields
         _answer_regular(
-            session, actor, source_text, outcome, fields, result.routine_visit,
+            session, None if channel_incoming else actor, source_text, outcome, fields, result.routine_visit,
             classification=result.classification, previous_event=previous_event if carried else None,
+            origin="whatsapp_evolution" if channel_incoming else "internal",
+            channel_incoming=channel_incoming,
         )
     else:
         if _count(session) < definition["clarification_limit"]:
@@ -445,17 +464,18 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
             else:
                 prompt = "Você pode informar que não sabe, preferir não responder ou pedir uma pausa."
             prompt_kind = "decision"
-        _event(session, actor, "response_evaluated", question_id=question_id, data={
+        _event(session, None if channel_incoming else actor, "response_evaluated", question_id=question_id, data={
             "source_text": source_text, "classification": result.classification, "fields": result.fields,
             "prompt": prompt, "prompt_kind": prompt_kind,
-        })
+        }, origin="whatsapp_evolution" if channel_incoming else "internal",
+            channel_incoming=channel_incoming)
     return EvaluatedReply(_finish(session), result.classification, result.intent, prompt, prompt_kind)
 
 
 @transaction.atomic
-def clarify(session_id, *, actor, expected_revision, action):
+def clarify(session_id, *, actor, expected_revision, action, channel_outbound=None):
     """Track a slot and a simulated send receipt. No evaluator or dispatcher runs here."""
-    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=channel_outbound is None)
     _require(session.state == "in_progress"
              or (session.state == "paused" and session.resume_state == "in_progress"
                  and action in {"accepted", "not_sent"} and session.clarification_reservation == "uncertain"))
@@ -482,7 +502,10 @@ def clarify(session_id, *, actor, expected_revision, action):
             session.question_state = "awaiting_clarification"
     else:
         raise InterviewError("Operação de esclarecimento desconhecida.", code="invalid_input")
-    _event(session, actor, f"clarification_{action}", question_id=session.current_question, data=details)
+    _event(session, None if channel_outbound else actor, f"clarification_{action}",
+           question_id=session.current_question, data=details,
+           origin="whatsapp_evolution" if channel_outbound else "internal",
+           channel_outbound=channel_outbound)
     return _finish(session)
 
 
@@ -523,9 +546,21 @@ def evaluation_state(session_id, *, actor, expected_revision, action):
 
 
 @transaction.atomic
-def record_whatsapp_agreement(session_id, *, actor, expected_revision, source_text, accepted, channel_event_id):
+def record_whatsapp_agreement(session_id, *, actor, expected_revision, source_text, accepted,
+                             channel_event_id, channel_incoming=None):
     """Apply an explicit P0 decision from the authenticated, persisted pilot inbox."""
-    session, actor = _locked(session_id, actor, expected_revision, doctor_only=True)
+    session, actor = _locked(session_id, actor, expected_revision, doctor_only=channel_incoming is None)
     _require(session.state == "awaiting_acceptance" and session.current_question == "P0"
              and session.question_state == "awaiting_answer")
-    return _commit_agreement(session, actor, _text(source_text), accepted, channel_event_id)
+    return _commit_agreement(session, actor, _text(source_text), accepted, channel_event_id,
+                             channel_incoming=channel_incoming)
+
+
+@transaction.atomic
+def record_whatsapp_resume(session_id, *, actor, expected_revision, channel_incoming):
+    session, actor = _locked(session_id, actor, expected_revision)
+    _require(session.state == "paused")
+    session.state, session.resume_state = session.resume_state, None
+    _event(session, None, "participant_resume", question_id=session.current_question,
+           origin="whatsapp_evolution", channel_incoming=channel_incoming)
+    return _finish(session)
