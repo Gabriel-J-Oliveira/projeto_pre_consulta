@@ -1,7 +1,9 @@
 """E4 channel tests use fictitious numbers and a non-network transport."""
 from datetime import timedelta
 import json
+import io
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from django.test import TestCase
 from django.utils import timezone
@@ -12,7 +14,7 @@ from .test_interview import DemoActors
 from .whatsapp_evolution import EvolutionClient, EvolutionConfig, TransportError
 
 CONFIG = EvolutionConfig("preconsulta-piloto-e4", "a" * 64, "b" * 64)
-RECIPIENT = "15550100001"
+RECIPIENT = "5511999000101"
 PATH = "/pilot/whatsapp/webhook/"
 
 
@@ -94,6 +96,13 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         whatsapp._finalize(self.invite_id, "accepted", message_id="OUT-001")
         whatsapp.drain(self.fake)
         self.assertEqual(PilotWhatsAppIncoming.objects.get().state, "applied")
+        self.assertEqual(self.snapshot()["current_question"], "P1")
+
+    def test_webhook_sender_matches_invite_with_legacy_brazilian_national_number(self):
+        PilotWhatsAppInvite.objects.filter(pk=self.invite_id).update(recipient="11999000101")
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.post(self.event()).json(), {"status": "recorded"})
+        whatsapp.drain(self.fake)
         self.assertEqual(self.snapshot()["current_question"], "P1")
 
     def test_retries_deduplicate_and_never_replace_conflicting_content(self):
@@ -211,3 +220,22 @@ class EvolutionClientTests(TestCase):
         receipt["key"]["remoteJid"] = "15550100002@s.whatsapp.net"
         with patch.object(client, "_request", return_value=receipt), self.assertRaises(TransportError):
             client.send_invite(RECIPIENT, "0123456789AB")
+
+    def test_evolution_send_text_normalizes_brazilian_recipient_before_payload(self):
+        client = EvolutionClient(CONFIG)
+        receipt = {"key": {"remoteJid": f"{RECIPIENT}@s.whatsapp.net", "fromMe": True, "id": "OUT-BR"}}
+        with patch.object(client, "_request", return_value=receipt) as request:
+            client.send_text("(11) 99900-0101", "Mensagem fictícia")
+        self.assertEqual(request.call_args.args[1]["number"], "5511999000101")
+
+    def test_http_error_keeps_status_stage_and_safe_structured_category(self):
+        client = EvolutionClient(CONFIG)
+        body = b'{"error":{"code":"INVALID_NUMBER","message":"private provider text"}}'
+        http_error = HTTPError("http://evolution.invalid", 400, "bad request", {}, io.BytesIO(body))
+        with patch.object(client.opener, "open", side_effect=http_error):
+            with self.assertRaises(TransportError) as captured:
+                client._request("/message/sendText/instance", {"number": RECIPIENT}, stage="send")
+        self.assertEqual(captured.exception.status, 400)
+        self.assertEqual(captured.exception.stage, "send")
+        self.assertEqual(captured.exception.category, "invalid_recipient")
+        self.assertNotIn("private provider text", str(captured.exception))

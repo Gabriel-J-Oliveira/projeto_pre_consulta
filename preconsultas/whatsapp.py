@@ -3,16 +3,19 @@ from datetime import datetime, timedelta, timezone as utc
 import json
 import re
 from secrets import token_hex
+from django.db.models import Q
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
 
 from . import interview
-from .models import (Consultation, InterviewSession, PilotWhatsAppIncoming,
-                     PilotWhatsAppInvite, PilotWhatsAppOperationalEvent, PilotWhatsAppOutbound)
+from .models import (Consultation, InterviewSession, PilotWhatsAppDeliveryAttempt,
+                     PilotWhatsAppIncoming, PilotWhatsAppInvite,
+                     PilotWhatsAppOperationalEvent, PilotWhatsAppOutbound)
 from .pilot_contracts import fingerprint, validate
 from .pilot_contracts.validation import event_identity
+from .phone_numbers import PhoneNumberError, normalize_phone
 from .state_engine import authorized_roles
 from .whatsapp_evolution import EvolutionClient, EvolutionConfig, TransportError, phone_jid, valid_message_id
 
@@ -27,14 +30,10 @@ class ChannelError(ValueError):
 
 
 def normalize_recipient(number):
-    if not isinstance(number, str):
+    try:
+        return normalize_phone(number)
+    except PhoneNumberError:
         raise ChannelError("invalid_recipient")
-    if not re.fullmatch(r"\+?[0-9() .-]+", number.strip()):
-        raise ChannelError("invalid_recipient")
-    number = re.sub(r"\D", "", number)
-    if not re.fullmatch(r"[1-9][0-9]{7,14}", number):
-        raise ChannelError("invalid_recipient")
-    return number
 
 
 def _object(pairs):
@@ -153,6 +152,49 @@ def start_from_consultation(consultation_id, *, actor, recipient, config, send_a
     return progress.session_id, invite_id
 
 
+@transaction.atomic
+def recover_uncertain_invite(consultation_id, *, actor, config, send_authorized=False):
+    """Authorize one manual retry on the same invite after the patient contact is corrected."""
+    if send_authorized is not True:
+        raise PermissionDenied("Envio exige confirmação explícita.")
+    case = Consultation.objects.select_for_update().select_related("patient", "doctor").filter(
+        pk=consultation_id,
+    ).first()
+    if case is None or not authorized_roles(actor, case):
+        raise PermissionDenied
+    if (case.appointment_status == Consultation.APPOINTMENT_CANCELLED
+            or case.status == Consultation.STATUS_CANCELLED):
+        raise ChannelError("appointment_cancelled")
+    if not case.doctor.clinics.filter(pk=case.clinic_id).exists():
+        raise PermissionDenied
+    invite = PilotWhatsAppInvite.objects.select_for_update().select_related("session").filter(
+        session__consultation=case,
+    ).first()
+    if invite is None or invite.instance != config.instance:
+        raise ChannelError("invite_not_found")
+    if invite.state != "uncertain" or invite.recovery_used:
+        raise ChannelError("recovery_not_available")
+    if invite.session.state != "created":
+        raise ChannelError("interview_already_progressed")
+    if PilotWhatsAppIncoming.objects.filter(invite=invite, state="pending").exists():
+        raise ChannelError("late_reply_pending")
+    try:
+        corrected_recipient = normalize_recipient(case.patient.phone)
+    except ChannelError:
+        raise ChannelError("patient_contact_missing") from None
+    invite.recipient = corrected_recipient
+    invite.state = "pending"
+    invite.failure_code = ""
+    invite.available_at = timezone.now()
+    invite.recovery_used = True
+    invite.recovery_authorized_by = actor
+    invite.recovery_authorized_at = timezone.now()
+    invite.save(update_fields=["recipient", "state", "failure_code", "available_at", "recovery_used",
+                               "recovery_authorized_by", "recovery_authorized_at"])
+    PilotWhatsAppOperationalEvent.objects.create(consultation=case, kind="invitation_queued")
+    return invite.session_id, invite.pk
+
+
 def _prompt_text(session, *, override=None):
     if override:
         return override
@@ -196,26 +238,33 @@ def receive_webhook(raw, config):
     tagged = REPLY.fullmatch(text)
     if tagged:
         decision, code = (part.upper() for part in tagged.groups())
-        invite = PilotWhatsAppInvite.objects.select_for_update().filter(
-            instance=config.instance, recipient=recipient, reply_code=code,
-            state__in=("sending", "accepted", "uncertain"),
-        ).first()
+        invites = PilotWhatsAppInvite.objects.select_for_update().filter(
+            Q(state__in=("sending", "accepted", "uncertain"))
+            | Q(state="pending", recovery_used=True),
+            instance=config.instance, reply_code=code,
+        ).select_related("session")
+        invite = next((item for item in invites
+                       if normalize_recipient(item.recipient) == recipient), None)
     else:
         decision, code = None, None
-        candidates = list(PilotWhatsAppInvite.objects.select_for_update().filter(
-            instance=config.instance, recipient=recipient, active=True, state="accepted",
+        candidates = [item for item in PilotWhatsAppInvite.objects.select_for_update().filter(
+            instance=config.instance, active=True, state="accepted",
             session__state__in=("in_progress", "awaiting_confirmation", "paused"),
-        ).select_related("session").order_by("pk")[:2])
+        ).select_related("session").order_by("pk") if normalize_recipient(item.recipient) == recipient][:2]
         if not candidates:
             # Retain a late message only when its historical session is unambiguous;
             # apply_reply records it without reopening a terminal interview.
-            candidates = list(PilotWhatsAppInvite.objects.select_for_update().filter(
-                instance=config.instance, recipient=recipient, active=False, state="accepted",
+            candidates = [item for item in PilotWhatsAppInvite.objects.select_for_update().filter(
+                instance=config.instance, active=False, state="accepted",
                 session__state__in=("completed", "declined", "cancelled"),
-            ).select_related("session").order_by("-started_at", "-pk")[:2])
+            ).select_related("session").order_by("-started_at", "-pk")
+                if normalize_recipient(item.recipient) == recipient][:2]
         invite = candidates[0] if len(candidates) == 1 else None
-    if (invite is None or invite.started_at is None
-            or occurred < invite.started_at.replace(microsecond=0)):
+    first_started = (invite.delivery_attempts.order_by("started_at").values_list("started_at", flat=True).first()
+                     if invite else None)
+    first_started = first_started or (invite.started_at if invite else None)
+    if (invite is None or first_started is None
+            or occurred < first_started.replace(microsecond=0)):
         return "ignored"
     stable = {"provider_message_id": provider_id, "text": text, "occurred_at": occurred.isoformat()}
     event_version = fingerprint(stable)
@@ -257,14 +306,25 @@ def _claim(invite_id, config):
         invite.state, invite.failure_code = "cancelled", "stale_or_unauthorized"
         invite.save(update_fields=["state", "failure_code"])
         return None
+    # A reply can arrive late after an uncertain provider response. Never start
+    # the one authorized recovery while an earlier response is waiting to apply.
+    if PilotWhatsAppIncoming.objects.filter(invite=invite, state="pending").exists():
+        return None
     invite.state, invite.started_at = "sending", timezone.now()
     invite.attempts += 1
     invite.save(update_fields=["state", "started_at", "attempts"])
-    return invite
+    attempt = PilotWhatsAppDeliveryAttempt.objects.create(
+        invite=invite, attempt_number=invite.attempts, is_recovery=invite.recovery_used,
+        state="sending", stage="connection_check",
+        authorized_by=invite.recovery_authorized_by if invite.recovery_used else invite.operator,
+        started_at=invite.started_at,
+    )
+    return invite, attempt
 
 
 @transaction.atomic
-def _finalize(invite_id, state, message_id=None, failure=""):
+def _finalize(invite_id, state, message_id=None, failure="", *, attempt_id=None,
+              status_code=None, error_category="", stage="send"):
     invite = PilotWhatsAppInvite.objects.select_for_update().select_related("operator").get(pk=invite_id)
     if invite.state != "sending":
         return
@@ -288,6 +348,16 @@ def _finalize(invite_id, state, message_id=None, failure=""):
                 consultation_id=invite.session.consultation_id, kind="invitation_sent",
             )
     invite.save(update_fields=["state", "failure_code", "provider_message_id", "available_at"])
+    attempt = (PilotWhatsAppDeliveryAttempt.objects.select_for_update().filter(pk=attempt_id).first()
+               if attempt_id else invite.delivery_attempts.filter(completed_at__isnull=True).order_by("-started_at").first())
+    if attempt:
+        attempt.state = invite.state
+        attempt.stage = stage
+        attempt.status_code = status_code
+        attempt.error_category = error_category or failure
+        attempt.failure_code = failure
+        attempt.completed_at = timezone.now()
+        attempt.save(update_fields=["state", "stage", "status_code", "error_category", "failure_code", "completed_at"])
     if invite.state in {"failed", "uncertain"}:
         PilotWhatsAppOperationalEvent.objects.create(
             consultation_id=invite.session.consultation_id, kind="delivery_attention",
@@ -295,25 +365,32 @@ def _finalize(invite_id, state, message_id=None, failure=""):
 
 
 def _dispatch(invite_id, client):
-    invite = _claim(invite_id, client.config)
-    if invite is None:
+    claimed = _claim(invite_id, client.config)
+    if claimed is None:
         return
+    invite, attempt = claimed
     try:
         state = client.state()
     except TransportError as error:
-        result = "failed" if error.status in (401, 403, 404) else "retry"
-        _finalize(invite.pk, result, failure=error.code)
+        result = "failed" if invite.recovery_used or error.status in (401, 403, 404) else "retry"
+        _finalize(invite.pk, result, failure=error.code, attempt_id=attempt.pk,
+                  status_code=error.status, error_category=error.category, stage=error.stage)
         return
     if state != "open":
-        _finalize(invite.pk, "retry", failure="not_connected")
+        _finalize(invite.pk, "failed" if invite.recovery_used else "retry", failure="not_connected", attempt_id=attempt.pk,
+                  error_category="instance_unavailable", stage="connection_check")
         return
     try:
         message_id = client.send_invite(invite.recipient, invite.reply_code)
     except TransportError as error:
+        # POST errors are uncertain unless authentication/routing proves the
+        # provider rejected the request before delivery. HTTP 400 stays uncertain.
         result = "failed" if error.status in (401, 403, 404) else "uncertain"
-        _finalize(invite.pk, result, failure=error.code)
+        _finalize(invite.pk, result, failure=error.code, attempt_id=attempt.pk,
+                  status_code=error.status, error_category=error.category, stage=error.stage)
     else:
-        _finalize(invite.pk, "accepted", message_id=message_id)
+        _finalize(invite.pk, "accepted", message_id=message_id, attempt_id=attempt.pk,
+                  error_category="accepted", stage="send")
 
 
 @transaction.atomic
@@ -322,11 +399,31 @@ def apply_reply(reply_id):
     invite_id = PilotWhatsAppIncoming.objects.values_list("invite_id", flat=True).get(pk=reply_id)
     invite = PilotWhatsAppInvite.objects.select_for_update().select_related("operator").get(pk=invite_id)
     reply = PilotWhatsAppIncoming.objects.select_for_update().get(pk=reply_id)
-    if reply.state != "pending" or invite.state != "accepted":
+    if reply.state != "pending":
         return
     text = reply.normalized["data"]["content"]["text"]
     match = REPLY.fullmatch(text)
     session = InterviewSession.objects.select_for_update().get(pk=invite.session_id)
+    can_reconcile_late_reply = (
+        match and (invite.state == "uncertain" or (invite.state == "pending" and invite.recovery_used))
+        and session.state == "created" and match.group(2).upper() == invite.reply_code
+    )
+    if can_reconcile_late_reply:
+        try:
+            interview.operate(session.pk, actor=invite.operator,
+                              expected_revision=invite.expected_revision, action="invite")
+        except (PermissionDenied, ValidationError, ChannelError):
+            reply.state = "recorded"
+            reply.save(update_fields=["state"])
+            return
+        invite.state = "accepted"
+        invite.save(update_fields=["state"])
+        PilotWhatsAppOperationalEvent.objects.create(
+            consultation_id=session.consultation_id, kind="invitation_sent",
+        )
+        session.refresh_from_db()
+    if invite.state != "accepted":
+        return
     if match:
         decision, code = (part.upper() for part in match.groups())
         if (session.state != "awaiting_acceptance" or session.current_question != "P0"
@@ -471,6 +568,10 @@ def _claim_outbound(message_id, config):
     item.state, item.started_at = "sending", timezone.now()
     item.attempts += 1
     item.save(update_fields=["state", "started_at", "attempts"])
+    PilotWhatsAppDeliveryAttempt.objects.create(
+        outbound=item, attempt_number=item.attempts, state="sending", stage="connection_check",
+        authorized_by=item.invite.operator, started_at=item.started_at,
+    )
     return item
 
 
@@ -478,6 +579,7 @@ def _dispatch_outbound(message_id, client):
     item = _claim_outbound(message_id, client.config)
     if item is None:
         return
+    attempt = item.delivery_attempts.filter(completed_at__isnull=True).order_by("-started_at").first()
     try:
         if client.state() != "open":
             terminal = item.attempts > len(BACKOFF)
@@ -486,6 +588,11 @@ def _dispatch_outbound(message_id, client):
                 available_at=timezone.now() + timedelta(seconds=(BACKOFF[item.attempts - 1]
                                                                  if not terminal else 0)),
             )
+            if attempt:
+                attempt.state = "failed" if terminal else "pending"
+                attempt.stage, attempt.error_category = "connection_check", "instance_unavailable"
+                attempt.failure_code, attempt.completed_at = "not_connected", timezone.now()
+                attempt.save(update_fields=["state", "stage", "error_category", "failure_code", "completed_at"])
             if terminal:
                 PilotWhatsAppOperationalEvent.objects.create(
                     consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
@@ -493,11 +600,24 @@ def _dispatch_outbound(message_id, client):
             return
         provider_id = client.send_text(item.invite.recipient, item.text)
     except TransportError as error:
-        # A transport timeout may have reached WhatsApp; never blindly resend it.
-        state = "failed" if error.status in (400, 401, 403, 404) else "uncertain"
+        # A POST may have reached WhatsApp; HTTP 400 alone never proves otherwise.
+        if error.stage == "connection_check":
+            terminal = item.attempts > len(BACKOFF)
+            state = "failed" if terminal else "pending"
+            available_at = timezone.now() + timedelta(seconds=(BACKOFF[item.attempts - 1]
+                                                                 if not terminal else 0))
+        else:
+            state = "failed" if error.status in (401, 403, 404) else "uncertain"
+            available_at = item.available_at
         PilotWhatsAppOutbound.objects.filter(pk=item.pk, state="sending").update(
-            state=state, failure_code=error.code,
+            state=state, failure_code=error.code, available_at=available_at,
         )
+        if attempt:
+            attempt.state, attempt.stage = state, error.stage
+            attempt.status_code, attempt.error_category = error.status, error.category
+            attempt.failure_code, attempt.completed_at = error.code, timezone.now()
+            attempt.save(update_fields=["state", "stage", "status_code", "error_category",
+                                        "failure_code", "completed_at"])
         PilotWhatsAppOperationalEvent.objects.create(
             consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
         )
@@ -508,6 +628,10 @@ def _dispatch_outbound(message_id, client):
             return
         current.state, current.provider_message_id = "accepted", provider_id
         current.save(update_fields=["state", "provider_message_id"])
+        if attempt:
+            attempt.state, attempt.stage = "accepted", "send"
+            attempt.error_category, attempt.completed_at = "accepted", timezone.now()
+            attempt.save(update_fields=["state", "stage", "error_category", "completed_at"])
         session = InterviewSession.objects.get(pk=item.invite.session_id)
         if session.revision != current.revision or session.current_question != current.question_id:
             current.state, current.failure_code = "uncertain", "session_changed_after_send"
@@ -546,22 +670,32 @@ def drain(client=None):
             return
         client = EvolutionClient(config)
     instance = client.config.instance
-    PilotWhatsAppInvite.objects.filter(
+    stale_invites = list(PilotWhatsAppInvite.objects.filter(
         instance=instance, state="sending", started_at__lt=timezone.now() - CLAIM_TIMEOUT,
-    ).update(state="uncertain", failure_code="interrupted_send")
+    ).values_list("pk", flat=True))
+    PilotWhatsAppInvite.objects.filter(pk__in=stale_invites).update(state="uncertain", failure_code="interrupted_send")
+    PilotWhatsAppDeliveryAttempt.objects.filter(invite_id__in=stale_invites, completed_at__isnull=True).update(
+        state="uncertain", stage="interrupted", error_category="worker_interrupted",
+        failure_code="interrupted_send", completed_at=timezone.now(),
+    )
     due = PilotWhatsAppInvite.objects.filter(
         instance=instance, state="pending", available_at__lte=timezone.now(),
     ).order_by("pk").values_list("pk", flat=True)
     for invite_id in list(due[:10]):
         _dispatch(invite_id, client)
     pending = PilotWhatsAppIncoming.objects.filter(
-        invite__instance=instance, invite__state="accepted", state="pending",
+        invite__instance=instance, invite__state__in=("accepted", "uncertain", "pending"), state="pending",
     ).order_by("occurred_at", "pk").values_list("pk", flat=True)
     for reply_id in list(pending[:30]):
         apply_reply(reply_id)
     PilotWhatsAppOutbound.objects.filter(
         invite__instance=instance, state="sending", started_at__lt=timezone.now() - CLAIM_TIMEOUT,
     ).update(state="uncertain", failure_code="interrupted_send")
+    PilotWhatsAppDeliveryAttempt.objects.filter(
+        outbound__invite__instance=instance, outbound__state="uncertain",
+        completed_at__isnull=True, started_at__lt=timezone.now() - CLAIM_TIMEOUT,
+    ).update(state="uncertain", stage="interrupted", error_category="worker_interrupted",
+             failure_code="interrupted_send", completed_at=timezone.now())
     outbound = PilotWhatsAppOutbound.objects.filter(
         invite__instance=instance, state="pending", available_at__lte=timezone.now(),
     ).order_by("pk").values_list("pk", flat=True)

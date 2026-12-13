@@ -64,6 +64,29 @@ def start_whatsapp_for_consultation(request, consultation_id):
 
 
 @login_required
+@require_POST
+def recover_whatsapp_invite(request, consultation_id):
+    """Human-authorized, single recovery of an uncertain invitation."""
+    config = EvolutionConfig.load()
+    if config is None:
+        return JsonResponse({"status": "disabled"}, status=404)
+    try:
+        if request.content_type != "application/json" or len(request.body) > 2048:
+            return JsonResponse({"status": "invalid_request"}, status=400)
+        payload = json.loads(request.body)
+        if payload != {"confirm_send": True}:
+            return JsonResponse({"status": "explicit_confirmation_required"}, status=400)
+        whatsapp.recover_uncertain_invite(
+            consultation_id, actor=request.user, config=config, send_authorized=True,
+        )
+    except PermissionDenied:
+        return JsonResponse({"status": "forbidden"}, status=403)
+    except (ValueError, TypeError, ValidationError):
+        return JsonResponse({"status": "recovery_not_available"}, status=409)
+    return JsonResponse({"status": "recovery_queued"}, status=202)
+
+
+@login_required
 @require_GET
 def whatsapp_operational_status(request, consultation_id):
     """Sanitized, clinic-scoped status for reception/agenda clients."""

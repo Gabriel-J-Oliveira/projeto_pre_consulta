@@ -102,6 +102,7 @@ def api_appointments(request):
         item = service.serialize_appointment(consultation)
         item["timeline"] = service.operational_timeline(consultation, clinics=clinics)
         item["whatsapp_start_url"] = reverse("recepcao:whatsapp_start", args=[consultation.pk])
+        item["whatsapp_recovery_url"] = reverse("recepcao:whatsapp_recover", args=[consultation.pk])
         item["whatsapp_status_url"] = reverse("recepcao:whatsapp_status", args=[consultation.pk])
         result.append(item)
     return JsonResponse({"appointments": result, "start": start.isoformat(), "end": end.isoformat()})
@@ -205,6 +206,7 @@ def api_appointment_save(request):
     item = service.serialize_appointment(appointment)
     item["timeline"] = service.operational_timeline(appointment, clinics=service.allowed_clinics(request.user))
     item["whatsapp_start_url"] = reverse("recepcao:whatsapp_start", args=[appointment.pk])
+    item["whatsapp_recovery_url"] = reverse("recepcao:whatsapp_recover", args=[appointment.pk])
     item["whatsapp_status_url"] = reverse("recepcao:whatsapp_status", args=[appointment.pk])
     return JsonResponse({"appointment": item, "patient_action": patient_action}, status=201)
 

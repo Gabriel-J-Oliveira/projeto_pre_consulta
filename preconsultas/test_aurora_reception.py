@@ -109,13 +109,14 @@ class AuroraReceptionApiTests(TestCase):
 
     def test_patient_directory_can_create_and_edit_without_consultation(self):
         response = self.post_json("recepcao:aurora_patient_save", {
-            "name": "Pessoa Nova Fictícia", "phone": "5511999000103", "clinic_id": self.clinic.pk,
+            "name": "Pessoa Nova Fictícia", "phone": "(11) 99900-0103", "clinic_id": self.clinic.pk,
         })
         self.assertEqual(response.status_code, 201, response.content)
         patient_id = response.json()["patient"]["id"]
         self.assertTrue(Patient.objects.filter(pk=patient_id).exists())
         self.assertFalse(Consultation.objects.filter(patient_id=patient_id).exists())
         self.assertTrue(PatientClinic.objects.filter(patient_id=patient_id, clinic=self.clinic).exists())
+        self.assertEqual(Patient.objects.get(pk=patient_id).phone, "5511999000103")
         edit = self.post_json("recepcao:aurora_patient_save", {
             "id": patient_id, "name": "Pessoa Atualizada Fictícia", "phone": "5511999000104",
             "clinic_id": self.clinic.pk,
@@ -296,3 +297,23 @@ class AuroraReceptionApiTests(TestCase):
                                                 "clinic_id":self.clinic.pk}),
                                content_type="application/json", HTTP_X_CSRFTOKEN=token.value)
         self.assertEqual(response.status_code, 201, response.content)
+
+    def test_aurora_rejects_incomplete_or_invalid_brazilian_mobile_before_persisting(self):
+        before = Patient.objects.count()
+        for number in ("11999001", "1011999000101", "1199900101"):
+            response = self.post_json("recepcao:aurora_patient_save", {
+                "name": "Telefone Inválido Fictício", "phone": number, "clinic_id": self.clinic.pk,
+            })
+            self.assertEqual(response.status_code, 400, number)
+        self.assertEqual(Patient.objects.count(), before)
+
+    def test_patient_duplicate_identity_matches_national_legacy_phone(self):
+        legacy = Patient.objects.create(name="Paciente Legado Fictício", phone="11999000101")
+        PatientClinic.objects.create(patient=legacy, clinic=self.clinic)
+        Consultation.objects.create(slug="aurora-legacy-phone", patient=legacy, clinic=self.clinic,
+                                    doctor=self.doctor, scheduled_for=timezone.now()+timedelta(days=10),
+                                    status=Consultation.STATUS_NOT_STARTED)
+        candidates = self.client.get(reverse("recepcao:aurora_duplicates"), {
+            "name": legacy.name, "phone": "+55 (11) 99900-0101",
+        })
+        self.assertEqual([item["id"] for item in candidates.json()["candidates"]], [legacy.pk])

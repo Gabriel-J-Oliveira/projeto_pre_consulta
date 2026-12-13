@@ -173,7 +173,9 @@ candidatos somente quando **nome completo normalizado e telefone normalizado**
 coincidem, dentro dos pacientes que já têm consultas em clínicas autorizadas.
 
 Nome: Unicode NFKC, espaços normalizados e casefold, sem remoção de acentos.
-Telefone: somente dígitos, com 10 ou 11 dígitos conforme a validação atual.
+Telefone atual: novos cadastros usam identidade internacional E.164 em dígitos,
+validada por `phonenumbers` (ex.: celular brasileiro `55` + DDD + nove dígitos).
+Leituras e comparações normalizam registros legados sem reescrevê-los.
 
 Havendo correspondências, o formulário exige escolher explicitamente um registro
 ou criar novo. Sem correspondência, cria novo. A escolha é validada no servidor e
@@ -307,6 +309,30 @@ documento é um snapshot, não sincronização automática do código ou do Noti
 Não envie `.env`, SQLite, senhas, tokens, documentos privados ou dados de pacientes
 ao chat. Mais contexto técnico pode ser obtido no README da raiz,
 `docs/state-engine.md`, testes e arquivos do domínio — sempre sem segredos.
+
+## 13. Identidade de telefone e tentativas de WhatsApp — 13/12/2026
+
+Aurora apresenta telefone brasileiro com DDI `+55` e máscara nacional; o backend
+centraliza parsing/validação em `preconsultas.phone_numbers` e persiste novos
+cadastros sem pontuação, em dígitos E.164. Entradas nacionais brasileiras são
+interpretadas como BR; entradas internacionais precisam indicar o país por `+`,
+`00` ou pelo seletor. Não se acrescenta `55` por suposição a números estrangeiros.
+Convites, destinatários e remetentes dos webhooks usam essa mesma identidade; as
+comparações aceitam valores legados formatados ou nacionais, sem migração em massa
+nem deduplicação baseada somente no telefone.
+
+O E4/E9 mantém um registro de tentativa com ID interno, estado, etapa, timestamp,
+status HTTP opcional e categoria genérica. Corpo de resposta do provedor, telefone,
+token e mensagem não são copiados para esse registro. Erros HTTP em POST de envio
+permanecem incertos, salvo rejeição de autenticação ou endpoint comprovada; status
+400 isolado não comprova que nada foi entregue. Convite incerto não é reenviado pelo
+worker: a recuperação é uma ação única, autenticada e confirmada pela recepção,
+reutilizando o mesmo atendimento e a mesma sessão. Respostas tardias continuam
+idempotentes. O procedimento operacional está em [docs/deploy.md](../deploy.md).
+
+O telefone é dado pessoal e o canal permanece restrito ao piloto. A validação da
+biblioteca não verifica titularidade, elegibilidade de uso do WhatsApp ou consentimento
+para contato; esses controles continuam fora do escopo desta mudança.
 
 ## 12. Divisão de responsabilidades e limites da trilha Pré-IA
 

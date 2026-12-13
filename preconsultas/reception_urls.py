@@ -24,6 +24,8 @@ urlpatterns = [
          name="aurora_appointment_cancel"),
     path("consultas/<int:consultation_id>/pre-consulta/whatsapp/",
          whatsapp_views.start_whatsapp_for_consultation, name="whatsapp_start"),
+    path("consultas/<int:consultation_id>/pre-consulta/whatsapp/recuperar/",
+         whatsapp_views.recover_whatsapp_invite, name="whatsapp_recover"),
     path("consultas/<int:consultation_id>/pre-consulta/operacao/",
          whatsapp_views.whatsapp_operational_status, name="whatsapp_status"),
 ]

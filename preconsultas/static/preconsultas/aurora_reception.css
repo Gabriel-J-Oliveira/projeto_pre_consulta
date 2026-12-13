@@ -144,3 +144,8 @@ main aside.card,main aside.card.show{display:block;position:sticky;top:12px;inse
 .modal-shell .between h2{flex:1}
 .modal-shell .icon-button{flex:0 0 34px}
 dialog#aurora-modal{width:min(620px,94vw);max-width:620px;max-height:90dvh;padding:0;overflow:auto}
+.aurora-phone-control{display:flex;align-items:stretch;gap:7px;width:100%;margin-top:5px}
+.aurora-phone-control select.aurora-phone-country{flex:0 0 82px;width:82px;min-width:72px;margin:0;padding-inline:9px}
+.aurora-phone-control input{flex:1 1 auto;width:0;min-width:0;margin:0}
+.aurora-phone-error{display:block;min-height:1.2em;margin-top:4px;color:#a33c32;font-size:12px}
+.modal-actions button:disabled{opacity:.48;cursor:not-allowed}

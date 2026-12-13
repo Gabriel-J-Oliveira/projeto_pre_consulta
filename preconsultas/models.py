@@ -1,4 +1,5 @@
 import re
+import uuid
 from django.conf import settings
 from django.core.exceptions import ValidationError
 
@@ -719,9 +720,57 @@ class PilotWhatsAppInvite(models.Model):
     available_at = models.DateTimeField(default=timezone.now)
     started_at = models.DateTimeField(null=True)
     active = models.BooleanField(default=True)
+    recovery_used = models.BooleanField(default=False)
+    recovery_authorized_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="authorized_wa_recoveries",
+    )
+    recovery_authorized_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         indexes = [models.Index(fields=["state", "available_at"], name="pilot_wa_outbox_ready")]
+
+
+class PilotWhatsAppDeliveryAttempt(models.Model):
+    """Auditable metadata only; provider bodies and participant identifiers are excluded."""
+
+    attempt_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    invite = models.ForeignKey(
+        PilotWhatsAppInvite, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="delivery_attempts",
+    )
+    outbound = models.ForeignKey(
+        "PilotWhatsAppOutbound", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="delivery_attempts",
+    )
+    attempt_number = models.PositiveSmallIntegerField()
+    state = models.CharField(max_length=16)
+    stage = models.CharField(max_length=32)
+    status_code = models.PositiveSmallIntegerField(null=True, blank=True)
+    error_category = models.CharField(max_length=40, blank=True)
+    failure_code = models.CharField(max_length=40, blank=True)
+    is_recovery = models.BooleanField(default=False)
+    authorized_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="authorized_wa_delivery_attempts",
+    )
+    started_at = models.DateTimeField(default=timezone.now)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(models.Q(invite__isnull=False, outbound__isnull=True)
+                           | models.Q(invite__isnull=True, outbound__isnull=False)),
+                name="pilot_wa_attempt_one_target",
+            ),
+            models.UniqueConstraint(fields=["invite", "attempt_number"],
+                                    condition=models.Q(invite__isnull=False),
+                                    name="pilot_wa_attempt_invite_number"),
+            models.UniqueConstraint(fields=["outbound", "attempt_number"],
+                                    condition=models.Q(outbound__isnull=False),
+                                    name="pilot_wa_attempt_out_number"),
+        ]
 
 
 class PilotWhatsAppIncoming(models.Model):

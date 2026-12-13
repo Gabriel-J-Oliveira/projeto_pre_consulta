@@ -1461,3 +1461,127 @@ commit `95700d40c6142960099bed789403ebc02dd9adf3` passou no run GitHub
 A PR #18 não tem revisão humana e permanece em rascunho.
 Sequência recomendada permanece #16 → atualizar #17 para `main`/revalidar CI e
 aprovação → integrar #17 → atualizar/revalidar Aurora.
+
+## 30. Homologação Aurora na VM compartilhada — 13/12/2026
+
+Por autorização explícita, a Aurora foi implantada diretamente para homologação
+sem mesclar ou alterar a base das PRs empilhadas. A cadeia continuou aberta:
+PR #16 (#E8) sobre `chore/pre-ai-handoff`, PR #17 (E9) sobre #16, PR #18
+(Aurora) sobre `feature/e9-whatsapp-interview`. Todas permaneceram abertas;
+nenhum merge ou alteração de base foi realizado.
+
+Antes da implantação, a VM estava em `619d92f` com a migração 0014 aplicada e
+um diretório local não rastreado `infra/e2/evolution-fixed/`. Esse diretório foi
+preservado; o checkout da VM avançou sem alterações forçadas para
+`37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e`. O ajuste nesse SHA impede no serviço
+E9 iniciar convite em consulta com agenda cancelada (incluindo estado legado);
+uma entrevista ativa permanece intacta. O teste de regressão cobre os dois
+comportamentos. A CI PostgreSQL 17 da revisão atual passou no run
+[49143714316](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49143714316).
+
+O plano de migração foi conferido antes da aplicação: 0015 adiciona proveniência,
+inbox/outbox e eventos operacionais, e preenche metadados legados; 0016 adiciona
+estado de agenda, duração, vínculo Patient–Clinic e histórico administrativo,
+preenchendo os vínculos a partir das consultas. Não há operações de remoção.
+Um backup PostgreSQL restrito a root foi guardado em
+`/var/backups/preconsulta/preaurora-before-37f2eb1-20261213T180113Z.dump` antes
+da aplicação. As migrações 0015 e 0016 foram aplicadas com sucesso. Os totais
+confirmados antes/depois foram 9 pacientes, 9 consultas, 2 entrevistas, 2
+documentos e 4 contas.
+
+A imagem `preconsulta-e2-app:local` foi reconstruída. Somente os containers
+`web`, `worker` e `document-worker` foram recriados. PostgreSQL, Redis, Evolution,
+seus volumes, a instância `preconsulta-piloto-e4`, o webhook e o número conectado
+foram preservados. Após o restart, todos os serviços estavam saudáveis; os dois
+workers responderam ping, Django check, migration drift/check e contrato offline
+passaram. A Evolution reportou `open`; o webhook continuou habilitado para
+`MESSAGES_UPSERT`, com URL interna e header autenticado. Nenhum convite ou outra
+mensagem foi enviado.
+
+O túnel SSH local foi iniciado para `http://127.0.0.1:18000/recepcao/`. A página
+de login respondeu HTTP 200, a rota protegida redirecionou para login, e os assets
+Aurora CSS/JS responderam HTTP 200. A automação de navegador não conseguiu capturar
+a janela Chrome deste ambiente; isso não foi classificado como falha da aplicação.
+As telas logadas não foram inspecionadas visualmente nesta implantação. A conta
+`recepcao.demo` existe, está ativa e possui vínculo com uma clínica; a senha não
+foi exibida nem alterada. Os testes funcionais autenticados permaneceram no banco
+temporário local e na CI, nunca no banco compartilhado.
+
+Limites visuais conhecidos: a Agenda permite navegação Hoje/Semana anterior/Próxima
+semana e seleção de dia, sem calendário mensal nem intervalo arbitrário. O
+acompanhamento expandido é um painel contextual lateral com resumo, status de
+documentos, estado operacional, timeline e ações; não é uma tela ampla separada
+como no protótipo de expansão. Esses desvios não bloqueiam cadastro, agendamento,
+acompanhamento básico ou preparação do convite.
+
+O serviço E9 agora rejeita iniciar um convite em consulta cancelada antes de
+criar sessão/convite. O cancelamento não muda o estado de entrevistas já ativas;
+interrupção automática continua sem transição aprovada. Para o teste real, a
+recepção deve cadastrar o paciente pela Aurora, agendar com clínica/médico,
+selecionar o atendimento e conferir o painel. O envio só ocorrerá após a ação de
+confirmação explícita. Não pré-cadastrar telefone, não executar `load_demo` e não
+testar o envio nesta etapa.
+
+Estado: homologação implantada, pronta para revisão manual visual e cadastro do
+atendimento demonstrativo. E3–E9 foram cobertos pela suíte local temporária e CI
+PostgreSQL; não houve teste da suíte no banco compartilhado. A PR #18 permanece
+rascunho e depende da integração ordenada das PRs #16 e #17.
+
+## 31. Normalização de telefones e recuperação E4 — 13/12/2026
+
+Branch local `fix/whatsapp-phone-normalization-recovery`, derivada da integração
+Aurora. Nenhuma alteração foi publicada no GitHub; sem push, PR ou CI remota.
+A VM estava em `37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e`, detached, com o diretório
+local não rastreado `infra/e2/evolution-fixed/`; ele permaneceu intocado. A
+alteração foi aplicada como patch revisável, sem checkout Windows alterado.
+
+O serviço central `preconsultas.phone_numbers` usa
+`phonenumbers==9.0.45`, valida celulares brasileiros com DDD e nove dígitos e
+normaliza para dígitos E.164. A Aurora mostra DDI selecionável (`+55` inicial),
+máscara e validação progressiva; backend, duplicidade, convites, JIDs/remetentes
+e transporte compartilham a identidade normalizada. Novos cadastros gravam o
+formato canônico; registros existentes não foram atualizados em massa. Não houve
+deduplicação por telefone.
+
+O envio agora registra tentativa UUID interna, número ordinal, estado, etapa,
+categoria segura, status HTTP numérico e timestamps. A leitura do corpo HTTP é
+limitada e só códigos de erro allowlist são preservados; texto de resposta,
+telefone, mensagens e credenciais não são gravados. HTTP 400 em POST de envio
+continua incerto. A migração aditiva `0017_whatsapp_delivery_recovery` cria a
+tabela de tentativas e registra tentativas antigas como `legacy_unknown` /
+`legacy_unclassified`, sem inventar status HTTP ou alterar destinatário,
+paciente, consulta e entrevista. O endpoint de recuperação autenticado e CSRF
+permite uma única ação explícita, auditada, na mesma consulta/entrevista/convite,
+com o contato atual normalizado; não há retry automático. Respostas atrasadas
+pendentes são reconciliadas antes de reclamar um convite recuperado.
+
+Na tentativa inicial, o convite permaneceu `uncertain` com uma tentativa. A linha
+de auditoria criada pelo backfill não contém status antigo; o provider ID também
+está ausente. A consulta de leitura ao endpoint de busca da Evolution retornou
+zero mensagem enviada correspondente. Isso não prova não-entrega; o HTTP status
+e a entrega histórica não podem ser determinados. O `provider_http_error` antigo
+não foi reclassificado. A recuperação ficou elegível, mas não foi acionada e
+nenhuma mensagem foi enviada durante esta entrega.
+
+Validação local isolada: `manage.py check` passou; `makemigrations --check
+--dry-run` sem alterações; suíte Django completa, 388 passaram e 20 testes
+PostgreSQL foram ignorados por usar SQLite; regressão focada E4/E9/Aurora/telefone,
+60 passaram; teste Node da máscara, 4 passaram; `git diff --check` passou. Não
+havia PostgreSQL descartável local, portanto nenhum resultado local de testes de
+concorrência PostgreSQL é declarado. A migração real no banco compartilhado foi
+aplicada após backup PostgreSQL comprimido validado e protegido root/0600. Os
+serviços foram conferidos antes/depois; Django, PostgreSQL, Redis, Celery, worker
+documental e Evolution permaneceram ativos; Evolution reportou `open` e o
+webhook `MESSAGES_UPSERT` continuou configurado. Foram preservados 10 pacientes,
+10 consultas, 3 entrevistas, 2 documentos e 4 contas. Apenas `web` e `worker`
+foram reconstruídos/recriados; Evolution, seus volumes, sessão e webhook não
+foram alterados. Migração 0017 está aplicada e sem drift. A rota de recepção
+responde pelo túnel e o asset novo retorna HTTP 200; `collectstatic` não se
+aplica ao Compose de homologação (`DEBUG=True`, `runserver`, sem `STATIC_ROOT`).
+
+Próximo passo depende de conferência humana do contato já cadastrado e autorização
+explícita para usar **Recuperar convite incerto** no acompanhamento da Central.
+Essa ação pode enviar uma mensagem real; não clicar até confirmar o destinatário.
+Depois, observar resultado registrado e eventual resposta E4 sem iniciar P1–P9
+automaticamente. A conexão permaneceu `open`. A CI PostgreSQL 17 e os testes de
+concorrência devem ser executados em PR; ainda não houve commit ou publicação.

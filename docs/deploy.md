@@ -726,7 +726,9 @@ Para executar localmente, use o `.env` e o banco isolado já configurados, apliq
 cria escopo administrativo Patient–Clinic, duração, estado de agenda separado,
 auditoria operacional e preenche os vínculos históricos a partir das consultas.
 Ela depende da `0015` E9; portanto aguarde a integração E8/E9 antes de aplicá-la
-num banco compartilhado. Não rode `load_demo`, `flush` ou testes no banco
+num banco compartilhado no fluxo normal. Uma homologação direta de branch exige
+autorização explícita, CI aprovada, plano de migração revisado e backup; ela não
+substitui a integração das PRs. Não rode `load_demo`, `flush` ou testes no banco
 compartilhado para esta atualização.
 
 Cadastro e agendamento não enviam WhatsApp. Convite é uma ação posterior dentro
@@ -742,3 +744,81 @@ e no [handoff técnico](planning/aurora-functional-handoff.md). A suíte Django 
 banco temporário. Os testes de bloqueio concorrente ignorados em SQLite precisam
 de execução real em PostgreSQL 17 na CI; não trate `check`, SQLite ou screenshots
 como validação PostgreSQL.
+
+### Telefone E.164 e recuperação auditada de convite
+
+`phonenumbers==9.0.45` valida e normaliza telefones no servidor. A Aurora usa um
+componente compartilhado com DDI selecionável (`+55` padrão), máscara brasileira
+`(DD) 9xxxx-xxxx`, colagem de formatos comuns e feedback de DDD/número incompleto.
+Novos cadastros salvam somente dígitos E.164, por exemplo `5511999000101`; a
+Evolution recebe esse valor sem `+` ou pontuação. Não há atualização em massa:
+busca, duplicidade, convites e remetentes do webhook normalizam valores legados
+apenas ao comparar. Números internacionais devem trazer DDI explícito ou ser
+informados com o seletor; o sistema não presume `55` para números estrangeiros.
+
+A migração aditiva `0017_whatsapp_delivery_recovery` cria `PilotWhatsAppDeliveryAttempt`
+e os campos de autorização única de recuperação em `PilotWhatsAppInvite`. O
+backfill registra o estado/count dos convites já tentados com etapa
+`legacy_unknown` e categoria `legacy_unclassified`; ele não inventa status HTTP,
+não altera telefone, consulta, entrevista ou destinatário. Um status descartado
+pela versão anterior não pode ser reconstruído. Novas tentativas guardam ID
+interno, estado, etapa, status HTTP numérico opcional, categoria allowlist,
+autorizador e timestamps, sem copiar corpo de resposta, telefone, token ou texto.
+HTTP 400 em chamada de envio permanece `uncertain`; somente autenticação ou rota
+rejeitada com evidência explícita é classificada como falha definitiva. O worker
+nunca reenvia convite incerto automaticamente.
+
+Antes de migrar a homologação, confira branch/código, plano de `0017`, saúde dos
+serviços e faça backup restrito conforme a seção 20. Com o Compose E4 já ativo,
+use a raiz `/opt/preconsulta` e o arquivo de ambiente local já configurado (não
+mostre seu conteúdo):
+
+~~~sh
+sudo docker compose --env-file .env.e2.local -f compose.e2.yaml -f compose.e4.yaml build web worker
+sudo docker compose --env-file .env.e2.local -f compose.e2.yaml -f compose.e4.yaml run --rm --no-deps web python manage.py migrate
+sudo docker compose --env-file .env.e2.local -f compose.e2.yaml -f compose.e4.yaml up -d --no-deps web worker
+sudo docker compose --env-file .env.e2.local -f compose.e2.yaml -f compose.e4.yaml ps
+~~~
+
+Neste Compose de homologação, `DEBUG=True` e o `runserver` serve os arquivos
+encontrados pelo `staticfiles`; `STATIC_ROOT` não está configurado, portanto
+`collectstatic` não se aplica a esse ambiente. Produção precisa de um pipeline
+de estáticos próprio antes de usar `DEBUG=False`.
+
+Não rode `down`, `down -v`, `load_demo`, `flush`, testes Django ou criação de
+test database no PostgreSQL compartilhado. Evolution, seus bancos/volumes, sessão
+conectada e webhook não precisam ser recriados. Os testes usam banco temporário;
+os cenários marcados para PostgreSQL devem passar na CI PostgreSQL 17 antes de
+serem declarados validados nessa plataforma.
+
+Na Central `/recepcao/`, um convite `uncertain` elegível exibe **Recuperar convite
+incerto**. A rota POST autenticada e protegida por CSRF exige uma confirmação
+humana e usa o telefone atualizado do paciente autorizado. Ela reaproveita o
+mesmo atendimento/convite, registra quem autorizou e só permite uma recuperação.
+Se houver resposta tardia antes do despacho, o worker a processa antes de chamar
+a Evolution; a chave de resposta e as restrições da sessão impedem duplicar
+entrevista ou evento aplicado. A confirmação pode causar uma mensagem real e deve
+ser usada somente após conferir o destinatário; nenhuma recuperação é automática.
+
+### Homologação autorizada em 13/12/2026
+
+Como exceção explícita ao gate de integração acima, o piloto compartilhado recebeu
+o HEAD `37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e` da branch Aurora, com CI
+PostgreSQL 17 aprovada. As migrações `0015` e `0016` foram aplicadas depois da
+revisão do plano e de um backup do banco em `/var/backups/preconsulta/`, protegido
+por root e modo 0600. Nenhuma migração remove tabelas, colunas ou registros.
+O banco manteve 9 pacientes, 9 consultas, 2 entrevistas, 2 documentos e 4 contas.
+
+A imagem Django foi reconstruída e apenas `web`, `worker` e `document-worker`
+foram recriados. PostgreSQL, Redis, Evolution, instância E4, webhook e volumes
+não foram recriados. Após a atualização, checks, drift, migração pendente,
+contratos, health checks e ping dos dois workers passaram; Evolution continuou
+`open` e o webhook `MESSAGES_UPSERT` permaneceu habilitado. Não executar `load_demo`
+nem a suíte de testes contra esse banco.
+
+A URL de homologação no Windows é `http://127.0.0.1:18000/recepcao/`, por túnel
+SSH para `preconsulta-app` com encaminhamento local `18000 → 127.0.0.1:18000`.
+O perfil `recepcao.demo` está ativo e vinculado a uma clínica demonstrativa; a
+senha existente não foi modificada nem documentada. Cadastro e agendamento não
+enviam convite. Consultas canceladas são bloqueadas no serviço antes de iniciar
+novo convite E9; entrevistas ativas não são alteradas automaticamente.
