@@ -1445,7 +1445,12 @@ projeção da agenda exige essa igualdade; a detecção de duplicidade normaliza
 telefone completo após uma busca preliminar pelos últimos quatro dígitos.
 
 A validação foi executada no worktree e DB temporários; não usou nem alterou
-registros/volumes compartilhados. Nenhuma migração foi aplicada à VM. A CI real,
-o SHA final e a URL da PR dependente da #17 serão registrados assim que a
-publicação ocorrer. Sequência recomendada permanece #16 → atualizar #17 para
-`main`/revalidar CI e aprovação → integrar #17 → atualizar/revalidar Aurora.
+registros/volumes compartilhados. Nenhuma migração foi aplicada à VM. A PR #18 foi
+aberta em rascunho sobre `feature/e9-whatsapp-interview`, dependente da #17 e, por
+consequência, da #16:
+https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/18. O commit de
+implementação é `b504a86a43005fe41f3c23d7160d6bbe27fdf143`. Na primeira consulta,
+o check GitHub `Django checks and tests` estava enfileirado no run 49131705786,
+sem revisão humana; a CI PostgreSQL ainda não está aprovada. Sequência
+recomendada permanece #16 → atualizar #17 para `main`/revalidar CI e aprovação
+→ integrar #17 → atualizar/revalidar Aurora.
