@@ -726,7 +726,9 @@ Para executar localmente, use o `.env` e o banco isolado já configurados, apliq
 cria escopo administrativo Patient–Clinic, duração, estado de agenda separado,
 auditoria operacional e preenche os vínculos históricos a partir das consultas.
 Ela depende da `0015` E9; portanto aguarde a integração E8/E9 antes de aplicá-la
-num banco compartilhado. Não rode `load_demo`, `flush` ou testes no banco
+num banco compartilhado no fluxo normal. Uma homologação direta de branch exige
+autorização explícita, CI aprovada, plano de migração revisado e backup; ela não
+substitui a integração das PRs. Não rode `load_demo`, `flush` ou testes no banco
 compartilhado para esta atualização.
 
 Cadastro e agendamento não enviam WhatsApp. Convite é uma ação posterior dentro
@@ -742,3 +744,26 @@ e no [handoff técnico](planning/aurora-functional-handoff.md). A suíte Django 
 banco temporário. Os testes de bloqueio concorrente ignorados em SQLite precisam
 de execução real em PostgreSQL 17 na CI; não trate `check`, SQLite ou screenshots
 como validação PostgreSQL.
+
+### Homologação autorizada em 13/12/2026
+
+Como exceção explícita ao gate de integração acima, o piloto compartilhado recebeu
+o HEAD `37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e` da branch Aurora, com CI
+PostgreSQL 17 aprovada. As migrações `0015` e `0016` foram aplicadas depois da
+revisão do plano e de um backup do banco em `/var/backups/preconsulta/`, protegido
+por root e modo 0600. Nenhuma migração remove tabelas, colunas ou registros.
+O banco manteve 9 pacientes, 9 consultas, 2 entrevistas, 2 documentos e 4 contas.
+
+A imagem Django foi reconstruída e apenas `web`, `worker` e `document-worker`
+foram recriados. PostgreSQL, Redis, Evolution, instância E4, webhook e volumes
+não foram recriados. Após a atualização, checks, drift, migração pendente,
+contratos, health checks e ping dos dois workers passaram; Evolution continuou
+`open` e o webhook `MESSAGES_UPSERT` permaneceu habilitado. Não executar `load_demo`
+nem a suíte de testes contra esse banco.
+
+A URL de homologação no Windows é `http://127.0.0.1:18000/recepcao/`, por túnel
+SSH para `preconsulta-app` com encaminhamento local `18000 → 127.0.0.1:18000`.
+O perfil `recepcao.demo` está ativo e vinculado a uma clínica demonstrativa; a
+senha existente não foi modificada nem documentada. Cadastro e agendamento não
+enviam convite. Consultas canceladas são bloqueadas no serviço antes de iniciar
+novo convite E9; entrevistas ativas não são alteradas automaticamente.

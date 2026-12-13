@@ -3,8 +3,10 @@
 ## Escopo
 
 A branch `feature/aurora-functional-integration` deriva de E9 (`eb6c86e`). Esta
-entrega conecta as experiências de recepção aprovadas a consultas JSON do Django,
-sem implantar a migração no PostgreSQL compartilhado. A Central `/recepcao/` é a
+entrega conecta as experiências de recepção aprovadas a consultas JSON do Django.
+Na implementação original, a migração não foi aplicada ao PostgreSQL compartilhado;
+a homologação autorizada posterior está registrada no ROADMAP e no guia de deploy.
+A Central `/recepcao/` é a
 entrada Aurora única; a URL antiga `/recepcao/pre-consultas/` permanece como rota
 de compatibilidade para a suíte e integrações E3–E9 existentes, sem link na nova
 navegação.
@@ -70,20 +72,23 @@ conteúdo clínico. Seleções e ações usam botões/controles nativos, nomes a
 
 Testes `preconsultas.test_aurora_reception` usam o banco temporário do runner
 Django. A validação completa e skips por backend ficam registrados no ROADMAP.
-Para ambiente PostgreSQL, aplicar 0016 somente após a cadeia PR #16 → #17 estar
-integrada e a revisão/Aprovação do PR Aurora concluída. Atualizar `web` conforme o
-Compose do ambiente; não executar `load_demo`, `flush` ou testes contra a base
-compartilhada. A migração é aditiva e backfilla vínculos paciente-clínica; executar
-backup operacional conforme o runbook vigente antes da atualização. Nenhuma
-alteração foi aplicada à VM compartilhada nesta entrega.
+Para implantações regulares em PostgreSQL, aplicar 0016 após a cadeia PR #16 → #17
+estar integrada e a revisão/aprovação do PR Aurora concluída. Uma homologação
+controlada anterior exige autorização explícita e segue o procedimento registrado
+em `docs/deploy.md`. Atualizar `web` conforme o Compose do ambiente; não executar
+`load_demo`, `flush` ou testes contra a base compartilhada. A migração é aditiva e
+backfilla vínculos paciente-clínica; executar backup operacional conforme o runbook
+vigente antes da atualização.
 
 ## Próximas decisões técnicas
 
 - Uma política de reagendamento para consultas com entrevista E9 ativa: a tela
   mantém `InterviewSession` intacta e o serviço não a reescreve.
-- Se cancelamento deve interromper entrevista ativa, hoje não há transição E9
-  autorizada pela recepção; este incremento registra apenas o cancelamento
-  administrativo da agenda. O estado E9 não muda automaticamente.
+- Consulta com agenda cancelada não pode iniciar um novo convite E9. Essa
+  verificação ocorre no serviço de domínio, considerando o campo de agenda e o
+  estado legado cancelado. Uma entrevista já ativa não é interrompida nem tem
+  seu estado alterado pelo cancelamento administrativo. Uma transição explícita
+  para interromper entrevistas continua pendente de decisão da equipe.
 - Vínculo paciente-clínica é administrativo e foi escolhido porque o modelo
   anterior não o tinha; a migração infere vínculos históricos das consultas. A
   equipe deve confirmar a semântica de pacientes compartilhados entre unidades

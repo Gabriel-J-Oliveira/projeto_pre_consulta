@@ -1461,3 +1461,68 @@ commit `95700d40c6142960099bed789403ebc02dd9adf3` passou no run GitHub
 A PR #18 não tem revisão humana e permanece em rascunho.
 Sequência recomendada permanece #16 → atualizar #17 para `main`/revalidar CI e
 aprovação → integrar #17 → atualizar/revalidar Aurora.
+
+## 30. Homologação Aurora na VM compartilhada — 13/12/2026
+
+Por autorização explícita, a Aurora foi implantada diretamente para homologação
+sem mesclar ou alterar a base das PRs empilhadas. A cadeia continuou aberta:
+PR #16 (#E8) sobre `chore/pre-ai-handoff`, PR #17 (E9) sobre #16, PR #18
+(Aurora) sobre `feature/e9-whatsapp-interview`. Todas permaneceram abertas;
+nenhum merge ou alteração de base foi realizado.
+
+Antes da implantação, a VM estava em `619d92f` com a migração 0014 aplicada e
+um diretório local não rastreado `infra/e2/evolution-fixed/`. Esse diretório foi
+preservado; o checkout da VM avançou sem alterações forçadas para
+`37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e`. O ajuste nesse SHA impede no serviço
+E9 iniciar convite em consulta com agenda cancelada (incluindo estado legado);
+uma entrevista ativa permanece intacta. O teste de regressão cobre os dois
+comportamentos. A CI PostgreSQL 17 da revisão atual passou no run
+[49143714316](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49143714316).
+
+O plano de migração foi conferido antes da aplicação: 0015 adiciona proveniência,
+inbox/outbox e eventos operacionais, e preenche metadados legados; 0016 adiciona
+estado de agenda, duração, vínculo Patient–Clinic e histórico administrativo,
+preenchendo os vínculos a partir das consultas. Não há operações de remoção.
+Um backup PostgreSQL restrito a root foi guardado em
+`/var/backups/preconsulta/preaurora-before-37f2eb1-20261213T180113Z.dump` antes
+da aplicação. As migrações 0015 e 0016 foram aplicadas com sucesso. Os totais
+confirmados antes/depois foram 9 pacientes, 9 consultas, 2 entrevistas, 2
+documentos e 4 contas.
+
+A imagem `preconsulta-e2-app:local` foi reconstruída. Somente os containers
+`web`, `worker` e `document-worker` foram recriados. PostgreSQL, Redis, Evolution,
+seus volumes, a instância `preconsulta-piloto-e4`, o webhook e o número conectado
+foram preservados. Após o restart, todos os serviços estavam saudáveis; os dois
+workers responderam ping, Django check, migration drift/check e contrato offline
+passaram. A Evolution reportou `open`; o webhook continuou habilitado para
+`MESSAGES_UPSERT`, com URL interna e header autenticado. Nenhum convite ou outra
+mensagem foi enviado.
+
+O túnel SSH local foi iniciado para `http://127.0.0.1:18000/recepcao/`. A página
+de login respondeu HTTP 200, a rota protegida redirecionou para login, e os assets
+Aurora CSS/JS responderam HTTP 200. A automação de navegador não conseguiu capturar
+a janela Chrome deste ambiente; isso não foi classificado como falha da aplicação.
+As telas logadas não foram inspecionadas visualmente nesta implantação. A conta
+`recepcao.demo` existe, está ativa e possui vínculo com uma clínica; a senha não
+foi exibida nem alterada. Os testes funcionais autenticados permaneceram no banco
+temporário local e na CI, nunca no banco compartilhado.
+
+Limites visuais conhecidos: a Agenda permite navegação Hoje/Semana anterior/Próxima
+semana e seleção de dia, sem calendário mensal nem intervalo arbitrário. O
+acompanhamento expandido é um painel contextual lateral com resumo, status de
+documentos, estado operacional, timeline e ações; não é uma tela ampla separada
+como no protótipo de expansão. Esses desvios não bloqueiam cadastro, agendamento,
+acompanhamento básico ou preparação do convite.
+
+O serviço E9 agora rejeita iniciar um convite em consulta cancelada antes de
+criar sessão/convite. O cancelamento não muda o estado de entrevistas já ativas;
+interrupção automática continua sem transição aprovada. Para o teste real, a
+recepção deve cadastrar o paciente pela Aurora, agendar com clínica/médico,
+selecionar o atendimento e conferir o painel. O envio só ocorrerá após a ação de
+confirmação explícita. Não pré-cadastrar telefone, não executar `load_demo` e não
+testar o envio nesta etapa.
+
+Estado: homologação implantada, pronta para revisão manual visual e cadastro do
+atendimento demonstrativo. E3–E9 foram cobertos pela suíte local temporária e CI
+PostgreSQL; não houve teste da suíte no banco compartilhado. A PR #18 permanece
+rascunho e depende da integração ordenada das PRs #16 e #17.
