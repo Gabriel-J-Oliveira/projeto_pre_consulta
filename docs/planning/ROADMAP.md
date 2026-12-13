@@ -1455,7 +1455,9 @@ usa `DISTINCT` (a relação médico-clínica é única) e os locks de paciente u
 linha-base `Patient` depois da checagem de escopo. A regressão foi corrigida nesta
 branch. O run 49132121330 então encontrou um `event_key` de cancelamento maior que
 50 caracteres no PostgreSQL; SQLite não aplica esse limite. A chave agora usa um
-prefixo curto e UUID completo, e uma regressão exige até 50 caracteres. A próxima
-CI está pendente. A PR não tem revisão humana e permanece em rascunho.
+prefixo curto e UUID completo, e uma regressão exige até 50 caracteres. A CI do
+commit `95700d40c6142960099bed789403ebc02dd9adf3` passou no run GitHub
+49132873166: checks, drift, migração, `load_demo` repetido e suíte PostgreSQL 17.
+A PR #18 não tem revisão humana e permanece em rascunho.
 Sequência recomendada permanece #16 → atualizar #17 para `main`/revalidar CI e
 aprovação → integrar #17 → atualizar/revalidar Aurora.
