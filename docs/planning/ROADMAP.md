@@ -1711,3 +1711,29 @@ Pendência para validação real: a mensagem reportada após a correção não a
 nos logs do webhook nem no inbox. Só depois de o titular optar por uma nova
 mensagem, com monitoramento de ponta a ponta disponível, será possível confirmar
 o tráfego real; o convite não deve ser reenviado.
+
+#### Captura real acompanhada — 13/12/2026
+
+O titular enviou uma resposta às 22:01:20 UTC (19:01 em São Paulo). A Evolution
+publicou `MESSAGES_UPSERT`; o observador temporário, sem porta publicada, recebeu
+o evento e o encaminhou ao Django. O POST foi autenticado, mas o parser respondeu
+`ignored` por `sender_unresolved`, antes de associar o convite. Os indicadores
+sanitizados mostraram `remoteJid` e `remoteJidAlt` numéricos em
+`s.whatsapp.net`, comprimento categórico 12–13, sem sufixo de dispositivo;
+`senderPn` estava ausente. Nenhum valor do JID, telefone, código ou texto foi
+registrado. Portanto a Evolution publicou o evento; o primeiro bloqueio desta
+tentativa foi a validação do remetente no parser Django.
+
+Não houve inbox, execução Celery, reconciliação, transição P0→P1 ou pergunta de
+saída. O convite permanece `uncertain` (duas tentativas, recuperação já usada);
+a entrevista permanece `created`, revisão 0; inbox/outbox estão vazios. A
+tentativa não pode ser reproduzida, pois o corpo não foi persistido. Não foi
+alterado o parser com base em heurística: os indicadores disponíveis não
+permitem mapear aquele PN a um destinatário exato com segurança.
+
+Depois da captura, o webhook autenticado foi restaurado diretamente para o Django;
+web e worker voltaram ao nível normal de logs e o observador temporário foi
+encerrado. A Evolution permaneceu `open` no mesmo container. Serviços e volumes
+foram preservados. Não foi enviado outro convite. A correção permanece em revisão:
+o percurso sintético PostgreSQL passa, mas a forma de remetente observada no
+tráfego real ainda não é compatível com a normalização segura.
