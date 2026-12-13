@@ -145,21 +145,37 @@ class EvolutionClient:
 
 
 def phone_jid(key):
-    """Allow a phone JID, or Baileys' phone alternate for a private LID."""
+    """Resolve a validated phone JID, including Baileys' PN fallback fields."""
     raw = key.get("remoteJid")
     if not isinstance(raw, str):
         return None
     if re.fullmatch(r"[0-9]+@lid", raw):
-        raw = key.get("remoteJidAlt")
-    if not isinstance(raw, str):
+        candidates = [key.get("remoteJidAlt"), key.get("senderPn")]
+    elif raw.endswith("@s.whatsapp.net"):
+        candidates = [raw, key.get("remoteJidAlt"), key.get("senderPn")]
+    else:
         return None
-    match = re.fullmatch(r"([1-9][0-9]{7,14})@s\.whatsapp\.net", raw)
-    if not match:
-        return None
-    try:
-        return normalize_phone("+" + match.group(1))
-    except PhoneNumberError:
-        return None
+    for candidate in candidates:
+        if not isinstance(candidate, str):
+            continue
+        # Baileys may append a device identifier to a phone JID. Keep the
+        # account number separate and discard only that syntactic suffix.
+        match = re.fullmatch(r"([1-9][0-9]{7,14})(?::[0-9]+)?@s\.whatsapp\.net", candidate)
+        if not match:
+            continue
+        try:
+            return normalize_phone("+" + match.group(1))
+        except PhoneNumberError:
+            # Some Baileys events expose a Brazilian PN JID without the 55
+            # country code. Parse only standard national BR lengths through
+            # phonenumbers; receive_webhook still requires an exact invite match.
+            if len(match.group(1)) in {10, 11}:
+                try:
+                    return normalize_phone(match.group(1), default_region="BR")
+                except PhoneNumberError:
+                    pass
+            continue
+    return None
 
 
 def valid_message_id(value):

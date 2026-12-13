@@ -815,6 +815,9 @@ class PilotWhatsAppOperationalEvent(models.Model):
         ("interview_started", "Pré-consulta iniciada"), ("interview_paused", "Pré-consulta pausada"),
         ("interview_resumed", "Pré-consulta retomada"), ("interview_completed", "Pré-consulta concluída"),
         ("interview_declined", "Participação recusada"), ("delivery_attention", "Envio requer atenção"),
+        ("inbound_received", "Resposta recebida"), ("inbound_processed", "Resposta processada"),
+        ("outbound_queued", "Próxima pergunta preparada"),
+        ("outbound_accepted", "Mensagem aceita pelo provedor"),
     ]
     consultation = models.ForeignKey(Consultation, on_delete=models.PROTECT, related_name="pilot_wa_events")
     kind = models.CharField(max_length=32, choices=KIND_CHOICES)

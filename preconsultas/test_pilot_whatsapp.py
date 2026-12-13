@@ -79,6 +79,9 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertEqual(evidence.data["origin"], "whatsapp_evolution")
         self.case.refresh_from_db()
         self.assertEqual(self.case.status, self.case.STATUS_NOT_STARTED)
+        event_kinds = set(self.case.pilot_wa_events.values_list("kind", flat=True))
+        self.assertTrue({"inbound_received", "inbound_processed", "outbound_queued", "outbound_accepted"}
+                        <= event_kinds)
 
     def test_decline_closes_session_at_p0(self):
         whatsapp.drain(self.fake)
@@ -104,6 +107,56 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertEqual(self.post(self.event()).json(), {"status": "recorded"})
         whatsapp.drain(self.fake)
         self.assertEqual(self.snapshot()["current_question"], "P1")
+
+    def test_recovered_acceptance_uses_validated_sender_pn_fallback(self):
+        from .models import PilotWhatsAppDeliveryAttempt
+
+        self.case.patient.phone = RECIPIENT
+        self.case.patient.save(update_fields=["phone"])
+        uncertain = TransportError("invalid_provider_response", category="invalid_provider_response", stage="send")
+        self.fake.send_invite.side_effect = [uncertain, uncertain]
+        whatsapp.drain(self.fake)
+        whatsapp.recover_uncertain_invite(
+            self.case.pk, actor=self.doctor_user, config=CONFIG, send_authorized=True,
+        )
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.invite().state, "uncertain")
+        self.assertEqual(PilotWhatsAppDeliveryAttempt.objects.filter(invite=self.invite()).count(), 2)
+
+        event = self.event(id="IN-SENDER-PN")
+        event["data"]["key"].update({
+            "remoteJid": "123456789012345@s.whatsapp.net",
+            "remoteJidAlt": "123456789012346@s.whatsapp.net",
+            "senderPn": f"{RECIPIENT}@s.whatsapp.net",
+        })
+        self.assertEqual(self.post(event).json(), {"status": "recorded"})
+        whatsapp.drain(self.fake)
+        self.assertEqual(PilotWhatsAppIncoming.objects.get().state, "applied")
+        self.assertEqual(self.snapshot()["current_question"], "P1")
+        self.assertEqual(self.invite().state, "accepted")
+        self.fake.send_text.assert_called_once()
+
+    def test_recovered_acceptance_uses_validated_brazilian_national_jid(self):
+        self.case.patient.phone = RECIPIENT
+        self.case.patient.save(update_fields=["phone"])
+        uncertain = TransportError("invalid_provider_response", category="invalid_provider_response", stage="send")
+        self.fake.send_invite.side_effect = [uncertain, uncertain]
+        whatsapp.drain(self.fake)
+        whatsapp.recover_uncertain_invite(
+            self.case.pk, actor=self.doctor_user, config=CONFIG, send_authorized=True,
+        )
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.invite().state, "uncertain")
+
+        event = self.event(id="IN-BR-NATIONAL-JID")
+        national_jid = f"{RECIPIENT[2:]}@s.whatsapp.net"
+        event["data"]["key"].update({"remoteJid": national_jid, "remoteJidAlt": national_jid})
+        self.assertEqual(self.post(event).json(), {"status": "recorded"})
+        whatsapp.drain(self.fake)
+        self.assertEqual(PilotWhatsAppIncoming.objects.get().state, "applied")
+        self.assertEqual(self.snapshot()["current_question"], "P1")
+        self.assertEqual(self.invite().state, "accepted")
+        self.fake.send_text.assert_called_once()
 
     def test_retries_deduplicate_and_never_replace_conflicting_content(self):
         whatsapp.drain(self.fake)

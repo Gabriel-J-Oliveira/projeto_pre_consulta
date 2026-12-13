@@ -711,6 +711,37 @@ consulta demonstrativa nova, contato autorizado e confirmação explícita do
 titular. P7 não recebe arquivos nesta entrega; sua decisão apenas respeita os
 documentos já associados pelo fluxo E7. Não inicie E10 como parte desta operação.
 
+### Reconciliação de aceite incerto e telemetria operacional
+
+Um JID telefônico com 10 ou 11 dígitos sem `55` pode ser interpretado como
+número nacional brasileiro somente após validação `phonenumbers`; todos os
+outros formatos continuam usando a interpretação internacional explícita. O
+resultado ainda precisa coincidir com o destinatário normalizado do convite,
+instância e código. Um sufixo numérico de dispositivo do Baileys é removido
+antes da validação do PN. JIDs LID continuam exigindo um `remoteJidAlt` ou
+`senderPn` telefônico válido. A validação do telefone não substitui essa
+associação.
+
+Se um convite estiver `uncertain` e o destinatário enviar resposta autenticada
+`ACEITO <código>` compatível, o inbox persiste primeiro o evento. O worker aceita
+essa evidência tardia, reconcilia o convite e chama os serviços E3 para registrar
+P0/consentimento e preparar P1. Não se atualiza o estado da entrevista por ORM/SQL.
+Sem resposta correspondente, `created`/revisão 0 permanece correto; não retente o
+convite automaticamente.
+
+Logs `pilot_wa` registram etapa, resultado, motivo categórico e apenas indicadores
+sanitizados de JID; nunca conteúdo, telefone, JID, código, token ou credencial.
+Eventos operacionais allowlist (`inbound_received`, `inbound_processed`,
+`outbound_queued`, `outbound_accepted`) aparecem na timeline da recepção sem
+informação clínica. `0018_alter_pilotwhatsappoperationalevent_kind` só atualiza
+as opções do campo de evento; não acrescenta ou apaga colunas nem reescreve dados.
+
+Para a regressão do worker Celery, instale também `infra/e2/requirements.txt`.
+Em PostgreSQL isolado, `test_pilot_whatsapp_e9_postgres` inicia um worker Celery
+de teste com broker em memória e transporte Evolution simulado; ele valida o
+percurso completo sem Redis compartilhado nem envio real. Nunca execute esse
+teste apontando para o banco de homologação.
+
 ## 20. Central da Recepção Aurora funcional
 
 A interface Aurora da recepção entra em `/recepcao/`; exige login ativo e

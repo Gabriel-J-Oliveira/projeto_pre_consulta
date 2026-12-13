@@ -9,7 +9,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from . import interview, whatsapp
+from . import aurora_services, interview, whatsapp
 from .models import (Clinic, Consultation, InterviewEvent, InterviewSession, Patient, ReceptionProfile,
                      PilotWhatsAppDeliveryAttempt, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOperationalEvent,
@@ -115,6 +115,12 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         self.assertNotIn("source_text", encoded)
         self.assertNotIn("answers", encoded)
         self.assertNotIn("recipient", encoded)
+        timeline = aurora_services.operational_timeline(
+            self.case, clinics=self.reception_user.reception_profile.clinics.all(),
+        )
+        labels = {item["label"] for item in timeline}
+        self.assertTrue({"Resposta recebida", "Resposta processada", "Próxima pergunta preparada",
+                         "Mensagem aceita pelo provedor"} <= labels)
         self.client.force_login(self.admin_user)
         self.assertEqual(self.client.get(reverse("recepcao:whatsapp_status", args=[self.case.pk])).status_code, 404)
 

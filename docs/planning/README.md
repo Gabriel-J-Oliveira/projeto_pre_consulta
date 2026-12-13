@@ -924,6 +924,14 @@ E9 conecta uma consulta já criada pela recepção ao transporte E4, reutilizand
 o motor P0–P9 de E3 e o avaliador determinístico E5. Não cria Patient/Consultation,
 não chama LLM/Ollama e não implementa as telas Aurora. O detalhe de serviços,
 rotas, segurança, fila e limitações está no [handoff E9](../contracts/pilot/E9-WHATSAPP.md).
+O aceite autenticado pode reconciliar uma resposta tardia de convite `uncertain`
+quando instância, código e remetente coincidem exatamente. O worker mantém o
+inbox idempotente e usa `interview.operate(action="invite")` e
+`interview.record_whatsapp_agreement` para registrar os eventos E3 e avançar P0;
+`InterviewSession.state` não é promovido diretamente pelo transporte. Antes da
+resposta autenticada, `created`/revisão 0 é o estado esperado para um envio de
+resultado incerto. Logs e eventos operacionais allowlist registram etapas sem
+telefone, JID, código ou conteúdo clínico.
 O estado desta entrega, SHA, testes e pendências será registrado no
 [ROADMAP](ROADMAP.md) sem concluir E10 ou implantar migração no banco compartilhado.
 

@@ -1,6 +1,7 @@
 """Durable inbox and outbox for the invitation and explicit P0 pilot reply."""
 from datetime import datetime, timedelta, timezone as utc
 import json
+import logging
 import re
 from secrets import token_hex
 from django.db.models import Q
@@ -23,6 +24,34 @@ REPLY = re.compile(r"(ACEITO|RECUSO) ([A-F0-9]{12})", re.ASCII | re.IGNORECASE)
 MAX_WEBHOOK_BYTES = 65536
 CLAIM_TIMEOUT = timedelta(seconds=90)
 BACKOFF = (5, 30)
+logger = logging.getLogger(__name__)
+
+
+def _safe_jid_indicators(key):
+    """Return categorical JID diagnostics; never include a JID or phone digits."""
+    result = {}
+    for name in ("remoteJid", "remoteJidAlt", "senderPn"):
+        value = key.get(name)
+        if value is None:
+            result[name] = {"present": False}
+            continue
+        if not isinstance(value, str):
+            result[name] = {"present": True, "type": type(value).__name__}
+            continue
+        local, separator, domain = value.rpartition("@")
+        digits = re.sub(r"[^0-9]", "", local)
+        length = len(digits)
+        bucket = "<10" if length < 10 else "10-11" if length <= 11 else "12-13" if length <= 13 else ">13"
+        domain = domain if domain in {"s.whatsapp.net", "lid", "g.us", "c.us", "hosted"} else ("other" if separator else "none")
+        result[name] = {
+            "present": True,
+            "type": "string",
+            "domain": domain,
+            "shape": "numeric" if local.isdigit() else "non_numeric",
+            "device_suffix": bool(re.search(r":[0-9]+$", local)),
+            "length_bucket": bucket,
+        }
+    return result
 
 
 class ChannelError(ValueError):
@@ -34,6 +63,13 @@ def normalize_recipient(number):
         return normalize_phone(number)
     except PhoneNumberError:
         raise ChannelError("invalid_recipient")
+
+
+def _recipient_matches(invite, recipient):
+    try:
+        return normalize_recipient(invite.recipient) == recipient
+    except ChannelError:
+        return False
 
 
 def _object(pairs):
@@ -63,10 +99,14 @@ def _parse(raw, instance):
         raise ChannelError("invalid_event")
     key = data["key"]
     if key.get("fromMe") is not False:
+        logger.warning("pilot_wa stage=direction outcome=ignored reason=not_inbound")
         return None
     recipient = phone_jid(key)
     if recipient is None:
+        logger.warning("pilot_wa stage=sender_normalization outcome=rejected reason=sender_unresolved indicators=%s",
+                       _safe_jid_indicators(key))
         return None
+    logger.info("pilot_wa stage=sender_normalization outcome=normalized")
     message = data.get("message")
     if not isinstance(message, dict):
         return None
@@ -221,11 +261,16 @@ def _queue_outbound(invite, progress, *, kind="question", text=None):
         return None
     body = _prompt_text(session, override=text)
     key = f"wa:{invite.pk}:{session.revision}:{session.current_question}:{kind}"
-    message, _ = PilotWhatsAppOutbound.objects.get_or_create(
+    message, created = PilotWhatsAppOutbound.objects.get_or_create(
         idempotency_key=key,
         defaults={"invite": invite, "revision": session.revision, "question_id": session.current_question,
                   "kind": kind, "text": body},
     )
+    if created:
+        PilotWhatsAppOperationalEvent.objects.create(
+            consultation_id=session.consultation_id, kind="outbound_queued",
+        )
+        logger.info("pilot_wa stage=outbound outcome=queued kind=%s", kind)
     return message.pk
 
 
@@ -233,6 +278,7 @@ def _queue_outbound(invite, progress, *, kind="question", text=None):
 def receive_webhook(raw, config):
     parsed = _parse(raw, config.instance)
     if parsed is None:
+        logger.info("pilot_wa stage=webhook_parser outcome=ignored")
         return "ignored"
     recipient, text, provider_id, occurred = parsed
     tagged = REPLY.fullmatch(text)
@@ -243,14 +289,13 @@ def receive_webhook(raw, config):
             | Q(state="pending", recovery_used=True),
             instance=config.instance, reply_code=code,
         ).select_related("session")
-        invite = next((item for item in invites
-                       if normalize_recipient(item.recipient) == recipient), None)
+        invite = next((item for item in invites if _recipient_matches(item, recipient)), None)
     else:
         decision, code = None, None
         candidates = [item for item in PilotWhatsAppInvite.objects.select_for_update().filter(
             instance=config.instance, active=True, state="accepted",
             session__state__in=("in_progress", "awaiting_confirmation", "paused"),
-        ).select_related("session").order_by("pk") if normalize_recipient(item.recipient) == recipient][:2]
+        ).select_related("session").order_by("pk") if _recipient_matches(item, recipient)][:2]
         if not candidates:
             # Retain a late message only when its historical session is unambiguous;
             # apply_reply records it without reopening a terminal interview.
@@ -258,13 +303,18 @@ def receive_webhook(raw, config):
                 instance=config.instance, active=False, state="accepted",
                 session__state__in=("completed", "declined", "cancelled"),
             ).select_related("session").order_by("-started_at", "-pk")
-                if normalize_recipient(item.recipient) == recipient][:2]
+                if _recipient_matches(item, recipient)][:2]
         invite = candidates[0] if len(candidates) == 1 else None
+    if invite is None:
+        logger.warning("pilot_wa stage=invite_match outcome=rejected tagged_reply=%s", bool(tagged))
+    else:
+        logger.info("pilot_wa stage=invite_match outcome=matched")
     first_started = (invite.delivery_attempts.order_by("started_at").values_list("started_at", flat=True).first()
                      if invite else None)
     first_started = first_started or (invite.started_at if invite else None)
     if (invite is None or first_started is None
             or occurred < first_started.replace(microsecond=0)):
+        logger.warning("pilot_wa stage=inbox outcome=ignored reason=invite_or_timestamp")
         return "ignored"
     stable = {"provider_message_id": provider_id, "text": text, "occurred_at": occurred.isoformat()}
     event_version = fingerprint(stable)
@@ -285,8 +335,16 @@ def receive_webhook(raw, config):
                                     "normalized": event, "occurred_at": occurred},
     )
     if not created and known.event_version != event_version:
+        logger.warning("pilot_wa stage=inbox outcome=rejected reason=event_conflict")
         return "conflict"
-    return "recorded" if created else "duplicate"
+    if created:
+        PilotWhatsAppOperationalEvent.objects.create(
+            consultation_id=invite.session.consultation_id, kind="inbound_received",
+        )
+        logger.info("pilot_wa stage=inbox outcome=recorded")
+        return "recorded"
+    logger.info("pilot_wa stage=inbox outcome=duplicate")
+    return "duplicate"
 
 
 @transaction.atomic
@@ -421,8 +479,10 @@ def apply_reply(reply_id):
         PilotWhatsAppOperationalEvent.objects.create(
             consultation_id=session.consultation_id, kind="invitation_sent",
         )
+        logger.info("pilot_wa stage=invite_reconciliation outcome=accepted_by_authenticated_reply")
         session.refresh_from_db()
     if invite.state != "accepted":
+        logger.warning("pilot_wa stage=reply_worker outcome=blocked reason=invite_not_accepted")
         return
     if match:
         decision, code = (part.upper() for part in match.groups())
@@ -430,6 +490,10 @@ def apply_reply(reply_id):
                 or code != invite.reply_code):
             reply.state = "recorded"
             reply.save(update_fields=["state"])
+            PilotWhatsAppOperationalEvent.objects.create(
+                consultation_id=session.consultation_id, kind="inbound_attention",
+            )
+            logger.warning("pilot_wa stage=consent outcome=blocked reason=session_or_code_mismatch")
             return
         try:
             with transaction.atomic():
@@ -442,6 +506,10 @@ def apply_reply(reply_id):
             reply.state = "recorded"
         else:
             reply.state = "applied"
+            PilotWhatsAppOperationalEvent.objects.create(
+                consultation_id=session.consultation_id, kind="inbound_processed",
+            )
+            logger.info("pilot_wa stage=consent outcome=applied")
             if decision == "ACEITO":
                 PilotWhatsAppOperationalEvent.objects.create(
                     consultation_id=session.consultation_id, kind="interview_started",
@@ -536,6 +604,10 @@ def apply_reply(reply_id):
         reply.state = "recorded"
     else:
         reply.state = "applied"
+        PilotWhatsAppOperationalEvent.objects.create(
+            consultation_id=invite.session.consultation_id, kind="inbound_processed",
+        )
+        logger.info("pilot_wa stage=reply_worker outcome=applied")
         current = InterviewSession.objects.get(pk=invite.session_id)
         if current.state == "paused":
             PilotWhatsAppOperationalEvent.objects.create(
@@ -621,6 +693,8 @@ def _dispatch_outbound(message_id, client):
         PilotWhatsAppOperationalEvent.objects.create(
             consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
         )
+        logger.warning("pilot_wa stage=outbound outcome=error stage_code=%s category=%s http_status=%s",
+                       error.stage, error.category, error.status)
         return
     with transaction.atomic():
         current = PilotWhatsAppOutbound.objects.select_for_update().get(pk=item.pk)
@@ -628,6 +702,10 @@ def _dispatch_outbound(message_id, client):
             return
         current.state, current.provider_message_id = "accepted", provider_id
         current.save(update_fields=["state", "provider_message_id"])
+        PilotWhatsAppOperationalEvent.objects.create(
+            consultation_id=item.invite.session.consultation_id, kind="outbound_accepted",
+        )
+        logger.info("pilot_wa stage=outbound outcome=accepted_by_provider")
         if attempt:
             attempt.state, attempt.stage = "accepted", "send"
             attempt.error_category, attempt.completed_at = "accepted", timezone.now()

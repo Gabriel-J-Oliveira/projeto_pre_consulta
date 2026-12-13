@@ -1,7 +1,7 @@
 from django.test import SimpleTestCase
 
 from .phone_numbers import PhoneNumberError, format_phone, normalize_phone
-from .whatsapp import normalize_recipient
+from .whatsapp import _safe_jid_indicators, normalize_recipient
 from .whatsapp_evolution import phone_jid
 
 
@@ -33,4 +33,29 @@ class PhoneNormalizationTests(SimpleTestCase):
         self.assertEqual(phone_jid({"remoteJid": "5511999000101@s.whatsapp.net"}), "5511999000101")
         self.assertEqual(phone_jid({"remoteJid": "8@lid", "remoteJidAlt": "5511999000101@s.whatsapp.net"}),
                          "5511999000101")
+        self.assertEqual(phone_jid({"remoteJid": "11999000101:17@s.whatsapp.net"}), "5511999000101")
+        self.assertEqual(phone_jid({"remoteJid": "123456789012345@s.whatsapp.net",
+                                    "remoteJidAlt": "5511999000101:3@s.whatsapp.net"}), "5511999000101")
         self.assertIsNone(phone_jid({"remoteJid": "123@g.us", "remoteJidAlt": "5511999000101@s.whatsapp.net"}))
+
+    def test_sender_pn_is_used_only_after_invalid_phone_jids(self):
+        key = {
+            "remoteJid": "123456789012345@s.whatsapp.net",
+            "remoteJidAlt": "123456789012346@s.whatsapp.net",
+            "senderPn": "5511999000101@s.whatsapp.net",
+        }
+        self.assertEqual(phone_jid(key), "5511999000101")
+
+    def test_brazilian_national_phone_jid_is_parsed_with_validated_br_region(self):
+        self.assertEqual(phone_jid({"remoteJid": "11999000101@s.whatsapp.net"}), "5511999000101")
+
+    def test_jid_diagnostics_are_categorical_and_do_not_expose_digits(self):
+        indicators = _safe_jid_indicators({
+            "remoteJid": "11999000101@s.whatsapp.net", "remoteJidAlt": "9@lid", "senderPn": None,
+        })
+        encoded = str(indicators)
+        self.assertEqual(indicators["remoteJid"]["domain"], "s.whatsapp.net")
+        self.assertEqual(indicators["remoteJid"]["length_bucket"], "10-11")
+        self.assertFalse(indicators["remoteJid"]["device_suffix"])
+        self.assertNotIn("11999000101", encoded)
+        self.assertNotIn("9@lid", encoded)

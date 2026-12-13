@@ -1,5 +1,6 @@
 """One bounded JSON endpoint on the isolated pilot network."""
 import json
+import logging
 from secrets import compare_digest
 
 from django.contrib.auth.decorators import login_required
@@ -15,6 +16,8 @@ from .models import Consultation, InterviewSession, PilotWhatsAppInvite, PilotWh
 from .state_engine import authorized_roles
 from . import whatsapp
 
+logger = logging.getLogger(__name__)
+
 
 @csrf_exempt
 @require_POST
@@ -24,15 +27,20 @@ def pilot_whatsapp_webhook(request):
         return JsonResponse({"status": "disabled"}, status=404)
     supplied = request.headers.get(EvolutionClient.webhook_header, "")
     if not compare_digest(supplied.encode("utf-8"), config.webhook_secret.encode("ascii")):
+        logger.warning("pilot_wa stage=webhook_auth outcome=rejected reason=secret_mismatch")
         return JsonResponse({"status": "unauthorized"}, status=403)
+    logger.info("pilot_wa stage=webhook_auth outcome=authenticated")
     if request.content_type != "application/json":
+        logger.warning("pilot_wa stage=webhook outcome=rejected reason=unsupported_type")
         return JsonResponse({"status": "unsupported_type"}, status=415)
     raw = request.read(MAX_WEBHOOK_BYTES + 1)
     if len(raw) > MAX_WEBHOOK_BYTES:
+        logger.warning("pilot_wa stage=webhook outcome=rejected reason=body_too_large")
         return JsonResponse({"status": "too_large"}, status=413)
     try:
         result = receive_webhook(raw, config)
     except (ChannelError, PilotContractError):
+        logger.warning("pilot_wa stage=webhook_parser outcome=rejected reason=invalid_event")
         return JsonResponse({"status": "invalid_event"}, status=400)
     # Acknowledge the persisted result. Reprocessing a conflicting ID cannot change it.
     return JsonResponse({"status": result}, status=202 if result == "recorded" else 200)

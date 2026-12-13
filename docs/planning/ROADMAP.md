@@ -1562,8 +1562,8 @@ de auditoria criada pelo backfill não contém status antigo; o provider ID tamb
 está ausente. A consulta de leitura ao endpoint de busca da Evolution retornou
 zero mensagem enviada correspondente. Isso não prova não-entrega; o HTTP status
 e a entrega histórica não podem ser determinados. O `provider_http_error` antigo
-não foi reclassificado. A recuperação ficou elegível, mas não foi acionada e
-nenhuma mensagem foi enviada durante esta entrega.
+não foi reclassificado. Naquele momento, a recuperação ficou elegível e nenhuma
+mensagem foi enviada.
 
 Validação local isolada: `manage.py check` passou; `makemigrations --check
 --dry-run` sem alterações; suíte Django completa, 388 passaram e 20 testes
@@ -1581,10 +1581,128 @@ foram alterados. Migração 0017 está aplicada e sem drift. A rota de recepçã
 responde pelo túnel e o asset novo retorna HTTP 200; `collectstatic` não se
 aplica ao Compose de homologação (`DEBUG=True`, `runserver`, sem `STATIC_ROOT`).
 
-Próximo passo depende de conferência humana do contato já cadastrado e autorização
-explícita para usar **Recuperar convite incerto** no acompanhamento da Central.
-Essa ação pode enviar uma mensagem real; não clicar até confirmar o destinatário.
-Depois, observar resultado registrado e eventual resposta E4 sem iniciar P1–P9
-automaticamente. A conexão permaneceu `open`. A CI PostgreSQL 17 e os testes de
-concorrência devem ser executados antes de revisão/integração. Não houve push, PR
-ou CI remota.
+Foi usada a única recuperação autorizada do convite, preservando a consulta, o
+paciente e a entrevista. O transporte voltou a classificar a resposta da Evolution
+como `invalid_provider_response`, portanto o convite continua `uncertain`; isso
+não prova que a mensagem não foi entregue. A conexão permaneceu `open`. A resposta
+real relatada pelo usuário não aparece no inbox; a sessão segue `created`, revisão
+0, sem pergunta ativa ou saída pendente. Não foi enviado outro convite durante a
+investigação.
+
+#### Diagnóstico do aceite WhatsApp — 13/12/2026
+
+Os POSTs passaram autenticação. Nas capturas, o parser descartou o evento como
+`sender_unresolved` antes de procurar convite ou código; portanto o estado
+`uncertain` não bloqueou a associação e Celery não recebeu trabalho. A Evolution
+retornou ao webhook HTTP 200 (`ignored`), e nenhuma mensagem entrou no inbox.
+
+Na captura sanitizada das 17:05, `remoteJid` e `remoteJidAlt` eram strings no
+domínio de telefone, formato numérico e sem sufixo de dispositivo. Ambos tinham
+faixa de comprimento 12–15; a validação E.164 e a validação local BR falharam, e
+nenhum candidato normalizado correspondeu ao convite. O evento não revelou valores
+ou conteúdo. O cadastro do paciente e o destinatário do convite foram validados
+somente por booleanos: ambos são números válidos e correspondem. Assim, a falha
+está no identificador numérico entregue no evento, mas não há dado suficiente
+para associá-lo com segurança ao contato cadastrado.
+
+As hipóteses de aceitar JID com sufixo de dispositivo e fallback de número
+nacional brasileiro de 11 dígitos foram descartadas: não correspondem à
+estrutura observada (12–15 dígitos, sem sufixo). O usuário confirmou que o
+telefone de origem é o mesmo cadastrado e usado pelo convite. A causa imediata
+continua sendo a ausência de um identificador telefônico validável nos campos
+`remoteJid` e `remoteJidAlt`; o convite `uncertain` não é consultado antes desse
+descarte.
+
+Foi implementado um fallback restrito para `senderPn` no objeto `key` do evento
+Baileys. O campo só é aceito como JID telefônico completo e passa pela mesma
+normalização/validação antes da comparação com o destinatário do convite; não há
+fallback para texto arbitrário nem associação apenas por código. O código foi
+atualizado no checkout `/opt/preconsulta` e no container `web`, que foi reiniciado
+isoladamente. O worker, Evolution, webhook configurado, banco e sessão não foram
+alterados. O caso sintético de fallback no container passou; `manage.py check`
+passou; web e worker estão saudáveis e Evolution permanece `open`. Regressão E4,
+E9 e telefones em SQLite isolado: 40 testes passaram. Nenhuma migração ou envio
+foi realizado.
+
+Estado no momento do deploy do fallback: convite `uncertain` (duas tentativas;
+recuperação usada), sessão `created`, revisão 0, sem pergunta ativa; inbox e
+outbox vazios. A mensagem de 17:05 precedeu a atualização e não foi persistida.
+Ainda não há evidência de que o evento real inclua `senderPn`; portanto a correção
+é candidata, não confirmada no tráfego real. Não reenviei o convite nem criei
+consulta/sessão. `git diff --check` passou. Não houve commit, push ou PR.
+
+Na tentativa informada às 17:25, a captura sanitizada registrou HTTP 200 com
+resposta de 21 bytes e `sender_unresolved`: `remoteJid` e `remoteJidAlt` eram
+numéricos no domínio `s.whatsapp.net`, sem sufixo de dispositivo, na faixa de
+comprimento 11–12, mas inválidos como E.164; `senderPn` estava ausente. O evento
+foi descartado antes da busca do convite. A instrumentação temporária foi então
+removida e o web reiniciado.
+
+Correção mínima adicional: para JIDs telefônicos numéricos sem DDI, somente os
+comprimentos nacionais brasileiros de 10 ou 11 dígitos passam por validação
+`phonenumbers` com região BR. O destinatário ainda precisa coincidir exatamente
+com o convite; outros comprimentos e JIDs continuam rejeitados. A validação do
+caso sintético no container passou, assim como `manage.py check` e 42 testes E4,
+E9 e telefones em SQLite isolado. Apenas o container web foi reiniciado; worker,
+Evolution e banco não foram alterados. Ainda não houve mensagem real após essa
+correção: o convite continua `uncertain`, a entrevista `created` em P0 e inbox e
+outbox seguem vazios. Sem commit, push ou PR.
+
+Próximo passo: após o fallback estar ativo, o titular pode enviar uma única vez
+`ACEITO <código original>` pelo mesmo WhatsApp. Conferir inbox, associação ao
+convite, avanço para P1 e envio da primeira pergunta; não reenviar o convite.
+
+#### Reconciliação ponta a ponta e telemetria — 13/12/2026
+
+Na auditoria do código implantado, a inconsistência hipotética de estados não
+estava presente: `drain()` inclui inbox pendente de convite `accepted`, `uncertain`
+ou `pending`; `apply_reply()` reconcilia um aceite com código e remetente
+correspondentes quando a sessão está `created`, chamando
+`interview.operate(action="invite")` e depois `interview.record_whatsapp_agreement`.
+Essa ordem preserva domínio, revisão e eventos; não há escrita direta do estado
+da entrevista. `created`/revisão 0 enquanto o envio ainda é incerto é o estado
+esperado, até chegar evidência autenticada de recebimento. Testes E9 de aceite
+tardio já cobriam o caminho sem recuperação; foi acrescentada regressão para o
+caso com recuperação usada.
+
+Última evidência real disponível: o callback mais recente foi às 20:25:48 UTC
+(17:25:48 em São Paulo), HTTP 200 com resposta `ignored`; não criou inbox. Não há
+callback posterior nos logs até 20:48 UTC, e a consulta sanitizada ao banco da
+Evolution encontrou zero mensagens persistidas nos últimos 30 minutos. A
+Evolution continua `open`, o webhook está habilitado para `MESSAGES_UPSERT` e
+aponta ao callback interno. Isso não permite determinar se uma tentativa
+posterior chegou ao telefone/Evolution; ela não aparece na aplicação e não pode
+ser recuperada. O banco compartilhado segue com inbox/outbox vazios, convite
+`uncertain` (duas tentativas; recuperação usada) e sessão `created`, revisão 0,
+sem pergunta ativa. Nenhum convite ou mensagem foi enviado por esta validação.
+
+A implementação acrescenta validação de JID brasileiro nacional sem DDI,
+estritamente por `phonenumbers` para 10/11 dígitos e sempre exigindo igualdade
+com destinatário normalizado, instância e código. A telemetria usa códigos fixos
+de etapa/resultado e indicadores categóricos do JID sem valores; a timeline Aurora
+recebe eventos allowlist de resposta recebida/processada e de pergunta preparada/
+aceita pelo provedor. Sem texto, telefone, JID, código ou credenciais. A migração
+`0018_alter_pilotwhatsappoperationalevent_kind` apenas altera choices; `sqlmigrate`
+confirmou operação SQL no-op. Ela não foi aplicada ao banco compartilhado.
+
+Regressão isolada no host Linux: PostgreSQL 17 descartável em rede Docker interna,
+sem portas publicadas nem volume; a suíte criada pelo runner Django foi removida
+ao terminar. O teste ponta a ponta executa o endpoint autenticado, parser,
+associação, inbox PostgreSQL, worker Celery real de teste (`start_worker`, broker
+em memória), reconciliação E3/E9, P1, outbound simulado e deduplicação. Alvo
+focado: 45 testes passaram sem skips. Suíte completa PostgreSQL: 394 passaram,
+incluindo concorrência, sem skips. `manage.py check` e
+`makemigrations --check --dry-run` passaram; `git diff --check` passou.
+Nenhuma CI do GitHub foi executada. A CI foi ajustada para instalar as
+dependências da worker E2 necessárias à regressão Celery.
+
+Branch local `fix/whatsapp-phone-normalization-recovery`, base HEAD
+`82b5af9e7139cbb991f855d4ce928927416350ae`; correções ainda não publicadas.
+Código/testes/documentação aguardam commit autorizado pelo pedido atual. Conceito
+e deploy foram revisados e atualizados; README não precisou de mudança. Não foi
+aplicada a migração/telemetria nova no piloto compartilhado.
+
+Pendência para validação real: a mensagem reportada após a correção não aparece
+nos logs do webhook nem no inbox. Só depois de o titular optar por uma nova
+mensagem, com monitoramento de ponta a ponta disponível, será possível confirmar
+o tráfego real; o convite não deve ser reenviado.
