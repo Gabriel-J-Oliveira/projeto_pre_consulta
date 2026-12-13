@@ -1,0 +1,294 @@
+import json
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from .models import (
+    Clinic, Consultation, Doctor, OperationalEvent, Patient, PatientClinic,
+    InterviewSession, ReceptionActivity, ReceptionProfile, SourceItem,
+)
+
+
+class AuroraReceptionApiTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        user_model = get_user_model()
+        cls.clinic = Clinic.objects.create(name="Unidade Aurora Fictícia")
+        cls.other_clinic = Clinic.objects.create(name="Unidade Externa Fictícia")
+        cls.doctor = Doctor.objects.create(name="Dra. Helena Fictícia", display_registration="CRM fictício")
+        cls.doctor.clinics.add(cls.clinic)
+        cls.other_doctor = Doctor.objects.create(name="Dr. Pedro Fictício", display_registration="CRM fictício 2")
+        cls.other_doctor.clinics.add(cls.other_clinic)
+        cls.reception_user = user_model.objects.create_user("recepcao-aurora-test")
+        cls.profile = ReceptionProfile.objects.create(user=cls.reception_user)
+        cls.profile.clinics.add(cls.clinic)
+        cls.doctor_user = user_model.objects.create_user("medico-aurora-test")
+        cls.doctor.user = cls.doctor_user
+        cls.doctor.save(update_fields=["user"])
+        cls.admin_user = user_model.objects.create_user("admin-aurora-test", is_staff=True, is_superuser=True)
+        cls.patient = Patient.objects.create(name="Paciente Aurora Fictício", phone="5511999000101")
+        PatientClinic.objects.create(patient=cls.patient, clinic=cls.clinic, created_by=cls.reception_user)
+        cls.external_patient = Patient.objects.create(name="Paciente Restrito Fictício", phone="5511999000102")
+        PatientClinic.objects.create(patient=cls.external_patient, clinic=cls.other_clinic)
+        cls.consultation = Consultation.objects.create(
+            slug="aurora-fixture-consulta", patient=cls.patient, clinic=cls.clinic, doctor=cls.doctor,
+            scheduled_for=timezone.now() + timedelta(days=3), status=Consultation.STATUS_NOT_STARTED,
+        )
+        cls.external_consultation = Consultation.objects.create(
+            slug="aurora-fixture-externa", patient=cls.external_patient, clinic=cls.other_clinic,
+            doctor=cls.other_doctor, scheduled_for=timezone.now() + timedelta(days=4),
+            status=Consultation.STATUS_NOT_STARTED,
+        )
+        SourceItem.objects.create(
+            consultation=cls.consultation, source_key="aurora-clinical-fixture", kind=SourceItem.KIND_MESSAGE,
+            author=SourceItem.AUTHOR_PATIENT, sent_at=timezone.now(), body="Conteúdo clínico fictício reservado.",
+        )
+
+    def setUp(self):
+        self.client.force_login(self.reception_user)
+
+    def post_json(self, route, payload, args=None):
+        return self.client.post(reverse(route, args=args or []), data=json.dumps(payload),
+                                content_type="application/json")
+
+    def test_reception_screen_and_api_require_login(self):
+        self.client.logout()
+        response = self.client.get(reverse("recepcao:aurora"))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/accounts/login/", response.url)
+        response = self.client.get(reverse("recepcao:aurora_patients"))
+        self.assertEqual(response.status_code, 302)
+
+    def test_only_reception_profile_can_open_reception_workspace(self):
+        self.client.force_login(self.doctor_user)
+        self.assertEqual(self.client.get(reverse("recepcao:aurora")).status_code, 403)
+        self.client.force_login(self.admin_user)
+        self.assertEqual(self.client.get(reverse("recepcao:aurora")).status_code, 403)
+
+    def test_aurora_page_loads_approved_assets_and_unified_navigation(self):
+        response = self.client.get(reverse("recepcao:aurora"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Central da recepção")
+        self.assertContains(response, "Agenda")
+        self.assertContains(response, "Pacientes")
+        self.assertContains(response, "aurora_reception.css")
+        self.assertContains(response, "aurora_reception.js")
+
+    def test_clinic_scope_filters_patients_and_appointments(self):
+        patients = self.client.get(reverse("recepcao:aurora_patients")).json()["patients"]
+        self.assertEqual([row["id"] for row in patients], [self.patient.pk])
+        appointments = self.client.get(reverse("recepcao:aurora_appointments")).json()["appointments"]
+        self.assertEqual([row["id"] for row in appointments], [self.consultation.pk])
+        denied = self.client.get(reverse("recepcao:aurora_patient_detail", args=[self.external_patient.pk]))
+        self.assertEqual(denied.status_code, 404)
+
+    def test_appointment_requires_doctor_link_to_that_same_clinic(self):
+        self.profile.clinics.add(self.other_clinic)
+        mismatched = Consultation.objects.create(
+            slug="aurora-fixture-medico-clinica-divergente", patient=self.patient,
+            clinic=self.clinic, doctor=self.other_doctor,
+            scheduled_for=timezone.now() + timedelta(days=5),
+            status=Consultation.STATUS_NOT_STARTED,
+        )
+        response = self.client.get(reverse("recepcao:aurora_appointments"))
+        ids = {row["id"] for row in response.json()["appointments"]}
+        self.assertIn(self.consultation.pk, ids)
+        self.assertNotIn(mismatched.pk, ids)
+
+    def test_reference_endpoint_returns_only_clinics_and_compatible_doctors(self):
+        data = self.client.get(reverse("recepcao:aurora_reference"))
+        self.assertEqual(data.status_code, 200)
+        payload = data.json()
+        self.assertEqual([row["id"] for row in payload["clinics"]], [self.clinic.pk])
+        self.assertEqual([row["id"] for row in payload["doctors"]], [self.doctor.pk])
+        self.assertEqual(payload["doctors"][0]["clinic_ids"], [self.clinic.pk])
+
+    def test_patient_directory_can_create_and_edit_without_consultation(self):
+        response = self.post_json("recepcao:aurora_patient_save", {
+            "name": "Pessoa Nova Fictícia", "phone": "5511999000103", "clinic_id": self.clinic.pk,
+        })
+        self.assertEqual(response.status_code, 201, response.content)
+        patient_id = response.json()["patient"]["id"]
+        self.assertTrue(Patient.objects.filter(pk=patient_id).exists())
+        self.assertFalse(Consultation.objects.filter(patient_id=patient_id).exists())
+        self.assertTrue(PatientClinic.objects.filter(patient_id=patient_id, clinic=self.clinic).exists())
+        edit = self.post_json("recepcao:aurora_patient_save", {
+            "id": patient_id, "name": "Pessoa Atualizada Fictícia", "phone": "5511999000104",
+            "clinic_id": self.clinic.pk,
+        })
+        self.assertEqual(edit.status_code, 200, edit.content)
+        patient = Patient.objects.get(pk=patient_id)
+        self.assertEqual(patient.name, "Pessoa Atualizada Fictícia")
+        self.assertFalse(Consultation.objects.filter(patient=patient).exists())
+
+    def test_duplicate_requires_explicit_reuse_or_new_record(self):
+        payload = {"name": "  PACIENTE  AURORA FICTÍCIO ", "phone": "+55 (11) 99900-0101",
+                   "clinic_id": self.clinic.pk}
+        missing_choice = self.post_json("recepcao:aurora_patient_save", payload)
+        self.assertEqual(missing_choice.status_code, 400)
+        self.assertEqual(Patient.objects.count(), 2)
+        reused = self.post_json("recepcao:aurora_patient_save", {**payload, "duplicate_choice": str(self.patient.pk)})
+        self.assertEqual(reused.status_code, 200, reused.content)
+        self.assertEqual(Patient.objects.count(), 2)
+        separate = self.post_json("recepcao:aurora_patient_save", {**payload, "duplicate_choice": "new"})
+        self.assertEqual(separate.status_code, 201, separate.content)
+        self.assertEqual(Patient.objects.count(), 3)
+
+    def test_matching_phone_alone_does_not_reuse(self):
+        response = self.post_json("recepcao:aurora_patient_save", {
+            "name": "Nome Completamente Diferente", "phone": self.patient.phone,
+            "clinic_id": self.clinic.pk,
+        })
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(Patient.objects.count(), 3)
+
+    def test_duplicate_match_normalizes_legacy_formatted_phone(self):
+        formatted = Patient.objects.create(
+            name="Paciente Formato Aurora", phone="+55 (11) 98888-4321",
+        )
+        PatientClinic.objects.create(patient=formatted, clinic=self.clinic)
+        appointment = Consultation.objects.create(
+            slug="aurora-fixture-telefone-formatado", patient=formatted,
+            clinic=self.clinic, doctor=self.doctor,
+            scheduled_for=timezone.now() + timedelta(days=5),
+            status=Consultation.STATUS_NOT_STARTED,
+        )
+        directory = self.client.get(reverse("recepcao:aurora_patients"), {"q": "11988884321"})
+        self.assertIn(formatted.pk, {row["id"] for row in directory.json()["patients"]})
+        queue = self.client.get(reverse("recepcao:aurora_appointments"), {"q": "11988884321"})
+        self.assertIn(appointment.pk, {row["id"] for row in queue.json()["appointments"]})
+        payload = {"name": " paciente formato aurora ", "phone": "5511988884321",
+                   "clinic_id": self.clinic.pk}
+        missing_choice = self.post_json("recepcao:aurora_patient_save", payload)
+        self.assertEqual(missing_choice.status_code, 400)
+        selected = self.post_json("recepcao:aurora_patient_save", {
+            **payload, "duplicate_choice": str(formatted.pk),
+        })
+        self.assertEqual(selected.status_code, 200, selected.content)
+        self.assertEqual(selected.json()["patient"]["id"], formatted.pk)
+
+    def test_forged_cross_clinic_patient_or_clinic_is_rejected(self):
+        before = (Patient.objects.count(), Consultation.objects.count())
+        response = self.post_json("recepcao:aurora_appointment_save", {
+            "patient_id": self.external_patient.pk, "clinic_id": self.clinic.pk,
+            "doctor_id": self.doctor.pk, "date": (timezone.localdate()+timedelta(days=7)).isoformat(),
+            "time": "14:00", "duration_minutes": 30,
+        })
+        self.assertEqual(response.status_code, 403)
+        response = self.post_json("recepcao:aurora_appointment_save", {
+            "patient_id": self.patient.pk, "clinic_id": self.other_clinic.pk,
+            "doctor_id": self.other_doctor.pk, "date": (timezone.localdate()+timedelta(days=7)).isoformat(),
+            "time": "14:00", "duration_minutes": 30,
+        })
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual((Patient.objects.count(), Consultation.objects.count()), before)
+
+    def test_appointment_creation_uses_existing_patient_and_does_not_send_whatsapp(self):
+        count = Consultation.objects.count()
+        response = self.post_json("recepcao:aurora_appointment_save", {
+            "patient_id": self.patient.pk, "clinic_id": self.clinic.pk, "doctor_id": self.doctor.pk,
+            "date": (timezone.localdate()+timedelta(days=8)).isoformat(), "time": "14:00",
+            "duration_minutes": 30, "appointment_type": "Retorno",
+        })
+        self.assertEqual(response.status_code, 201, response.content)
+        appointment = Consultation.objects.get(pk=response.json()["appointment"]["id"])
+        self.assertEqual(appointment.patient_id, self.patient.pk)
+        self.assertEqual(Consultation.objects.count(), count+1)
+        self.assertFalse(InterviewSession.objects.filter(consultation=appointment).exists())
+        self.assertTrue(OperationalEvent.objects.filter(consultation=appointment).exists())
+
+    def test_new_patient_and_appointment_are_atomic(self):
+        response = self.post_json("recepcao:aurora_appointment_save", {
+            "patient_name": "Atendimento Novo Fictício", "phone": "5511999000105",
+            "clinic_id": self.clinic.pk, "doctor_id": self.doctor.pk,
+            "date": (timezone.localdate()+timedelta(days=9)).isoformat(), "time": "15:30",
+            "duration_minutes": 30,
+        })
+        self.assertEqual(response.status_code, 201, response.content)
+        appointment = Consultation.objects.get(pk=response.json()["appointment"]["id"])
+        self.assertEqual(appointment.patient.name, "Atendimento Novo Fictício")
+        self.assertTrue(PatientClinic.objects.filter(patient=appointment.patient, clinic=self.clinic).exists())
+
+    def test_overlapping_appointment_is_rejected_by_server(self):
+        target = self.consultation.scheduled_for + timedelta(minutes=10)
+        response = self.post_json("recepcao:aurora_appointment_save", {
+            "patient_id": self.patient.pk, "clinic_id": self.clinic.pk, "doctor_id": self.doctor.pk,
+            "date": timezone.localtime(target).date().isoformat(),
+            "time": timezone.localtime(target).strftime("%H:%M"), "duration_minutes": 30,
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Consultation.objects.count(), 2)
+
+    def test_reschedule_and_cancel_update_operational_history_only(self):
+        new_date = (timezone.localdate()+timedelta(days=12)).isoformat()
+        response = self.post_json("recepcao:aurora_appointment_save", {
+            "id": self.consultation.pk, "patient_id": self.patient.pk, "clinic_id": self.clinic.pk,
+            "doctor_id": self.doctor.pk, "date": new_date, "time": "16:30", "duration_minutes": 45,
+        })
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertTrue(ReceptionActivity.objects.filter(consultation=self.consultation,
+                                                         kind=ReceptionActivity.APPOINTMENT_RESCHEDULED).exists())
+        response = self.post_json("recepcao:aurora_appointment_cancel", {}, [self.consultation.pk])
+        self.assertEqual(response.status_code, 200)
+        self.consultation.refresh_from_db()
+        self.assertEqual(self.consultation.appointment_status, Consultation.APPOINTMENT_CANCELLED)
+        self.assertEqual(self.consultation.status, Consultation.STATUS_NOT_STARTED)
+
+    def test_operational_projection_never_exposes_clinical_content_or_raw_event_details(self):
+        OperationalEvent.objects.create(
+            consultation=self.consultation, event_key="aurora-private-test", kind=OperationalEvent.KIND_CREATED,
+            occurred_at=timezone.now(), detail="SEGREDO CLÍNICO FICTÍCIO", actor=self.reception_user,
+            origin="reception",
+        )
+        response = self.client.get(reverse("recepcao:aurora_appointments"))
+        self.assertNotContains(response, "Conteúdo clínico fictício reservado")
+        self.assertNotContains(response, "SEGREDO CLÍNICO FICTÍCIO")
+        self.assertNotContains(response, "clinical")
+        self.assertNotIn("interview_state", response.json()["appointments"][0])
+        self.assertNotIn("consultation_status", response.json()["appointments"][0])
+
+    def test_clinical_publication_state_is_not_projected_to_reception(self):
+        self.consultation.status = Consultation.STATUS_READY
+        self.consultation.save(update_fields=["status"])
+        item = self.client.get(reverse("recepcao:aurora_appointments")).json()["appointments"][0]
+        self.assertNotEqual(item["status"], "Pronta")
+        self.assertEqual(item["status"], "Em acompanhamento")
+
+    def test_whatsapp_send_endpoint_requires_explicit_confirmation(self):
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=object()), \
+             patch("preconsultas.whatsapp_views.whatsapp.start_from_consultation") as start:
+            response = self.post_json("recepcao:whatsapp_start", {
+                "recipient": self.patient.phone, "confirm_send": False,
+            }, [self.consultation.pk])
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["status"], "explicit_confirmation_required")
+        start.assert_not_called()
+
+    def test_reception_cannot_record_contact_outside_clinic(self):
+        before = ReceptionActivity.objects.count()
+        response = self.post_json("recepcao:aurora_contact", {
+            "clinic_id": self.other_clinic.pk, "result": "completed",
+        }, [self.external_patient.pk])
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(ReceptionActivity.objects.count(), before)
+
+    def test_csrf_protects_mutating_aurora_actions(self):
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.reception_user)
+        response = client.post(reverse("recepcao:aurora_patient_save"),
+                               data=json.dumps({"name":"Teste Fictício","phone":"5511999000109",
+                                                "clinic_id":self.clinic.pk}),
+                               content_type="application/json")
+        self.assertEqual(response.status_code, 403)
+        client.get(reverse("recepcao:aurora"))
+        token = client.cookies.get("csrftoken")
+        self.assertIsNotNone(token)
+        response = client.post(reverse("recepcao:aurora_patient_save"),
+                               data=json.dumps({"name":"Teste Fictício","phone":"5511999000109",
+                                                "clinic_id":self.clinic.pk}),
+                               content_type="application/json", HTTP_X_CSRFTOKEN=token.value)
+        self.assertEqual(response.status_code, 201, response.content)

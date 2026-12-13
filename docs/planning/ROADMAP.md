@@ -1403,3 +1403,49 @@ como a transição operacional explícita será feita antes de usar E9 real como
 entrada para publicação médica. Arquivos WhatsApp, status delivered/read,
 agrupamento temporal e integração Meta permanecem fora do escopo. Próximo passo:
 revisar a PR #17 dependente da PR #16, sem merge automático.
+## 29. Integração funcional Aurora — em revisão — 13/12/2026
+
+Branch isolada `feature/aurora-functional-integration`, baseada no HEAD E9
+`eb6c86eb0df337d8d18a8217e944a9e1c09e46c5`, sem alterar as PRs #16/#17,
+main, checkout principal ou banco compartilhado. A proposta de integração é
+manter a sequência PR #16 (E8) → PR #17 (E9) → PR Aurora; nenhum merge foi
+executado nesta entrega.
+
+- A tela de recepção servida em `/recepcao/` reúne Central, Agenda e Diretório
+  Aurora em uma SPA. O CSS/tema aprovado foi preservado como asset. O endpoint
+  legado `/recepcao/pre-consultas/` permanece como compatibilidade sem acesso na
+  navegação Aurora.
+- API e serviços novos consultam dados PostgreSQL do domínio atual com escopo de
+  `ReceptionProfile.clinics`, cadastro e duplicidade explícitos, agenda e
+  operações persistidas. `PatientClinic`, duração e estado de agenda separados,
+  `ReceptionActivity` e o backfill aditivo exigem migração 0016 (dependência
+  `0015_interviewevent_channel_incoming_and_more`). A migração preserva consultas,
+  entrevistas e documentos; nada foi aplicado no banco compartilhado.
+- O convite E9 continua ligado a `Consultation` existente e exige confirmação
+  explícita; agendar/cadastrar não envia mensagens. O painel mostra projeção
+  operacional sanitizada e atualiza periodicamente, sem promover estados ou
+  liberar conteúdo clínico à recepção.
+- Dependências documentais: handoff
+  [Aurora](aurora-functional-handoff.md); operação e atualização estão na seção
+  [20 do deploy](../deploy.md#20-central-da-recepção-aurora-funcional).
+
+Validação local em banco SQLite temporário e somente com registros fictícios:
+`manage.py check` sem alertas; `makemigrations --check --dry-run` sem drift; suíte
+Django completa com 374 testes executados, 354 aprovados e 20 ignorados por
+dependências de backend/serviços; `node --check` e `git diff --check` aprovados. Como SQLite não
+executa os bloqueios transacionais de PostgreSQL, as verificações concorrentes
+precisam rodar na CI PostgreSQL da PR Aurora; não se declara validação PostgreSQL
+local. O preview navegável comprovou Central, Agenda, cadastro independente,
+criação de agendamento e atualização do histórico, sem envio WhatsApp; capturas
+locais foram salvas fora do repositório em `.../Lume-E9/aurora-functional-*.png`.
+
+Durante a revisão, regressões específicas passaram a cobrir o vínculo do médico
+à mesma clínica da consulta e a comparação de telefones legados formatados. A
+projeção da agenda exige essa igualdade; a detecção de duplicidade normaliza o
+telefone completo após uma busca preliminar pelos últimos quatro dígitos.
+
+A validação foi executada no worktree e DB temporários; não usou nem alterou
+registros/volumes compartilhados. Nenhuma migração foi aplicada à VM. A CI real,
+o SHA final e a URL da PR dependente da #17 serão registrados assim que a
+publicação ocorrer. Sequência recomendada permanece #16 → atualizar #17 para
+`main`/revalidar CI e aprovação → integrar #17 → atualizar/revalidar Aurora.

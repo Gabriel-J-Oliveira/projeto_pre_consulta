@@ -41,6 +41,9 @@ class Patient(models.Model):
     name = models.CharField(max_length=160)
     age = models.PositiveSmallIntegerField(null=True, blank=True)
     phone = models.CharField(max_length=20, blank=True)
+    clinics = models.ManyToManyField(
+        Clinic, through="PatientClinic", related_name="patients", blank=True,
+    )
 
     @property
     def masked_phone(self):
@@ -52,6 +55,20 @@ class Patient(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class PatientClinic(models.Model):
+    """Administrative clinic scope for a patient, independent of appointments."""
+    patient = models.ForeignKey(Patient, on_delete=models.CASCADE, related_name="clinic_links")
+    clinic = models.ForeignKey(Clinic, on_delete=models.PROTECT, related_name="patient_links")
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="patient_clinic_links_created",
+    )
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["patient", "clinic"], name="patient_clinic_unique")]
 
 
 class Consultation(models.Model):
@@ -81,6 +98,16 @@ class Consultation(models.Model):
     doctor = models.ForeignKey(Doctor, on_delete=models.PROTECT)
     clinic = models.ForeignKey(Clinic, on_delete=models.PROTECT)
     scheduled_for = models.DateTimeField()
+    duration_minutes = models.PositiveSmallIntegerField(default=30)
+    APPOINTMENT_SCHEDULED = "scheduled"
+    APPOINTMENT_CANCELLED = "cancelled"
+    APPOINTMENT_STATUS_CHOICES = [
+        (APPOINTMENT_SCHEDULED, "Agendada"),
+        (APPOINTMENT_CANCELLED, "Cancelada"),
+    ]
+    appointment_status = models.CharField(
+        max_length=16, choices=APPOINTMENT_STATUS_CHOICES, default=APPOINTMENT_SCHEDULED,
+    )
     appointment_type = models.CharField(max_length=100, default="Consulta clínica")
     contact_lead_hours = models.PositiveSmallIntegerField(
         default=48,
@@ -301,6 +328,39 @@ class OperationalEvent(models.Model):
 
     def __str__(self):
         return f"{self.consultation.slug}: {self.get_kind_display()}"
+
+
+class ReceptionActivity(models.Model):
+    """Append-only administrative history; payload contains no clinical text."""
+    PATIENT_CREATED = "patient_created"
+    PATIENT_UPDATED = "patient_updated"
+    CONTACT_RECORDED = "contact_recorded"
+    APPOINTMENT_CREATED = "appointment_created"
+    APPOINTMENT_RESCHEDULED = "appointment_rescheduled"
+    APPOINTMENT_CANCELLED = "appointment_cancelled"
+    KIND_CHOICES = [
+        (PATIENT_CREATED, "Cadastro criado"),
+        (PATIENT_UPDATED, "Cadastro atualizado"),
+        (CONTACT_RECORDED, "Contato registrado"),
+        (APPOINTMENT_CREATED, "Consulta agendada"),
+        (APPOINTMENT_RESCHEDULED, "Consulta reagendada"),
+        (APPOINTMENT_CANCELLED, "Consulta cancelada"),
+    ]
+    patient = models.ForeignKey(Patient, on_delete=models.PROTECT, related_name="reception_activities")
+    consultation = models.ForeignKey(
+        Consultation, null=True, blank=True, on_delete=models.PROTECT, related_name="reception_activities",
+    )
+    clinic = models.ForeignKey(Clinic, on_delete=models.PROTECT, related_name="reception_activities")
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="reception_activities",
+    )
+    kind = models.CharField(max_length=32, choices=KIND_CHOICES)
+    occurred_at = models.DateTimeField(default=timezone.now)
+    # Values are written from server-side allowlists (dates, appointment IDs, contact result).
+    data = models.JSONField(default=dict)
+
+    class Meta:
+        ordering = ["-occurred_at", "-pk"]
 
 
 class ConsentEvidence(models.Model):

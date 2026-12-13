@@ -16,6 +16,12 @@ revisável e integrada por Pull Request (PR) para `main`.
 5. Aguarde o CI e solicite a revisão do outro desenvolvedor.
 6. Resolva comentários e mantenha o PR atualizado antes da integração.
 
+Quando uma tarefa depende de PR ainda aberta, derive uma branch curta da branch
+dependência revisada e use essa branch como base do novo PR. Registre a cadeia no
+corpo/ROADMAP. Não mude a base do PR dependente nem faça merge antes de integrar
+as dependências na ordem acordada; depois da integração, atualize a base e execute
+novamente a CI.
+
 Não crie branches permanentes por pessoa e não envie commits diretamente para
 `main`. Force push em `main` não é permitido. Em uma branch de tarefa, evite
 reescrever histórico depois que a revisão começar.

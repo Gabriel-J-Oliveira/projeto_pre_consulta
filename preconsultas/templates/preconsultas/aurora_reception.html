@@ -1,0 +1,50 @@
+{% load static %}
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f5ef">
+  <title>Lume Saúde — Central da Recepção</title>
+  <link rel="stylesheet" href="{% static 'preconsultas/aurora_reception.css' %}">
+</head>
+<body>
+<div class="wrap aurora-live" id="aurora" data-api="/recepcao/api/">
+  <header class="app-header">
+    <a class="brand" href="/recepcao/" aria-label="Lume Saúde — início"><svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M20 18C8 16 7 5 11 2c8 0 12 6 9 16Z"/><path d="M22 20c2-12 13-13 16-9 0 8-6 12-16 9Z"/><path d="M20 22c12 2 13 13 9 16-8 0-12-6-9-16Z"/><path d="M18 20C16 32 5 33 2 29c0-8 6-12 16-9Z"/></svg><span>Lume<small>SAÚDE</small></span></a>
+    <nav class="switch" aria-label="Navegação principal">
+      <button type="button" class="chosen" data-view="central">Central</button>
+      <button type="button" data-view="agenda">Agenda</button>
+      <button type="button" data-view="patients">Pacientes</button>
+    </nav>
+    <div class="header-actions">
+      <label class="header-clinic"><span class="sr-only">Clínica</span><select id="header-clinic" data-theme-select><option value="">Todas as clínicas</option></select></label>
+      <span class="user-label">{{ request.user.get_full_name|default:request.user.get_username }}</span>
+      <form method="post" action="{% url 'accounts:logout' %}">{% csrf_token %}<button type="submit" class="outline">Sair</button></form>
+    </div>
+  </header>
+  <section class="card aurora-hero">
+    <svg class="aurora-land" viewBox="0 0 960 170" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="aurora-sky"><stop stop-color="#e4eee2"/><stop offset=".62" stop-color="#f5edda"/><stop offset="1" stop-color="#d7ece5"/></linearGradient><linearGradient id="aurora-hill"><stop stop-color="#bfd8c4"/><stop offset="1" stop-color="#2f806b"/></linearGradient></defs><circle cx="700" cy="70" r="45" fill="#fbf2cf"/><path fill="url(#aurora-sky)" d="M0 95Q180 135 360 88T690 99T960 63V170H0Z"/><path fill="#bfd9c5" d="M0 120Q170 65 330 111T640 104T960 70V170H0Z"/><path fill="url(#aurora-hill)" d="M0 145Q190 93 390 139T690 113T960 86V170H0Z"/><path fill="#16715c" d="M0 157Q190 122 380 152T720 128T960 103V170H0Z"/></svg>
+    <div class="hero"><div><p class="eyebrow">LUME SAÚDE · RECEPÇÃO</p><h1 id="view-title">Central da recepção</h1><p id="view-subtitle">Atendimentos e próximos passos em um só lugar.</p></div><div class="hero-actions"><button class="primary" type="button" data-action="new-appointment">+ Novo agendamento</button><button class="register" type="button" data-action="new-patient">Novo paciente</button></div></div>
+    <div class="stats" id="summary" aria-live="polite"></div>
+  </section>
+  <main class="aurora-main">
+    <section class="card queue" id="central-view" aria-label="Fila de atendimentos">
+      <div class="between top"><h2>Fila de pacientes <span class="count" id="queue-count"></span></h2><div class="tabs" role="group" aria-label="Período"><button type="button" class="active" data-period="today">Hoje</button><button type="button" data-period="upcoming">Próximos</button><button type="button" data-period="overdue">Atrasados</button></div></div>
+      <div class="tools"><label class="field search-field"><span class="sr-only">Buscar paciente ou telefone</span><input id="queue-search" type="search" placeholder="Buscar paciente ou telefone" autocomplete="off"></label><label class="select-wrap"><span class="sr-only">Clínica</span><select id="clinic-filter" data-theme-select><option value="">Todas as clínicas</option></select></label><label class="select-wrap"><span class="sr-only">Médico</span><select id="doctor-filter" data-theme-select><option value="">Todos os médicos</option></select></label><button type="button" class="outline" data-action="toggle-filters">Filtros</button></div>
+      <div class="filters" id="queue-filters" hidden><label>Estado operacional<select id="status-filter" data-theme-select><option value="">Todos</option><option>Agendada</option><option>Convite na fila</option><option>Enviando convite</option><option>Aguardando aceite</option><option>Em coleta</option><option>Aguardando confirmação</option><option>Pré-consulta concluída</option><option>Conferir documento</option></select></label><button type="button" class="text" data-action="clear-filters">Limpar filtros</button></div>
+      <div class="table-wrap"><div class="grid head"><span>Horário</span><span>Paciente / Médico</span><span>Pré-consulta</span><span>Pendência</span><span>Canal</span><span></span></div><div id="queue-rows" aria-live="polite"></div></div>
+      <div class="between queue-footer"><small id="queue-footnote"></small><button type="button" class="text" data-action="refresh">Atualizar</button></div>
+    </section>
+    <section class="card agenda-view" id="agenda-view" hidden aria-label="Agenda clínica"></section>
+    <section class="card directory-view" id="patients-view" hidden aria-label="Gestão de pacientes"></section>
+    <aside class="card operation-panel" id="operation-panel" hidden aria-label="Acompanhamento operacional"></aside>
+  </main>
+  <footer class="between"><small>Informações administrativas · Conteúdo clínico disponível somente no espaço médico</small><small id="connection-state" role="status">Conectando…</small></footer>
+</div>
+<dialog id="aurora-modal" aria-labelledby="modal-title"><div class="modal-shell"><div class="between"><h2 id="modal-title"></h2><button type="button" class="icon-button" data-action="modal-close" aria-label="Fechar">×</button></div><div id="modal-content"></div><div class="modal-actions" id="modal-actions"></div></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<div class="sr-only" aria-live="polite" id="announcer"></div>
+<form hidden>{% csrf_token %}</form>
+<script defer src="{% static 'preconsultas/aurora_reception.js' %}"></script>
+</body></html>

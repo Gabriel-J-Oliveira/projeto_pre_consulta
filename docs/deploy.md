@@ -710,3 +710,35 @@ O percurso automatizado E9 não envia mensagens. Teste de provedor real exige
 consulta demonstrativa nova, contato autorizado e confirmação explícita do
 titular. P7 não recebe arquivos nesta entrega; sua decisão apenas respeita os
 documentos já associados pelo fluxo E7. Não inicie E10 como parte desta operação.
+
+## 20. Central da Recepção Aurora funcional
+
+A interface Aurora da recepção entra em `/recepcao/`; exige login ativo e
+`ReceptionProfile` com ao menos uma clínica. A navegação mantém Central, Agenda e
+Gestão de Pacientes na mesma página. `/recepcao/pre-consultas/` segue como rota de
+compatibilidade com a tela legada E3–E9 e não aparece no menu Aurora.
+
+O trabalho usa APIs/serviços do app `preconsultas`; não exige dependências novas.
+Para executar localmente, use o `.env` e o banco isolado já configurados, aplique
+`python manage.py migrate` e crie/associe explicitamente o usuário de recepção,
+`ReceptionProfile` e as clínicas no Admin. A rota central não é aberta para
+`staff`/superusuário sem perfil de recepção. A migração `0016_consultation_appointment_status_and_more`
+cria escopo administrativo Patient–Clinic, duração, estado de agenda separado,
+auditoria operacional e preenche os vínculos históricos a partir das consultas.
+Ela depende da `0015` E9; portanto aguarde a integração E8/E9 antes de aplicá-la
+num banco compartilhado. Não rode `load_demo`, `flush` ou testes no banco
+compartilhado para esta atualização.
+
+Cadastro e agendamento não enviam WhatsApp. Convite é uma ação posterior dentro
+do acompanhamento operacional: a recepção confere paciente e telefone e confirma
+explicitamente antes do POST E9 existente. A tela mantém a entrevista independente
+de `Consultation.status`, mostra apenas a projeção operacional sanitizada e atualiza
+periodicamente; conversas, respostas, documentos, OCR, publicação e revisão médica
+continuam restritos à equipe médica. Cancelar agenda não altera automaticamente
+uma entrevista ativa; a regra de interrupção fica pendente de decisão da equipe.
+
+Verificações da integração Aurora são registradas no [ROADMAP](planning/ROADMAP.md)
+e no [handoff técnico](planning/aurora-functional-handoff.md). A suíte Django usa
+banco temporário. Os testes de bloqueio concorrente ignorados em SQLite precisam
+de execução real em PostgreSQL 17 na CI; não trate `check`, SQLite ou screenshots
+como validação PostgreSQL.

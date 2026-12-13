@@ -900,3 +900,31 @@ não chama LLM/Ollama e não implementa as telas Aurora. O detalhe de serviços,
 rotas, segurança, fila e limitações está no [handoff E9](../contracts/pilot/E9-WHATSAPP.md).
 O estado desta entrega, SHA, testes e pendências será registrado no
 [ROADMAP](ROADMAP.md) sem concluir E10 ou implantar migração no banco compartilhado.
+
+## 31. Aurora funcional — camada de recepção
+
+A Central Aurora em `/recepcao/` integra fila, agenda e gestão administrativa de
+pacientes em uma SPA. Views JSON e serviços no próprio app `preconsultas` consomem
+`Consultation`, `Patient`, `Doctor`, `Clinic`, `ReceptionProfile` e os eventos
+operacionais já existentes. Não foi criado outro motor de entrevista/agendamento.
+
+`PatientClinic` registra o escopo administrativo das unidades com as quais o
+cadastro de paciente está relacionado. A migração 0016 infere os vínculos legados
+das consultas existentes e acrescenta duração e estado de agenda separado de
+`Consultation.status`. Essa relação não expande acesso clínico nem substitui os
+vínculos de recepção/médico. `ReceptionActivity` guarda só eventos administrativos
+allowlist, sem notas livres.
+
+Duplicidade exige escolha por nome completo normalizado e telefone normalizado;
+sem merge, chave única de telefone ou busca por telefone isolado. Ações de agenda
+persistem transacionalmente e verificam escopo, médico-clínica e conflitos no
+servidor. Entrevistas E9 seguem separadas e podem ser iniciadas a partir de uma
+consultation existente, somente depois da confirmação explícita de envio. Nenhum
+estado é promovido pela recepção. A projeção operacional não inclui conteúdo de
+entrevista/documentos nem publica o estado clínico `ready`.
+
+Detalhes dos endpoints, migração, limites de privacidade e operação estão no
+[handoff Aurora](aurora-functional-handoff.md) e em
+[deploy §20](../deploy.md#20-central-da-recepção-aurora-funcional). O estado e os
+resultados verificados ficam em [ROADMAP](ROADMAP.md). Implementação em branch
+dependente E9 não significa integração/implantação na VM compartilhada.
