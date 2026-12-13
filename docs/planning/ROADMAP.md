@@ -1672,7 +1672,8 @@ Evolution encontrou zero mensagens persistidas nos últimos 30 minutos. A
 Evolution continua `open`, o webhook está habilitado para `MESSAGES_UPSERT` e
 aponta ao callback interno. Isso não permite determinar se uma tentativa
 posterior chegou ao telefone/Evolution; ela não aparece na aplicação e não pode
-ser recuperada. O banco compartilhado segue com inbox/outbox vazios, convite
+ser recuperada. Uma nova leitura dos logs da VM às 20:56 UTC não encontrou
+callback posterior a 20:25:48 UTC. O banco compartilhado segue com inbox/outbox vazios, convite
 `uncertain` (duas tentativas; recuperação usada) e sessão `created`, revisão 0,
 sem pergunta ativa. Nenhum convite ou mensagem foi enviado por esta validação.
 
@@ -1691,16 +1692,20 @@ ao terminar. O teste ponta a ponta executa o endpoint autenticado, parser,
 associação, inbox PostgreSQL, worker Celery real de teste (`start_worker`, broker
 em memória), reconciliação E3/E9, P1, outbound simulado e deduplicação. Alvo
 focado: 45 testes passaram sem skips. Suíte completa PostgreSQL: 394 passaram,
-incluindo concorrência, sem skips. `manage.py check` e
+incluindo concorrência, sem skips. Esses resultados antecedem a extensão final
+do parser para sufixo numérico de dispositivo; depois dela, quatro casos JID
+(nacional, sufixo, alternativo e LID) passaram em execução Python isolada no
+container, sem acessar banco ou enviar mensagens. `manage.py check` e
 `makemigrations --check --dry-run` passaram; `git diff --check` passou.
 Nenhuma CI do GitHub foi executada. A CI foi ajustada para instalar as
 dependências da worker E2 necessárias à regressão Celery.
 
 Branch local `fix/whatsapp-phone-normalization-recovery`, base HEAD
-`82b5af9e7139cbb991f855d4ce928927416350ae`; correções ainda não publicadas.
-Código/testes/documentação aguardam commit autorizado pelo pedido atual. Conceito
-e deploy foram revisados e atualizados; README não precisou de mudança. Não foi
-aplicada a migração/telemetria nova no piloto compartilhado.
+`82b5af9e7139cbb991f855d4ce928927416350ae`; correções commitadas em
+`7a1ac566d5806a847af0c0bbd04d351875fd5527`. Não houve push, PR ou CI remota.
+Conceito e deploy foram revisados e atualizados; README não precisou de mudança.
+A migração/telemetria nova não foi aplicada no piloto compartilhado; a VM ainda
+executa a versão anterior com o fallback nacional já implantado.
 
 Pendência para validação real: a mensagem reportada após a correção não aparece
 nos logs do webhook nem no inbox. Só depois de o titular optar por uma nova
