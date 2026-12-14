@@ -18,6 +18,7 @@ from .models import (InterviewEvent, InterviewSession, PilotWhatsAppDeliveryAtte
 from .test_interview import DemoActors
 from .test_pilot_whatsapp import CONFIG, PATH, RECIPIENT
 from .whatsapp_evolution import EvolutionClient, TransportError
+from .whatsapp_identity import event_digest, identity_digest, identities_from_key
 
 
 class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
@@ -71,6 +72,8 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
         self.assertEqual(response.status_code, 202, response.content)
         incoming = PilotWhatsAppIncoming.objects.get(invite=invite)
         self.assertEqual(incoming.state, "pending")
+        self.assertEqual(incoming.correlation_digest,
+                         event_digest(CONFIG.instance, payload["data"]["key"]["id"]))
 
         from celery.contrib.testing.worker import start_worker
         with patch.dict(os.environ, {"CELERY_BROKER_URL": "memory://"}):
@@ -97,6 +100,7 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
         invite.refresh_from_db()
         session.refresh_from_db()
         outbound = PilotWhatsAppOutbound.objects.get(invite=invite)
+        self.assertEqual(outbound.correlation_digest, incoming.correlation_digest)
         self.assertEqual((incoming.state, invite.state), ("applied", "accepted"))
         self.assertEqual((session.state, session.current_question, session.question_state),
                          ("in_progress", "P1", "awaiting_answer"))
@@ -119,7 +123,7 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
         client.send_text.assert_called_once()
 
     @skipUnlessDBFeature("has_select_for_update")
-    def test_unresolved_brazilian_pn_quarantine_verification_then_celery_applies_p0_once(self):
+    def test_quarantined_lid_with_verified_provider_binding_reprocesses_and_applies_p0_once(self):
         self.case.patient.phone = RECIPIENT
         self.case.patient.save(update_fields=["phone"])
         client = Mock(spec=EvolutionClient)
@@ -139,7 +143,7 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
         payload = {
             "event": "messages.upsert", "instance": CONFIG.instance,
             "data": {"key": {"id": "PG-QUARANTINE-IN", "fromMe": False,
-                               "remoteJid": "551199000101@s.whatsapp.net"},
+                               "remoteJid": "123456789012345@lid"},
                      "message": {"conversation": f"ACEITO {invite.reply_code}"},
                      "messageTimestamp": int(timezone.now().timestamp())},
         }
@@ -152,13 +156,20 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
         self.assertEqual(quarantined_response.status_code, 202)
         quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
+        lid = identities_from_key({"remoteJid": "123456789012345@lid"})[0]
+        PilotWhatsAppIdentityBinding.objects.create(
+            instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
+            identity_kind="lid", identity_digest=identity_digest(CONFIG.instance, lid),
+            provenance="provider_pair",
+        )
 
         self.assertEqual(whatsapp.verify_and_reprocess_quarantined_event(
             quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
-            clinic_id=self.clinic.pk, confirmation_method="independent_contact",
+            clinic_id=self.clinic.pk,
         ), "recorded")
-        self.assertEqual(PilotWhatsAppIdentityBinding.objects.get().provenance, "operator_confirmed")
+        self.assertEqual(PilotWhatsAppIdentityBinding.objects.get().provenance, "provider_pair")
         incoming = PilotWhatsAppIncoming.objects.get(invite=invite)
+        self.assertEqual(incoming.correlation_digest, quarantined.event_digest)
 
         from celery.contrib.testing.worker import start_worker
         with patch.dict(os.environ, {"CELERY_BROKER_URL": "memory://"}):
@@ -182,6 +193,7 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
         incoming.refresh_from_db()
         session = InterviewSession.objects.get(pk=invite.session_id)
         outbound = PilotWhatsAppOutbound.objects.get(invite=invite)
+        self.assertEqual(outbound.correlation_digest, quarantined.event_digest)
         self.assertEqual((incoming.state, invite.state), ("applied", "accepted"))
         self.assertEqual((session.state, session.current_question), ("in_progress", "P1"))
         self.assertEqual((outbound.kind, outbound.question_id, outbound.state), ("question", "P1", "accepted"))

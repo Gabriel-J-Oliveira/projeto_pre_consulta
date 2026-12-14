@@ -1837,3 +1837,37 @@ Antes da migração, houve backup PostgreSQL protegido por root. As migrações 
 O túnel HTTP da recepção respondeu, mas não foi possível inspecionar visualmente as telas autenticadas pelo navegador automatizado. A agenda ainda não oferece calendário mensal nem intervalo arbitrário; o acompanhamento expandido segue como painel lateral contextual. Esses limites não impedem cadastro, agendamento ou acompanhamento básico.
 
 A consulta cancelada é bloqueada antes de iniciar convite, mas entrevistas ativas não são interrompidas automaticamente. A PR #18 permanece aberta; a sequência de integração depende de E8 e E9.
+
+## 34. Prontidão de captura E4 e correlação de evento — 13/12/2026
+
+Na validação da identidade WhatsApp, a imagem da aplicação e do worker era
+`preconsulta-e2-app:e4-c2521b1`, ID
+`sha256:e70942d2f40115c6f1c55174f4b5e4be9826246c095eac7b7bf146dfd35c9663`;
+Evolution permaneceu no container/imagem já conectados. A migração 0019 estava
+aplicada, o worker e o worker documental responderam ao ping e o Beat mantinha a
+expiração da quarentena a cada cinco minutos. Quarentena usa Fernet e TTL de 24
+horas. No banco, não havia quarentena pendente, inbox ou outbox; o convite de
+validação seguia `uncertain` com duas tentativas. Nenhuma mensagem foi solicitada
+ou enviada nesta revisão.
+
+A inspeção encontrou dois bloqueios antes de uma captura acompanhada: o digest
+HMAC do provedor existia na quarentena, mas não era propagado pelo inbox e outbox,
+impedindo correlação permanente comum até Celery/P1; e a função de reprocessamento
+aceitava a string fornecida pelo chamador `independent_contact`, sem comprovação
+verificável. A migração 0020 aditiva acrescenta campos de correlação a inbox e
+outbox. Os logs passam a carregar somente um prefixo curto do HMAC, nunca JID,
+telefone, código, texto ou credencial. O reprocessamento da correção exige PN
+canônico exato ou binding `provider_pair` preexistente, com escopo de instância e
+clínica; vínculos legados `operator_confirmed` são ignorados e uma flag textual
+não é prova nem pode criar binding.
+
+Validação local após os ajustes: `manage.py check` passou;
+`manage.py makemigrations --check --dry-run` não encontrou drift e 409 testes
+SQLite passaram com 22 testes PostgreSQL ignorados pelo backend. A regressão PostgreSQL 17 da CI ainda precisa
+rodar para o novo HEAD. A implementação e a migration 0020 não estão implantadas;
+a PR #19 continua aberta e não foi mesclada. Nenhuma tentativa real foi solicitada.
+Próximo passo: validar CI PostgreSQL 17, implantar de forma aditiva somente web e
+worker, confirmar correlação nos logs/DB e então pedir uma única mensagem ao
+titular. Se não houver PN exato ou vínculo do provedor, manter em quarentena e
+solicitar evidência de identidade independente com mecanismo aprovado; o produto
+ainda não tem esse fluxo de prova.

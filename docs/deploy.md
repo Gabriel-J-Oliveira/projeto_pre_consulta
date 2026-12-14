@@ -871,12 +871,15 @@ clínica, instância, proveniência, autor e momento de verificação. Não guar
 ou telefone bruto. Eventos autenticados sem identidade resolvida entram em
 `PilotWhatsAppQuarantinedEvent`: payload mínimo cifrado com Fernet derivada de
 `DJANGO_SECRET_KEY`, deduplicado por digest HMAC e removido em 24 horas. O Celery
-agenda a limpeza a cada cinco minutos. O serviço interno
-`verify_and_reprocess_quarantined_event` exige usuário autorizado, paciente,
-clínica e confirmação independente além do código; guarda auditoria e reprocessa
-o mesmo evento/inbox. A quarentena e os vínculos não são registrados no Admin nem
-retornados à recepção. Se `DJANGO_SECRET_KEY` for trocada antes do TTL, eventos
-pendentes deixam de ser decifráveis e expiram normalmente.
+agenda a limpeza a cada cinco minutos. **Na versão 0019 implantada**, o serviço
+`verify_and_reprocess_quarantined_event` aceita uma string `confirmation_method`;
+isso não prova verificação independente. Não use esse caminho para vincular
+identidades. A correção em revisão remove essa flag e só permite reprocessar com
+PN canônico exato no evento ou vínculo PN/LID de proveniência `provider_pair`,
+escopado por instância e clínica. Vínculos legados `operator_confirmed` não são
+usados para resolver remetentes. A quarentena e os vínculos não são registrados
+no Admin nem retornados à recepção. Se `DJANGO_SECRET_KEY` for trocada antes do
+TTL, eventos pendentes deixam de ser decifráveis e expiram normalmente.
 
 O `sendText` é considerado aceito pelo provedor apenas com `fromMe` e ID de
 mensagem válidos. A resposta pode apresentar PN/LID alternativo: a tentativa fica

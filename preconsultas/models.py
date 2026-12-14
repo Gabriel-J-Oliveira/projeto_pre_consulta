@@ -779,6 +779,7 @@ class PilotWhatsAppIncoming(models.Model):
 
     invite = models.ForeignKey(PilotWhatsAppInvite, on_delete=models.PROTECT, related_name="replies")
     identity = models.CharField(max_length=64, unique=True)
+    correlation_digest = models.CharField(max_length=64, blank=True, default="")
     event_version = models.CharField(max_length=64)
     normalized = models.JSONField()
     state = models.CharField(max_length=16, default="pending")
@@ -837,6 +838,7 @@ class PilotWhatsAppQuarantinedEvent(models.Model):
 class PilotWhatsAppOutbound(models.Model):
     """Durable, idempotent question/clarification/recap delivery intent."""
     invite = models.ForeignKey(PilotWhatsAppInvite, on_delete=models.PROTECT, related_name="outbound_messages")
+    correlation_digest = models.CharField(max_length=64, blank=True, default="")
     idempotency_key = models.CharField(max_length=96, unique=True)
     revision = models.PositiveBigIntegerField()
     question_id = models.CharField(max_length=3)
