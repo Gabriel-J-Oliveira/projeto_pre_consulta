@@ -1,17 +1,22 @@
 """Reception-facing Aurora operations over the existing Django domain."""
 from datetime import datetime, timedelta
+import hashlib
+import hmac
+import json
 import re
 import unicodedata
-from uuid import uuid4
+from uuid import UUID, uuid4
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 
 from .models import (
-    Clinic, Consultation, Doctor, InterviewSession, OperationalEvent, Patient,
+    AuroraAppointmentSubmission, Clinic, Consultation, Doctor, InterviewSession, OperationalEvent, Patient,
     PatientClinic, PilotDocumentVersion, PilotWhatsAppInvite, PilotWhatsAppOperationalEvent,
+    PilotWhatsAppTestContactAuthorization,
     ReceptionActivity,
 )
 from .permissions import reception_clinics
@@ -35,6 +40,23 @@ def normalize_phone(value):
         return canonical_phone(value)
     except PhoneNumberError:
         raise ReceptionInputError("Informe um WhatsApp válido, com DDD e número completo.") from None
+
+
+def _appointment_submission_digest(payload):
+    fields = ("patient_id", "patient_name", "phone", "duplicate_choice", "clinic_id", "doctor_id",
+              "date", "time", "duration_minutes", "contact_lead_hours", "appointment_type",
+              "test_contact_authorized")
+    canonical = json.dumps({key: str(payload.get(key) or "") for key in fields},
+                           sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hmac.new(settings.SECRET_KEY.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
+
+
+def _enqueue_whatsapp_invite(invite_id):
+    # This callback runs after the booking transaction commits. The periodic
+    # worker poll remains a recovery path if the broker is briefly unavailable.
+    from infra.e2.worker import dispatch_whatsapp_invite
+
+    dispatch_whatsapp_invite.delay(invite_id)
 
 
 def patient_scope(clinics):
@@ -301,6 +323,41 @@ def save_patient(*, actor, clinics, patient_id=None, name, phone, clinic_id,
 @transaction.atomic
 def save_appointment(*, actor, clinics, payload):
     appointment_id = payload.get("id")
+    submission = None
+    if not appointment_id:
+        try:
+            request_key = UUID(str(payload.get("idempotency_key") or ""))
+        except (TypeError, ValueError, AttributeError):
+            raise ReceptionInputError("Atualize o formulário e tente salvar novamente.") from None
+        digest = _appointment_submission_digest(payload)
+        submission, created_submission = AuroraAppointmentSubmission.objects.get_or_create(
+            request_key=request_key,
+            defaults={"actor": actor, "payload_digest": digest},
+        )
+        if not created_submission:
+            # The optional consultation FK makes select_related() an outer
+            # join. PostgreSQL cannot apply FOR UPDATE to its nullable side;
+            # lock only the idempotency row, then load the scoped consultation
+            # below after checking the submission.
+            submission = AuroraAppointmentSubmission.objects.select_for_update().get(pk=submission.pk)
+            if submission.actor_id != actor.pk or not hmac.compare_digest(submission.payload_digest, digest):
+                raise ReceptionInputError("Este envio já foi utilizado para outro agendamento.")
+            if submission.consultation_id is None:
+                raise ReceptionInputError("O agendamento ainda está sendo processado. Tente atualizar.")
+            consultation = appointment_queryset(clinics).select_related("patient").filter(
+                pk=submission.consultation_id,
+            ).first()
+            if consultation is None:
+                raise PermissionDenied
+            if payload.get("test_contact_authorized") is True:
+                invite = submission.invite
+                if invite is None or invite.session.consultation_id != consultation.pk:
+                    raise ReceptionInputError("A intenção de convite deste envio não está disponível.")
+                if invite.state == "pending":
+                    transaction.on_commit(
+                        lambda invite_id=invite.pk: _enqueue_whatsapp_invite(invite_id), robust=True,
+                    )
+            return consultation, "reused"
     if appointment_id:
         consultation = appointment_queryset(clinics).select_for_update().filter(pk=appointment_id).first()
         if consultation is None:
@@ -341,6 +398,13 @@ def save_appointment(*, actor, clinics, payload):
     if duration not in {15, 20, 30, 40, 45, 60, 90} or lead not in {24, 48, 72}:
         raise ReceptionInputError("Duração ou antecedência inválida.")
     scheduled_for = _parse_datetime(payload.get("date"), payload.get("time"))
+    test_contact_authorized = payload.get("test_contact_authorized") is True
+    if test_contact_authorized:
+        from .whatsapp import test_automation_enabled
+        if not test_automation_enabled():
+            raise ReceptionInputError("Convites automáticos de teste estão desativados neste ambiente.")
+        if consultation is not None:
+            raise ReceptionInputError("O convite automático está disponível somente ao criar um novo agendamento.")
     if patient is None:
         if not patient_name:
             raise ReceptionInputError("Selecione um paciente ou informe um novo cadastro.")
@@ -394,6 +458,10 @@ def save_appointment(*, actor, clinics, payload):
             _activity(patient=patient, consultation=consultation, clinic=clinic, actor=actor,
                       kind=ReceptionActivity.APPOINTMENT_RESCHEDULED,
                       data={"date": scheduled_for.date().isoformat(), "time": scheduled_for.strftime("%H:%M")})
+        if test_contact_authorized:
+            _authorize_and_queue_test_invitation(
+                consultation=consultation, actor=actor, patient=patient, clinic=clinic,
+            )
         return consultation, result
     consultation = Consultation.objects.create(
         slug=f"aurora-{uuid4().hex[:20]}", patient=patient, doctor=doctor, clinic=clinic,
@@ -411,7 +479,51 @@ def save_appointment(*, actor, clinics, payload):
     _activity(patient=patient, consultation=consultation, clinic=clinic, actor=actor,
               kind=ReceptionActivity.APPOINTMENT_CREATED,
               data={"date": scheduled_for.date().isoformat(), "time": scheduled_for.strftime("%H:%M")})
+    if submission is not None:
+        submission.consultation = consultation
+        submission.save(update_fields=["consultation"])
+    if test_contact_authorized:
+        invite_id = _authorize_and_queue_test_invitation(
+            consultation=consultation, actor=actor, patient=patient, clinic=clinic,
+        )
+        if submission is not None:
+            submission.invite_id = invite_id
+            submission.save(update_fields=["invite"])
     return consultation, result
+
+
+def _authorize_and_queue_test_invitation(*, consultation, actor, patient, clinic):
+    """Persist the operator's per-appointment test opt-in, then queue one invite."""
+    from . import whatsapp
+    from .whatsapp_evolution import EvolutionConfig, TransportError
+
+    if not whatsapp.test_automation_enabled():
+        raise ReceptionInputError("Convites automáticos de teste estão desativados neste ambiente.")
+    try:
+        config = EvolutionConfig.load()
+    except TransportError:
+        config = None
+    if config is None:
+        raise ReceptionInputError("O canal de teste WhatsApp não está configurado.")
+    authorization, created = PilotWhatsAppTestContactAuthorization.objects.get_or_create(
+        consultation=consultation,
+        defaults={"patient": patient, "clinic": clinic, "instance": config.instance,
+                  "authorized_by": actor, "participant_authorized": True},
+    )
+    if (not created and (authorization.patient_id != patient.pk or authorization.clinic_id != clinic.pk
+                         or authorization.instance != config.instance
+                         or not authorization.participant_authorized)):
+        raise ReceptionInputError("A autorização de contato de teste não corresponde a esta consulta.")
+    try:
+        session_id, invite_id = whatsapp.start_from_consultation(
+            consultation.pk, actor=actor, recipient=patient.phone, config=config, send_authorized=True,
+        )
+    except (PermissionDenied, whatsapp.ChannelError):
+        raise ReceptionInputError("Não foi possível preparar a pré-consulta automática para esta consulta.") from None
+    # The dispatch task claims the invite under a database lock. Repeated
+    # submissions and worker redelivery therefore cannot produce two sends.
+    transaction.on_commit(lambda invite_id=invite_id: _enqueue_whatsapp_invite(invite_id), robust=True)
+    return invite_id
 
 
 @transaction.atomic

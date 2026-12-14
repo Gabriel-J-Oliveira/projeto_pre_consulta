@@ -1996,3 +1996,51 @@ caminho, mas não aplicou consentimento nem iniciou a entrevista. A etapa penden
 é a ação explícita do operador na Aurora, somente se puder confirmar honestamente
 que o cadastro selecionado é fictício e controlado; o serviço então reprocessa o
 evento original e Celery executa as transições normais.
+
+## 37. Próximo ciclo — Incremento 1 (em revisão)
+
+Branch `feature/whatsapp-automation-i1`, baseada na referência da PR #19. Esta
+entrega concentra-se no fluxo WhatsApp atual: reconcilia respostas autenticadas
+que chegam depois de uma pergunta marcada `uncertain`, sem declarar o envio
+anteriormente incerto como confirmado; cria agendamentos Aurora com chave de
+idempotência; e, somente na homologação explicitamente habilitada, registra o
+opt-in do contato fictício, prepara a sessão/convite existente e enfileira o envio
+Celery após o commit. A interface oferece a opção por atendimento; salvar um
+cadastro ou agendamento sem marcar o consentimento de teste não envia mensagem.
+O reenvio de perguntas incertas não é automático.
+
+O recebimento PN/LID no piloto pode reutilizar um vínculo criado por um convite
+único e por resposta ACEITO válida, desde que instância, consulta ativa, clínica,
+paciente, destinatário, autorização de teste e ordenação temporal coincidam. O
+fluxo mantém a identidade exata recebida, sem inserir/remover dígitos; conflito,
+ambiguidade, falta de autorização ou evento fora da janela preservam a mensagem
+na quarentena cifrada. A precisão temporal de segundo do provedor é comparada
+com o início do envio também truncado a segundos.
+
+As novas tabelas de idempotência, autorização por atendimento e auditoria PN/LID
+estão na migration aditiva 0023; não há alteração de dados existentes. O
+ambiente fica fechado por padrão: `E2_WA_TEST_AUTOMATION_ENABLED=false` e
+`E2_DEPLOYMENT_ENV=development` no `.env.example`; o servidor exige
+`PRECONSULTA_DEPLOYMENT_ENV=homologation` além do opt-in. A feature não é política
+de autorização para produção nem prova de titularidade legal do telefone.
+
+Verificação local nesta branch: `manage.py check`, `makemigrations --check
+--dry-run` e 431 testes SQLite passaram (22 testes com requisito PostgreSQL
+foram ignorados); os testes cobrem agendamento idempotente, fila pós-commit,
+portão homologação/produção, conflito de identidade, replay do evento original,
+P0→P1 e resposta P1→P2 sem recibo exato. PR #20 permanece aberta e em rascunho,
+sem merge. A CI PostgreSQL 17 passou no run
+[49292694768](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49292694768).
+A implantação de homologação foi feita no release isolado descrito em
+`docs/deploy.md`; nenhuma mensagem real foi enviada.
+
+Atualização da CI do PR #20: o primeiro run PostgreSQL 17 (`49291765894`)
+executou 431 testes e falhou em um caso de repetição idempotente. O PostgreSQL
+rejeitou `SELECT FOR UPDATE` sobre o lado anulável do `OUTER JOIN` criado por
+`select_related("consultation")`. A correção mantém o lock na linha de
+idempotência e carrega a consulta separadamente, com escopo de clínica. O teste
+focado passou localmente em SQLite temporário; a execução PostgreSQL 17 posterior
+passou. O release `i1-9ed0898` foi construído do commit `9ed0898`, migration
+0023 aplicada após backup validado, e somente `web` e `worker` foram atualizados.
+Checks, drift, health checks e contagens pós-deploy passaram; veja
+`docs/deploy.md`. Nenhuma mensagem real foi enviada.

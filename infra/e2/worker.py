@@ -41,6 +41,14 @@ def drain_whatsapp():
     drain()
 
 
+@app.task(name="pilot.whatsapp.dispatch_invite")
+def dispatch_whatsapp_invite(invite_id):
+    """Dispatch one already-committed invitation intent; database claim is idempotent."""
+    from preconsultas.whatsapp import dispatch_invite
+
+    dispatch_invite(invite_id)
+
+
 @app.task(name="pilot.whatsapp.quarantine.expire")
 def expire_whatsapp_identity_quarantine():
     from preconsultas.whatsapp import expire_quarantined_events

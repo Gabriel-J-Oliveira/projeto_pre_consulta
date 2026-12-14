@@ -1,6 +1,7 @@
 import json
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import call, patch
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
@@ -9,7 +10,8 @@ from django.utils import timezone
 
 from .models import (
     Clinic, Consultation, Doctor, OperationalEvent, Patient, PatientClinic,
-    InterviewSession, ReceptionActivity, ReceptionProfile, SourceItem,
+    AuroraAppointmentSubmission, InterviewSession, PilotWhatsAppTestContactAuthorization,
+    PilotWhatsAppInvite, ReceptionActivity, ReceptionProfile, SourceItem,
 )
 
 
@@ -52,6 +54,8 @@ class AuroraReceptionApiTests(TestCase):
         self.client.force_login(self.reception_user)
 
     def post_json(self, route, payload, args=None):
+        if route == "recepcao:aurora_appointment_save" and not payload.get("id"):
+            payload.setdefault("idempotency_key", str(uuid4()))
         return self.client.post(reverse(route, args=args or []), data=json.dumps(payload),
                                 content_type="application/json")
 
@@ -77,6 +81,16 @@ class AuroraReceptionApiTests(TestCase):
         self.assertContains(response, "Pacientes")
         self.assertContains(response, "aurora_reception.css")
         self.assertContains(response, "aurora_reception.js")
+
+    def test_test_automation_checkbox_is_rendered_only_in_explicit_homologation(self):
+        with patch.dict("os.environ", {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
+                                        "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}):
+            enabled = self.client.get(reverse("recepcao:aurora"))
+        self.assertContains(enabled, 'data-wa-test-automation="true"')
+        with patch.dict("os.environ", {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
+                                        "PRECONSULTA_DEPLOYMENT_ENV": "production"}):
+            disabled = self.client.get(reverse("recepcao:aurora"))
+        self.assertContains(disabled, 'data-wa-test-automation="false"')
 
     def test_clinic_scope_filters_patients_and_appointments(self):
         patients = self.client.get(reverse("recepcao:aurora_patients")).json()["patients"]
@@ -202,6 +216,18 @@ class AuroraReceptionApiTests(TestCase):
         self.assertFalse(InterviewSession.objects.filter(consultation=appointment).exists())
         self.assertTrue(OperationalEvent.objects.filter(consultation=appointment).exists())
 
+    def test_new_appointment_requires_idempotency_key(self):
+        before = Consultation.objects.count()
+        payload = {
+            "patient_id": self.patient.pk, "clinic_id": self.clinic.pk, "doctor_id": self.doctor.pk,
+            "date": (timezone.localdate()+timedelta(days=10)).isoformat(), "time": "14:00",
+            "duration_minutes": 30,
+        }
+        response = self.client.post(reverse("recepcao:aurora_appointment_save"),
+                                   data=json.dumps(payload), content_type="application/json")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Consultation.objects.count(), before)
+
     def test_new_patient_and_appointment_are_atomic(self):
         response = self.post_json("recepcao:aurora_appointment_save", {
             "patient_name": "Atendimento Novo Fictício", "phone": "5511999000105",
@@ -213,6 +239,90 @@ class AuroraReceptionApiTests(TestCase):
         appointment = Consultation.objects.get(pk=response.json()["appointment"]["id"])
         self.assertEqual(appointment.patient.name, "Atendimento Novo Fictício")
         self.assertTrue(PatientClinic.objects.filter(patient=appointment.patient, clinic=self.clinic).exists())
+
+    def test_appointment_does_not_start_whatsapp_without_explicit_test_opt_in(self):
+        payload = {
+            "patient_id": self.patient.pk, "clinic_id": self.clinic.pk, "doctor_id": self.doctor.pk,
+            "date": (timezone.localdate()+timedelta(days=10)).isoformat(), "time": "14:00",
+            "duration_minutes": 30, "appointment_type": "Consulta clínica",
+        }
+        with patch.dict("os.environ", {"PILOT_WA_TEST_AUTOMATION_ENABLED": "false",
+                                        "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}), \
+             patch("preconsultas.whatsapp.start_from_consultation") as start:
+            response = self.post_json("recepcao:aurora_appointment_save", payload)
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertFalse(response.json()["whatsapp_invitation_requested"])
+        self.assertFalse(PilotWhatsAppTestContactAuthorization.objects.exists())
+        self.assertFalse(InterviewSession.objects.filter(consultation_id=response.json()["appointment"]["id"]).exists())
+        start.assert_not_called()
+
+    def test_homologation_opt_in_queues_one_idempotent_invitation_after_commit(self):
+        payload = {
+            "patient_id": self.patient.pk, "clinic_id": self.clinic.pk, "doctor_id": self.doctor.pk,
+            "date": (timezone.localdate()+timedelta(days=11)).isoformat(), "time": "14:00",
+            "duration_minutes": 30, "appointment_type": "Consulta clínica",
+            "test_contact_authorized": True, "idempotency_key": str(uuid4()),
+        }
+        with patch.dict("os.environ", {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
+                                        "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}), \
+             patch("preconsultas.whatsapp_evolution.EvolutionConfig.load",
+                   return_value=type("Config", (), {"instance": "piloto-ficticio"})()), \
+             patch("preconsultas.aurora_services._enqueue_whatsapp_invite") as enqueue:
+            with self.captureOnCommitCallbacks(execute=True):
+                first = self.post_json("recepcao:aurora_appointment_save", payload)
+                second = self.post_json("recepcao:aurora_appointment_save", payload)
+        self.assertEqual(first.status_code, 201, first.content)
+        self.assertEqual(second.status_code, 201, second.content)
+        self.assertEqual(first.json()["appointment"]["id"], second.json()["appointment"]["id"])
+        self.assertTrue(first.json()["whatsapp_invitation_requested"])
+        self.assertEqual(AuroraAppointmentSubmission.objects.count(), 1)
+        self.assertEqual(Consultation.objects.count(), 3)
+        authorization = PilotWhatsAppTestContactAuthorization.objects.get()
+        self.assertEqual(authorization.patient_id, self.patient.pk)
+        self.assertEqual(authorization.clinic_id, self.clinic.pk)
+        self.assertEqual(authorization.authorized_by_id, self.reception_user.pk)
+        self.assertEqual(InterviewSession.objects.filter(consultation_id=first.json()["appointment"]["id"]).count(), 1)
+        invite = PilotWhatsAppInvite.objects.get(session__consultation_id=first.json()["appointment"]["id"])
+        self.assertEqual(invite.state, "pending")
+        self.assertEqual(enqueue.call_args_list, [call(invite.pk), call(invite.pk)])
+        self.assertEqual(enqueue.call_count, 2)
+        self.assertEqual(AuroraAppointmentSubmission.objects.get().invite_id, invite.pk)
+        invite.state = "accepted"
+        invite.save(update_fields=["state"])
+        with self.captureOnCommitCallbacks(execute=True):
+            third = self.post_json("recepcao:aurora_appointment_save", payload)
+        self.assertEqual(third.status_code, 201, third.content)
+        self.assertEqual(enqueue.call_count, 2)
+        self.assertEqual(InterviewSession.objects.filter(consultation_id=invite.session.consultation_id).count(), 1)
+        self.assertEqual(PilotWhatsAppInvite.objects.filter(session__consultation_id=invite.session.consultation_id).count(), 1)
+
+    def test_homologation_opt_in_is_closed_in_production(self):
+        before = (Patient.objects.count(), Consultation.objects.count())
+        with patch.dict("os.environ", {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
+                                        "PRECONSULTA_DEPLOYMENT_ENV": "production"}):
+            response = self.post_json("recepcao:aurora_appointment_save", {
+                "patient_name": "Pessoa Fictícia Segura", "phone": "5511999000111",
+                "clinic_id": self.clinic.pk, "doctor_id": self.doctor.pk,
+                "date": (timezone.localdate()+timedelta(days=12)).isoformat(), "time": "14:00",
+                "duration_minutes": 30, "test_contact_authorized": True,
+            })
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual((Patient.objects.count(), Consultation.objects.count()), before)
+        self.assertFalse(PilotWhatsAppTestContactAuthorization.objects.exists())
+
+    def test_automatic_test_invitation_cannot_be_triggered_by_rescheduling(self):
+        with patch.dict("os.environ", {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
+                                        "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}), \
+             patch("preconsultas.whatsapp.start_from_consultation") as start:
+            response = self.post_json("recepcao:aurora_appointment_save", {
+                "id": self.consultation.pk, "patient_id": self.patient.pk,
+                "clinic_id": self.clinic.pk, "doctor_id": self.doctor.pk,
+                "date": (timezone.localdate()+timedelta(days=13)).isoformat(), "time": "16:30",
+                "duration_minutes": 30, "test_contact_authorized": True,
+            })
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(PilotWhatsAppTestContactAuthorization.objects.exists())
+        start.assert_not_called()
 
     def test_overlapping_appointment_is_rejected_by_server(self):
         target = self.consultation.scheduled_for + timedelta(minutes=10)

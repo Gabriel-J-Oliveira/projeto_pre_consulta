@@ -50,12 +50,14 @@ def aurora_reception(request):
     # In the explicitly enabled homologation-only test mode, a Django
     # superuser may open the shell for the isolated identity task card. The
     # reception data APIs remain clinic-scoped and do not grant clinical access.
-    from .whatsapp import test_identity_link_enabled
+    from .whatsapp import test_automation_enabled, test_identity_link_enabled
     test_admin = (request.user.is_active and request.user.is_staff
                   and request.user.is_superuser and test_identity_link_enabled())
     if not test_admin:
         service.allowed_clinics(request.user)
-    return render(request, "preconsultas/aurora_reception.html")
+    return render(request, "preconsultas/aurora_reception.html", {
+        "test_automation_enabled": test_automation_enabled(),
+    })
 
 
 @login_required
@@ -215,7 +217,9 @@ def api_appointment_save(request):
     item["whatsapp_start_url"] = reverse("recepcao:whatsapp_start", args=[appointment.pk])
     item["whatsapp_recovery_url"] = reverse("recepcao:whatsapp_recover", args=[appointment.pk])
     item["whatsapp_status_url"] = reverse("recepcao:whatsapp_status", args=[appointment.pk])
-    return JsonResponse({"appointment": item, "patient_action": patient_action}, status=201)
+    return JsonResponse({"appointment": item, "patient_action": patient_action,
+                         "whatsapp_invitation_requested": payload.get("test_contact_authorized") is True},
+                        status=201)
 
 
 @login_required

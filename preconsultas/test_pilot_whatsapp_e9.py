@@ -134,6 +134,46 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         self.assertEqual(PilotWhatsAppInvite.objects.count(), 1)
         self.assertEqual(PilotWhatsAppOutbound.objects.count(), 0)
 
+    def test_authenticated_reply_reconciles_uncertain_prompt_interaction_without_claiming_delivery(self):
+        from .whatsapp_evolution import TransportError
+        self.boot_invitation()
+        self.fake.send_text.side_effect = [
+            TransportError("provider_unavailable", category="provider_unavailable", stage="send"),
+            "OUT-P2",
+        ]
+        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-UNCERTAIN-PROMPT")
+        state = InterviewSession.objects.get(pk=self.session_id)
+        prompt = PilotWhatsAppOutbound.objects.get(invite=self.invite, question_id="P1")
+        self.assertEqual((prompt.state, prompt.failure_code), ("uncertain", "provider_unavailable"))
+        self.assertEqual((state.current_question, state.question_state), ("P1", "not_presented"))
+        prompt.started_at = timezone.now() - timedelta(minutes=1)
+        prompt.save(update_fields=["started_at"])
+
+        reply_text, _fields = FIXTURE_ANSWERS["P1"]
+        self.answer(reply_text, "IN-P1-AFTER-UNCERTAIN")
+
+        state.refresh_from_db()
+        prompt.refresh_from_db()
+        inbound = PilotWhatsAppIncoming.objects.get(normalized__data__provider_message_id="IN-P1-AFTER-UNCERTAIN")
+        self.assertEqual(inbound.state, "applied")
+        self.assertEqual((state.current_question, state.question_state), ("P2", "awaiting_answer"))
+        self.assertEqual(prompt.state, "uncertain")
+        self.assertFalse(PilotWhatsAppDeliveryAttempt.objects.filter(
+            outbound=prompt, state="accepted",
+        ).exists())
+        evidence = InterviewEvent.objects.get(
+            session_id=self.session_id, kind="prompt_interaction_observed",
+        )
+        self.assertEqual(evidence.channel_outbound_id, prompt.pk)
+        self.assertEqual(evidence.channel_incoming_id, inbound.pk)
+        self.assertEqual(evidence.data["provider_receipt"], "uncertain")
+        self.assertTrue(PilotWhatsAppOperationalEvent.objects.filter(
+            consultation=self.case, kind="outbound_response_observed",
+        ).exists())
+        self.assertTrue(PilotWhatsAppOutbound.objects.filter(
+            invite=self.invite, question_id="P2", state="accepted",
+        ).exists())
+
     def test_uncertain_invite_requires_one_explicit_audited_recovery(self):
         from .whatsapp_evolution import TransportError
         self.fake.send_invite.side_effect = [

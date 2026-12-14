@@ -266,6 +266,31 @@ def operate(session_id, *, actor, expected_revision, action, reason=None, channe
     return _finish(session)
 
 
+@transaction.atomic
+def record_prompt_interaction_from_reply(session_id, *, actor, expected_revision,
+                                         channel_outbound, channel_incoming):
+    """Infer that a prompt was seen from a later authenticated participant reply.
+
+    This records interaction evidence only. It deliberately does not change an
+    uncertain provider receipt to accepted/delivered.
+    """
+    session, _actor_user = _locked(session_id, actor, expected_revision, doctor_only=False)
+    _require(channel_outbound is not None and channel_incoming is not None, "invalid_input")
+    _require(channel_outbound.invite.session_id == session.pk
+             and channel_incoming.invite_id == channel_outbound.invite_id, "invalid_input")
+    _require(channel_outbound.state == "uncertain" and channel_outbound.started_at is not None
+             and channel_incoming.occurred_at >= channel_outbound.started_at, "invalid_input")
+    _require(session.state in {"in_progress", "awaiting_confirmation"}
+             and session.current_question == channel_outbound.question_id
+             and session.question_state == "not_presented", "stale_revision")
+    session.question_state = "awaiting_answer"
+    _event(session, None, "prompt_interaction_observed", question_id=session.current_question,
+           data={"provider_receipt": "uncertain", "evidence": "authenticated_reply_after_send_attempt"},
+           origin="whatsapp_evolution", channel_incoming=channel_incoming,
+           channel_outbound=channel_outbound)
+    return _finish(session)
+
+
 def _resolved_answer(session, outcome, text, event, reason=None, *, previous_event=None):
     references = [_reference(event)]
     if previous_event is not None:
