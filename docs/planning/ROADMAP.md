@@ -2064,11 +2064,21 @@ Os detalhes e latências estão em `docs/ai/incremento-2.md`. Nenhuma mensagem r
 foi enviada.
 
 Os testes locais focados da camada e da regressão E9 passaram em SQLite
-temporário (14 testes na execução focal). `manage.py check`, verificação de
-migrações e SQL da 0024 foram conferidos localmente. Suíte completa, PostgreSQL
-17 CI, publicação/PR e homologação ainda pendentes. A VM ficou inacessível por
-SSH durante a última avaliação do modelo; nenhum código ou serviço da VM foi
-alterado nesta etapa.
+temporário. `manage.py check`, `makemigrations --check --dry-run`, compilação
+Python, `git diff --check` e os 440 testes locais passaram (22 casos que exigem
+PostgreSQL foram ignorados nessa execução local). A CI da PR #21 executou a suíte
+com serviço `postgres:17` e passou no run
+[49315687933](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49315687933).
+A PR #21 está aberta como draft sobre `feature/whatsapp-automation-i1`; sem
+merge.
+
+A implantação versionada em homologação ainda não ocorreu. O acesso SSH à VM
+`preconsulta-app` expirou durante a preparação e não foi restabelecido; banco,
+serviços gerenciados, Evolution e sessão WhatsApp não foram alterados. Para
+executar a avaliação E6 existente, um runner contendo apenas fixtures fictícias
+foi copiado temporariamente para `/tmp` no host e no container `web`. A limpeza
+desse arquivo temporário depende do retorno do SSH; nenhuma aplicação ou
+configuração do container foi editada por essa cópia.
 
 Não há protocolo clínico aprovado para classificação automática de urgência ou
 sinais de alerta nos documentos disponíveis; essa capacidade não foi criada e
