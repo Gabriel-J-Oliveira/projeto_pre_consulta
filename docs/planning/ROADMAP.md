@@ -1809,3 +1809,15 @@ preservado; nenhum novo ACEITO foi solicitado. Próximos gates: CI PostgreSQL 17
 revisão do diff/PR e implantação controlada apenas de web/worker com backup e
 migração aditiva, sem tocar na Evolution. Só então telemetria ficará ativa no
 ambiente compartilhado.
+
+## 33. Homologação Aurora na VM compartilhada — 13/12/2026
+
+Por autorização explícita, a Aurora foi implantada diretamente para homologação sem mesclar ou alterar a base das PRs empilhadas. A cadeia permaneceu aberta e sem merge.
+
+O piloto avançou de `619d92f` para `37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e`. O ajuste bloqueia iniciar E9 em consulta cancelada, sem interromper entrevistas ativas. A CI PostgreSQL 17 passou no run [49143714316](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49143714316).
+
+Antes da migração, houve backup PostgreSQL protegido por root. As migrações 0015 e 0016 foram aplicadas; os totais permaneceram em 9 pacientes, 9 consultas, 2 entrevistas, 2 documentos e 4 contas. Apenas `web`, `worker` e `document-worker` foram atualizados; Evolution, Redis, PostgreSQL, webhook, sessão e volumes foram preservados. Health checks, Django check, drift, contratos e ping dos workers passaram; Evolution permaneceu `open`.
+
+O túnel HTTP da recepção respondeu, mas não foi possível inspecionar visualmente as telas autenticadas pelo navegador automatizado. A agenda ainda não oferece calendário mensal nem intervalo arbitrário; o acompanhamento expandido segue como painel lateral contextual. Esses limites não impedem cadastro, agendamento ou acompanhamento básico.
+
+A consulta cancelada é bloqueada antes de iniciar convite, mas entrevistas ativas não são interrompidas automaticamente. A PR #18 permanece aberta; a sequência de integração depende de E8 e E9.

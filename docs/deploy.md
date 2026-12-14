@@ -901,3 +901,11 @@ do JID exato do evento antigo. A tabela `Message` não retinha mensagens e a
 resposta de 19:01 só deixou indicadores sanitizados; não é possível reconstruir
 essa tentativa nem inferir entrega. Não aplique o patch upstream que insere ou
 remove o nono dígito como heurística automática.
+
+### Homologação autorizada em 13/12/2026
+
+Por autorização explícita, o piloto compartilhado recebeu o HEAD `37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e` da branch Aurora, com CI PostgreSQL 17 aprovada. As migrações `0015` e `0016` foram aplicadas depois da revisão do plano e de um backup protegido por root. Os totais permaneceram: 9 pacientes, 9 consultas, 2 entrevistas, 2 documentos e 4 contas.
+
+Somente `web`, `worker` e `document-worker` foram recriados. PostgreSQL, Redis, Evolution, a instância E4, o webhook, o número conectado e os volumes foram preservados. Checks, drift, contratos e health checks passaram; Evolution permaneceu `open`.
+
+A URL de homologação no Windows é `http://127.0.0.1:18000/recepcao/`, acessada por túnel SSH para `preconsulta-app`. O perfil `recepcao.demo` está ativo e vinculado à clínica de demonstração; a senha existente não foi modificada nem documentada. Cadastro e agendamento não enviam convite; o envio exige ação explícita.
