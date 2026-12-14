@@ -708,7 +708,7 @@ def complete_voice_identity_verification(proof_id, *, actor, challenge, call_ref
 def review_voice_identity_verification(proof_id, *, actor, evidence_sha256):
     """Require a different scoped receptionist to verify the referenced evidence."""
     proof = PilotWhatsAppIdentityProof.objects.select_for_update().select_related(
-        "event", "patient", "clinic", "verified_by",
+        "event", "patient", "clinic",
     ).filter(pk=proof_id, state="awaiting_review", expires_at__gt=timezone.now()).first()
     if proof is None or proof.event.state != "pending" or proof.event.expires_at <= timezone.now():
         raise ChannelError("identity_proof_expired")
