@@ -215,6 +215,21 @@
   font-size: 8.5px;
   line-height: 1.35;
 }
+.interview-progress {
+  display: block;
+  width: min(100%, 180px);
+  height: 5px;
+  margin-top: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  background: #e6ece8;
+  color: #087864;
+  accent-color: #087864;
+}
+.interview-progress::-webkit-progress-bar { border-radius: 999px; background: #e6ece8; }
+.interview-progress::-webkit-progress-value { border-radius: 999px; background: #087864; }
+.interview-progress::-moz-progress-bar { border-radius: 999px; background: #087864; }
 
 .next-card__action { justify-self: end; }
 

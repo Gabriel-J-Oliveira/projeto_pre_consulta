@@ -72,13 +72,16 @@
                 <i aria-hidden="true"></i>{{ next_appointment.get_status_display }}
               </span>
               <small>{{ next_appointment.status_help }}</small>
+              {% if next_appointment.medical_workspace_url %}<small>Entrevista: {{ next_appointment.interview_state_label }} · {{ next_appointment.interview_progress }}%</small><progress class="interview-progress" max="100" value="{{ next_appointment.interview_progress }}" aria-label="Progresso da pré-consulta: {{ next_appointment.interview_progress }} por cento"></progress>{% endif %}
             </div>
             <div class="next-card__action">
-              {% if next_appointment.can_open %}
-                <a class="open-button" href="{{ next_appointment.detail_url }}">
-                  Abrir pré-consulta
+              {% if next_appointment.medical_workspace_url %}
+                <a class="open-button" href="{{ next_appointment.medical_workspace_url }}">
+                  Abrir workspace clínico
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
                 </a>
+              {% elif next_appointment.can_open %}
+                <a class="open-button" href="{{ next_appointment.detail_url }}">Abrir pré-consulta</a>
               {% elif next_appointment.pilot_publication_url %}
                 <a class="open-button" href="{{ next_appointment.pilot_publication_url }}">Publicação e revisão do piloto</a>
               {% elif next_appointment.publish_execution_id %}
@@ -186,9 +189,15 @@
                 <div class="appointment-state" role="cell">
                   <span class="appointment-status appointment-status--{{ appointment.status_css }}"><i aria-hidden="true"></i>{{ appointment.get_status_display }}</span>
                   <small>{{ appointment.status_help }}</small>
+                  {% if appointment.medical_workspace_url %}<small>Entrevista: {{ appointment.interview_state_label }} · {{ appointment.interview_progress }}%</small><progress class="interview-progress" max="100" value="{{ appointment.interview_progress }}" aria-label="Progresso da pré-consulta de {{ appointment.patient.name }}: {{ appointment.interview_progress }} por cento"></progress>{% endif %}
                 </div>
                 <div class="appointment-action" role="cell">
-                  {% if appointment.can_open and not appointment.is_next %}
+                  {% if appointment.medical_workspace_url and not appointment.is_next %}
+                    <a href="{{ appointment.medical_workspace_url }}" aria-label="Abrir workspace clínico de {{ appointment.patient.name }}">
+                      Abrir workspace clínico
+                      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                    </a>
+                  {% elif appointment.can_open and not appointment.is_next %}
                     <a href="{{ appointment.detail_url }}" aria-label="Abrir pré-consulta de {{ appointment.patient.name }}">
                       Abrir pré-consulta
                       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>

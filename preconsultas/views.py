@@ -6,6 +6,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import Prefetch
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -18,6 +19,8 @@ from .permissions import doctor_for, doctor_consultations, reception_clinics
 from .clinical_access import require_clinical, clinical_guard
 from .publication import PublicationError, publication_candidate, publish_consultation, review_action
 from . import pilot_publication as pilot_publication_service
+from . import medical_workspace as medical_workspace_service
+from . import pilot_documents as pilot_documents_service
 from .forms import (
     CorrectionForm,
     DoctorNoteForm,
@@ -35,6 +38,7 @@ from .models import (
     SummaryItem,
     InterviewSession,
 )
+from .models import PilotPublication, PilotPublicationEvent
 
 
 DEMO_SLUG = "demo-pronta"
@@ -108,10 +112,29 @@ def _decorate_appointment(consultation, today=None, actor=None):
         else reverse("preconsultas:detail", args=[consultation.slug])
     )
     consultation.pilot_publication_url = None
+    consultation.medical_workspace_url = None
+    consultation.interview_state_label = ""
+    consultation.interview_progress = 0
     if actor is not None:
-        completed_session = InterviewSession.objects.filter(
-            consultation=consultation, state="completed",
-        ).order_by("-pk").first()
+        sessions = getattr(consultation, "medical_interviews", None)
+        if sessions is None:
+            sessions = list(consultation.interviews.order_by("-pk"))
+        active_session = sessions[0] if sessions else None
+        if active_session:
+            consultation.medical_workspace_url = reverse(
+                "preconsultas:medical_workspace", args=[consultation.slug],
+            )
+            consultation.can_open = True
+            consultation.interview_state_label = medical_workspace_service.SESSION_LABELS.get(
+                active_session.state, "Estado indisponível",
+            )
+            consultation.interview_progress = min(100, round(sum(
+                1 for key, answer in (active_session.answers or {}).items()
+                if key not in {"P0", "P9"} and answer.get("outcome") in {
+                    "answered", "partial", "unknown", "declined", "not_applicable",
+                }
+            ) / 8 * 100))
+        completed_session = next((item for item in sessions if item.state == "completed"), None)
         if completed_session is not None:
             consultation.pilot_publication_url = reverse(
                 "preconsultas:pilot_publication", args=[completed_session.pk],
@@ -156,6 +179,8 @@ def dashboard(request):
 
     appointments = list(
         doctor_consultations(request.user).select_related("patient", "doctor", "clinic")
+        .prefetch_related(Prefetch("interviews", queryset=InterviewSession.objects.order_by("-pk"),
+                                   to_attr="medical_interviews"))
     )
     for appointment in appointments:
         _decorate_appointment(appointment, today, actor=request.user)
@@ -587,6 +612,104 @@ def pilot_publication(request, session_id):
         "correction_items": correction_items,
         "workspace_url": reverse("preconsultas:pilot_publication", args=[session_id]),
     })
+
+
+@login_required
+@require_GET
+def medical_workspace(request, slug):
+    """Aurora medical view over E3/E7 evidence and the existing E8 domain."""
+    workspace = medical_workspace_service.consultation_workspace(slug, actor=request.user)
+    workspace["status_version"] = medical_workspace_service.consultation_status(
+        slug, actor=request.user,
+    )["version"]
+    session = workspace["session"]
+    publication_workspace = None
+    correction_items = []
+    review_history = []
+    correction_history = []
+    if session and session.state == "completed":
+        publication_workspace = pilot_publication_service.publication_workspace(
+            session.pk, actor=request.user,
+        )
+        for publication in session.pilot_publications.select_related("medical_review").order_by("revision"):
+            for correction in publication.medical_review.corrections.select_related("actor").order_by("created_at", "pk"):
+                correction_history.append({
+                    "revision": publication.revision,
+                    "previous": correction.previous_value,
+                    "replacement": correction.replacement,
+                    "reason": correction.reason,
+                    "actor": correction.actor.get_full_name() or correction.actor.get_username(),
+                    "created_at": correction.created_at,
+                })
+        content = (publication_workspace["candidate"].content
+                   if publication_workspace["candidate"] else
+                   publication_workspace["publication"].content_snapshot
+                   if publication_workspace["publication"] else {})
+        for answer in content.get("answers", []):
+            question_id = answer.get("question_id")
+            correction_items.append({"key": f"answer:{question_id}", "label": f"{medical_workspace_service.QUESTION_TITLES.get(question_id, 'Resposta')}"})
+            for field in answer.get("structured_fields", {}):
+                correction_items.append({
+                    "key": f"answer_field:{question_id}:{field}",
+                    "label": f"{medical_workspace_service.QUESTION_TITLES.get(question_id, question_id)} · {medical_workspace_service.FIELD_TITLES.get(field, field)}",
+                })
+        for document in content.get("documents", []):
+            for page in document.get("pages", []):
+                correction_items.append({"key": f"document:{document['document_id']}:{page['number']}",
+                                         "label": f"Documento · página {page['number']}"})
+        action_labels = {
+            "evidence_changed": "Documento processado ou atualizado",
+            "context_changed": "Evidências alteradas — publicação requer nova validação",
+            "candidate_built": "Consolidação preparada para decisão médica",
+            "published": "Versão publicada pelo médico",
+            "withdrawn": "Publicação retirada pelo médico",
+            "review_start": "Revisão médica iniciada",
+            "review_correct": "Correção registrada pelo médico",
+            "review_complete": "Revisão médica concluída",
+        }
+        for event in session.publication_events.select_related("actor", "review", "publication").order_by("occurred_at", "pk"):
+            label = action_labels.get(event.action)
+            if label:
+                review_history.append({
+                    "label": label,
+                    "revision": event.publication.revision if event.publication_id else None,
+                    "review_revision": event.review.revision if event.review_id else None,
+                    "actor": (event.actor.get_full_name() or event.actor.get_username()) if event.actor_id else "Sistema",
+                    "occurred_at": event.occurred_at,
+                })
+    return render(request, "preconsultas/medical_workspace.html", {
+        **workspace,
+        "publication_workspace": publication_workspace,
+        "correction_items": correction_items,
+        "review_history": review_history,
+        "correction_history": correction_history,
+    })
+
+
+@login_required
+@require_GET
+def medical_workspace_status(request, slug):
+    payload = medical_workspace_service.consultation_status(slug, actor=request.user)
+    response = JsonResponse(payload)
+    response["Cache-Control"] = "no-store, private"
+    return response
+
+
+@login_required
+@require_GET
+def medical_document(request, session_id, document_id):
+    """Private attachment download; E7 rechecks doctor and clinic on every request."""
+    try:
+        document = pilot_documents_service.read_document(
+            session_id, document_id, actor=request.user,
+        )
+        path = pilot_documents_service._blob_path(document["reference"])
+    except (PermissionDenied, pilot_documents_service.DocumentError):
+        raise Http404
+    if not path.is_file():
+        raise Http404
+    return FileResponse(path.open("rb"), content_type=document["mime_type"],
+                        as_attachment=True, filename=Path(document["filename"]).name)
 
 
 @login_required

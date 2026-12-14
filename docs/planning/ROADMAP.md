@@ -2085,3 +2085,43 @@ sinais de alerta nos documentos disponíveis; essa capacidade não foi criada e
 depende de decisão/revisão clínica. A seleção de modelo aprovado também segue
 pendente. Não ligar semantic AI até benchmark E6 adequado, revisão e configuração
 explícita.
+
+## 39. Incremento 3 — Aurora Médica funcional (14/12/2026)
+
+Branch `feature/aurora-medical-i3`, criada em worktree separado a partir de
+`feature/whatsapp-conversational-ai-i2` (PR #21, HEAD `60147c4`). A implementação
+adiciona workspace clínico por consulta em `/medico/atendimentos/<slug>/`, ligado
+ao painel médico existente. A projeção consulta E3/E5 (respostas, evidências e
+linha cronológica), E7 (documentos e OCR) e, depois de P9, os serviços E8
+(publicação, revisões, correções e histórico). O endpoint de estado é sanitizado,
+privado e consultado a cada 15 segundos enquanto a página está visível.
+
+O conteúdo clínico é recalculado com `doctor_consultations` em cada requisição;
+recepção e médicos sem vínculo/escopo continuam bloqueados. Antes de aceite, só
+se exibe o estado operacional. Entrevistas ativas são marcadas como preliminares;
+P9 não gera candidato ou publicação automaticamente. Respostas textuais,
+campos estruturados, fontes, documentos/OCR, contradições e correções médicas
+ficam identificados por sua origem. Perguntas futuras não são rotuladas como
+ausentes; lacunas aparecem apenas quando uma resposta foi explicitamente parcial.
+Não há diagnóstico, prescrição nem inferência clínica gerados pelo workspace.
+Nenhuma migração foi necessária.
+
+Evidência visual fictícia foi gerada em
+`C:/Users/gabri/.codex/visualizations/2026/12/14/aurora-medical-i3-final.png`.
+`check`, verificação de migrações e a suíte local passaram (451 testes; 22 casos dependentes
+de recursos PostgreSQL foram ignorados no ambiente SQLite. Não há Docker
+disponível localmente para PostgreSQL 17. A validação PostgreSQL depende da CI
+da PR do I3; não declarar CI aprovada até execução real.
+
+Benchmark local adicional, somente com frases fictícias, em workstation Windows
+(não na VM `preconsulta-ai`): `qwen3.5:4b-q4_K_M`, 25 cenários no total, 3 passos
+determinísticos excluídos da avaliação semântica, 18 propostas válidas, 5/18
+correspondências exatas, 15/18 ações de backend correspondentes, um avanço
+indevido (`SEM-02`), quatro falhas do provedor/contrato, latência mediana quente
+5,96 s e p95 13,02 s. A resposta natural alvo P2 não atingiu correspondência
+exata. O modelo não satisfaz os critérios para homologação; `E5` permanece ativo
+e `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`. O benchmark local não mede a VM
+de IA (4 vCPU/~2,8 GiB) nem justifica ampliar recursos; estado e capacidade atuais
+do cluster não puderam ser confirmados porque SSH a `preconsulta-app` e
+`preconsulta-pve` expirou. Não houve acesso ao host Proxmox, alteração de VM ou
+implantação; a migration 0024 não foi executada no ambiente compartilhado.
