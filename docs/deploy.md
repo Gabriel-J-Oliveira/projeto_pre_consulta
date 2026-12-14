@@ -921,6 +921,47 @@ Antes de aplicar a migração aditiva `0019_whatsapp_identity_quarantine`, foi f
 
 Validação pós-implantação: Django `check`, drift de migrações, login HTTP 200, web/worker/document-worker/PostgreSQL/Redis/Evolution saudáveis, migração 0019 marcada aplicada, Evolution `open`, webhook `MESSAGES_UPSERT` habilitado e contagens preservadas (10 pacientes, 10 consultas, 3 entrevistas, 2 documentos, 4 usuários). O worker E4 tem `PILOT_WA_ENABLED` ativo e Celery Beat agenda remoção de eventos cifrados expirados a cada 5 minutos. Não execute testes Django no banco compartilhado; a validação automatizada PostgreSQL está no run CI 49183097596.
 
-Os logs novos descrevem apenas etapas, resultado, status e categorias allowlist; não registrar telefones, JIDs, código de aceite, QR, credenciais ou texto. Eventos sem identidade ficam cifrados por até 24 horas e deduplicados por HMAC. Reprocessamento só ocorre no serviço interno após associação escopada e confirmação independente por ator autorizado; código do convite não identifica remetente sozinho. Se `DJANGO_SECRET_KEY` mudar antes do TTL, o payload pendente deixa de ser decifrável e expira sem reprocessamento.
+Os logs descrevem apenas etapas, resultado, status e categorias allowlist; não registrar telefones, JIDs, código de aceite, QR, credenciais ou texto. Eventos sem identidade ficam cifrados por até 24 horas e deduplicados por HMAC. A versão 0019 aceitava uma flag textual como confirmação independente; essa flag não é prova e o caminho não deve ser usado. O código corrigido está registrado abaixo.
 
 O estado `open` confirma a conexão do transporte, não valida a entrega de uma mensagem nem o percurso E4. A mensagem recebida às 19:01 não está persistida pela Evolution e não foi possível recuperar seu identificador; não solicite outro ACEITO até uma nova captura autorizada. Nenhuma mensagem real foi enviada durante esta atualização.
+
+### Captura correlacionada E4 — 13/12/2026
+
+Após CI PostgreSQL 17 aprovada no run
+[49189686847](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49189686847),
+o commit `9a9de68ebd61ea6ca622c0dfa7c0731bc9145409` foi preparado de um `git archive`
+verificado por SHA-256 e implantado em `/opt/preconsulta/releases/e4-9a9de68`.
+A imagem usada por `web` e `worker` é `preconsulta-e2-app:local`, ID
+`sha256:11e3bff8381bff286ac5c581902ee4f10e4cbe7e8e1d7f30eb307d64e911c673`;
+hashes dos módulos de identidade, webhook e migration dentro da imagem conferem
+com o release. O checkout local existente em `/opt/preconsulta` não foi alterado.
+
+Antes da migração, o backup
+`/var/backups/preconsulta/e4-pre-0020-20261213.dump` foi validado com `pg_restore`
+e ficou root-only, modo 0600. O plano listou somente `0020_whatsapp_event_correlation`,
+que adiciona digest HMAC a inbox e outbox sem reescrever o conteúdo dos registros.
+Ela foi aplicada; `manage.py check` e `showmigrations` confirmaram a versão. Apenas
+`web` e `worker` foram recriados, sem dependências. O container e a imagem da
+Evolution ficaram inalterados; seu estado atual segue `open`. Web, worker e
+document-worker estão saudáveis, e Celery confirmou ambos os workers online.
+
+O prefixo curto do HMAC de `event_digest(instance, provider_message_id)` é comum
+nos logs do evento autenticado, quarentena/inbox, processamento Celery e outbox
+P1. O digest completo fica apenas nos campos de correlação e na chave HMAC de
+quarentena. A validação local cobriu o percurso com transporte falso, inclusive
+P0→P1 e correlação; a CI PostgreSQL 17 aprovou o novo HEAD. Nenhuma mensagem
+sintética foi escrita no banco compartilhado.
+
+O reprocessamento foi endurecido: não aceita mais `confirmation_method` fornecido
+por chamador, ignora vínculos legados `operator_confirmed` e exige PN canônico
+exato ou vínculo `provider_pair` verificado e escopado. Não existe ainda fluxo
+próprio de prova independente no produto; se a próxima tentativa não trouxer
+identidade exata/par confiável, mantenha o evento em quarentena e não o associe
+por número aproximado ou código.
+
+No momento desta implantação, os dados seguem em 10 pacientes, 10 consultas, 3
+entrevistas, 2 documentos e 4 contas. A quarentena válida, inbox e outbox estão
+vazios; o convite continua `uncertain` (duas tentativas), e a entrevista `created`.
+Nenhum convite foi reenviado e nenhuma sessão foi criada. O teste real acompanhado
+continua pendente; só após ele será possível confirmar a entrega da pergunta P1
+pela Evolution e sua apresentação na timeline Aurora.

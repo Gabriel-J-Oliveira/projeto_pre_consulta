@@ -1861,13 +1861,31 @@ canônico exato ou binding `provider_pair` preexistente, com escopo de instânci
 clínica; vínculos legados `operator_confirmed` são ignorados e uma flag textual
 não é prova nem pode criar binding.
 
-Validação local após os ajustes: `manage.py check` passou;
-`manage.py makemigrations --check --dry-run` não encontrou drift e 409 testes
-SQLite passaram com 22 testes PostgreSQL ignorados pelo backend. A regressão PostgreSQL 17 da CI ainda precisa
-rodar para o novo HEAD. A implementação e a migration 0020 não estão implantadas;
-a PR #19 continua aberta e não foi mesclada. Nenhuma tentativa real foi solicitada.
-Próximo passo: validar CI PostgreSQL 17, implantar de forma aditiva somente web e
-worker, confirmar correlação nos logs/DB e então pedir uma única mensagem ao
-titular. Se não houver PN exato ou vínculo do provedor, manter em quarentena e
-solicitar evidência de identidade independente com mecanismo aprovado; o produto
-ainda não tem esse fluxo de prova.
+Validação local: `manage.py check` passou; `manage.py makemigrations --check --dry-run`
+não encontrou drift, 409 testes SQLite passaram com 22 casos de
+PostgreSQL ignorados e 28 testes focados E4 passaram. A CI PostgreSQL 17 passou
+no run [49189686847](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49189686847).
+O commit funcional `9a9de68ebd61ea6ca622c0dfa7c0731bc9145409` está implantado na
+imagem `preconsulta-e2-app:local`, ID
+`sha256:11e3bff8381bff286ac5c581902ee4f10e4cbe7e8e1d7f30eb307d64e911c673`.
+Migração aditiva 0020 aplicada depois do backup validado em modo 0600. Somente
+`web` e `worker` foram recriados; web, worker e document-worker estão saudáveis,
+Celery respondeu `pong` e Evolution continua `open` no container e imagem
+inalterados. Contagens continuam 10 pacientes, 10 consultas, 3 entrevistas, 2
+documentos e 4 contas. Quarentena pendente, inbox e outbox estão vazios; o convite
+mantém `uncertain` (duas tentativas) e a sessão continua `created`. Nenhuma
+mensagem foi solicitada ou enviada.
+
+O digest HMAC opaco agora percorre webhook, quarentena/inbox, worker e outbox; a
+migração 0020 persiste o mesmo valor sem texto, telefone ou JID e os logs registram
+somente seu prefixo curto. Uma prova independente por flag foi removida: vínculo
+legado `operator_confirmed` não é aceito. Reprocessamento fica restrito a PN
+canônico exato no próprio evento ou mapeamento `provider_pair` comprovado. O
+produto ainda não tem fluxo próprio de prova independente; sem essas evidências,
+um evento deve continuar em quarentena.
+
+PR #19 está aberta, `CLEAN`, sem merge, no commit `9a9de68`. Próximo passo: realizar
+uma única captura real acompanhada. Se a identidade for resolvida por PN/par
+confiável, acompanhar o worker até P1 e confirmar a aceitação da pergunta pela
+Evolution e a timeline Aurora; se não, preservar e analisar o evento em quarentena
+e reportar a evidência faltante, sem associação por aproximação ou novo convite.
