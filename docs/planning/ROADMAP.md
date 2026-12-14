@@ -2031,3 +2031,12 @@ portão homologação/produção, conflito de identidade, replay do evento origi
 P0→P1 e resposta P1→P2 sem recibo exato. CI PostgreSQL, publicação da PR e
 implantação ainda pendentes; nenhuma mensagem real foi enviada e nenhuma
 alteração foi feita no banco compartilhado.
+
+Atualização da CI do PR #20: o primeiro run PostgreSQL 17 (`49291765894`)
+executou 431 testes e falhou em um caso de repetição idempotente. O PostgreSQL
+rejeitou `SELECT FOR UPDATE` sobre o lado anulável do `OUTER JOIN` criado por
+`select_related("consultation")`. A correção mantém o lock na linha de
+idempotência e carrega a consulta separadamente, com escopo de clínica. O teste
+focado passou localmente em SQLite temporário; a validação completa PostgreSQL
+depende de uma nova execução real da CI. Nenhuma implantação ou mensagem real
+foi feita.

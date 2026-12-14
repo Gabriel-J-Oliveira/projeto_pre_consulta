@@ -335,9 +335,11 @@ def save_appointment(*, actor, clinics, payload):
             defaults={"actor": actor, "payload_digest": digest},
         )
         if not created_submission:
-            submission = AuroraAppointmentSubmission.objects.select_for_update().select_related(
-                "consultation",
-            ).get(pk=submission.pk)
+            # The optional consultation FK makes select_related() an outer
+            # join. PostgreSQL cannot apply FOR UPDATE to its nullable side;
+            # lock only the idempotency row, then load the scoped consultation
+            # below after checking the submission.
+            submission = AuroraAppointmentSubmission.objects.select_for_update().get(pk=submission.pk)
             if submission.actor_id != actor.pk or not hmac.compare_digest(submission.payload_digest, digest):
                 raise ReceptionInputError("Este envio já foi utilizado para outro agendamento.")
             if submission.consultation_id is None:
