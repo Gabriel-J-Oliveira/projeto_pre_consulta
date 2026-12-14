@@ -5,11 +5,13 @@ from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
+from django.db import connection
 from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
 from . import aurora_services, interview, whatsapp
+from .conversational_ai import Interpretation, InterpretationError
 from .models import (Clinic, Consultation, InterviewEvent, InterviewSession, Patient, ReceptionProfile,
                      PilotWhatsAppDeliveryAttempt, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOperationalEvent,
@@ -68,6 +70,48 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         response = self.post(self.event(text, provider_id))
         self.assertEqual(response.status_code, 202)
         whatsapp.drain(self.fake)
+
+    def test_semantic_interpreter_resolves_natural_p2_and_queues_p3_without_loop(self):
+        self.boot_invitation()
+        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-AI")
+        self.answer(FIXTURE_ANSWERS["P1"][0], "IN-P1-AI")
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual(state.current_question, "P2")
+        answer = "Ha 3 dias, era uma dor fraca e agora estou muita dificuldade de engolir."
+        transaction_depth = len(connection.atomic_blocks)
+        def interpret_outside_transaction(*_args, **_kwargs):
+            self.assertEqual(len(connection.atomic_blocks), transaction_depth)
+            return Interpretation(
+                classification="partial",
+                fields={"onset": "Ha 3 dias",
+                        "evolution": "era uma dor fraca e agora estou muita dificuldade de engolir"},
+                clarification=None, provider="fake", model="fake-model", latency_ms=1,
+            )
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer",
+                   side_effect=interpret_outside_transaction) as model:
+            self.answer(answer, "IN-P2-NATURAL")
+            model.assert_called_once()
+        state.refresh_from_db()
+        evaluated = InterviewEvent.objects.filter(session_id=self.session_id, kind="response_evaluated",
+                                                  question_id="P2").first()
+        self.assertEqual((state.current_question, state.question_state), ("P3", "awaiting_answer"),
+                         msg=evaluated.data if evaluated else "No semantic evaluation event")
+        response = InterviewEvent.objects.get(session_id=self.session_id, kind="response", question_id="P2")
+        self.assertEqual(response.data["interpreter"]["provider"], "fake")
+        self.assertTrue(PilotWhatsAppOutbound.objects.filter(invite=self.invite, question_id="P3", state="accepted").exists())
+
+    def test_interpreter_failure_keeps_e5_fallback_and_does_not_advance(self):
+        self.boot_invitation()
+        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-FAIL")
+        self.answer(FIXTURE_ANSWERS["P1"][0], "IN-P1-FAIL")
+        answer = "Ha 3 dias, era uma dor fraca e agora estou muita dificuldade de engolir."
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer",
+                   side_effect=InterpretationError("provider_unavailable")):
+            self.answer(answer, "IN-P2-FAIL")
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual(state.current_question, "P2")
+        self.assertTrue(PilotWhatsAppOutbound.objects.filter(invite=self.invite, question_id="P2",
+                                                             kind="clarification").exists())
 
     def test_reuses_existing_consultation_and_processes_fictional_p0_to_p9(self):
         self.assertEqual(Patient.objects.count(), self.patient_count)
@@ -170,6 +214,18 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         self.assertTrue(PilotWhatsAppOperationalEvent.objects.filter(
             consultation=self.case, kind="outbound_response_observed",
         ).exists())
+        attention = PilotWhatsAppOperationalEvent.objects.get(
+            consultation=self.case, kind="delivery_attention", outbound=prompt,
+        )
+        observed = PilotWhatsAppOperationalEvent.objects.get(
+            consultation=self.case, kind="outbound_response_observed", outbound=prompt,
+        )
+        self.assertEqual(attention.outbound_id, observed.outbound_id)
+        timeline = aurora_services.operational_timeline(
+            self.case, clinics=self.reception_user.reception_profile.clinics.all(),
+        )
+        self.assertNotIn("Envio requer atenção", {item["label"] for item in timeline})
+        self.assertEqual(prompt.state, "uncertain")
         self.assertTrue(PilotWhatsAppOutbound.objects.filter(
             invite=self.invite, question_id="P2", state="accepted",
         ).exists())

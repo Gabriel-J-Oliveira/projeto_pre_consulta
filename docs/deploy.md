@@ -1175,3 +1175,37 @@ cada novo agendamento. O deploy não criou agendamento, sessão ou convite, não
 reprocessou mensagens e não enviou mensagem real. Para desabilitar a automação,
 retire o override `pilot.i1.env` da composição de deploy, defina a flag como
 `false` e recrie somente `web` e `worker`; preserve os outros env files e volumes.
+
+## 18. Incremento 2 — interpretação semântica WhatsApp
+
+O adaptador `preconsultas.conversational_ai` é desligado por padrão e executa no
+worker, fora da transação que trava a sessão. Antes de aplicar a proposta, o
+serviço revalida revisão, pergunta, texto e estado. Trechos extraídos precisam
+ser literais, campos do roteiro e suficientes segundo a validação Python. Falha
+de rede, schema ou evidência usa E5. P0/P9 e as ações de controle continuam
+determinísticas.
+
+Configuração da camada na aplicação:
+
+```dotenv
+PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false
+PRECONSULTA_CONVERSATIONAL_AI_PROVIDER=ollama
+PRECONSULTA_OLLAMA_URL=http://<endpoint-privado>:11434
+PRECONSULTA_OLLAMA_MODEL=<tag-exata-aprovada>
+PRECONSULTA_AI_ALLOW_EXTERNAL_DATA=false
+```
+
+Mantenha `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false` enquanto a seleção de
+modelo não passar em E6 e não receber revisão necessária. O endpoint externo
+compatível com OpenAI exige também aprovação explícita da política de dados e
+`PRECONSULTA_AI_ALLOW_EXTERNAL_DATA=true`; a chave fica apenas no ambiente
+secreto, nunca no arquivo versionado. A VM de IA de 3 GiB comporta os modelos
+pequenos ensaiados, mas os modelos avaliados até agora não atingiram a qualidade
+necessária; consulte [`docs/ai/incremento-2.md`](ai/incremento-2.md).
+
+A migration `0024_pilotwhatsappoperationalevent_outbound` adiciona uma FK nula
+para correlacionar a atenção de transporte com o outbound exato. É aditiva e
+preserva eventos antigos. Ao publicar uma versão que a inclua, seguir o processo
+de backup/planejamento deste documento, aplicar a migração e atualizar apenas
+`web` e `worker`; não reiniciar Evolution. Os testes não devem rodar contra o
+banco compartilhado.

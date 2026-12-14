@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import hmac
+import hashlib
 from secrets import randbelow, token_hex
 from django.db.models import Q
 
@@ -12,7 +13,8 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from . import interview
+from . import interview, conversational_ai
+from .answer_evaluation import DECLINE as DECLINE_ANSWERS, UNKNOWN as UNKNOWN_ANSWERS
 from .models import (Consultation, InterviewSession, PilotWhatsAppDeliveryAttempt,
                      Patient, PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOperationalEvent, PilotWhatsAppOutbound,
@@ -1207,8 +1209,69 @@ def _dispatch(invite_id, client):
                   provider_identity_result=(receipt.recipient_identity if isinstance(receipt, SendReceipt) else ""))
 
 
-@transaction.atomic
+def _semantic_reply_candidate(reply_id):
+    """Run inference outside the transaction; its context is rechecked under lock."""
+    try:
+        reply = PilotWhatsAppIncoming.objects.select_related("invite").filter(pk=reply_id, state="pending").first()
+        if reply is None:
+            return None
+        invite = reply.invite
+        session = InterviewSession.objects.filter(pk=invite.session_id).first()
+        if (session is None or invite.state != "accepted" or session.state != "in_progress"
+                or session.current_question not in {f"P{i}" for i in range(1, 9)}
+                or session.question_state not in {"awaiting_answer", "awaiting_clarification"}):
+            return None
+        prompt = invite.outbound_messages.filter(question_id=session.current_question).order_by(
+            "-revision", "-pk",
+        ).first()
+        if prompt is None or prompt.state not in {"accepted", "uncertain"}:
+            return None
+        if prompt.started_at and reply.occurred_at < prompt.started_at.replace(microsecond=0):
+            return None
+        text = reply.normalized["data"]["content"]["text"]
+        command = interview._command(text)
+        if (REPLY.fullmatch(text) or command in interview.STOP_PHRASES
+                or command in UNKNOWN_ANSWERS or command in DECLINE_ANSWERS
+                or command.startswith("corrigir ")):
+            return None
+        question = session.script["questions"][int(session.current_question[1:])]
+        previous = interview._partial_evidence(session)
+        previous_fields = previous.data.get("fields", {}) if previous else {}
+        prompt_history = list(session.events.filter(
+            kind="response_evaluated", question_id=session.current_question,
+        ).order_by("-pk").values_list("data", flat=True)[:2])
+        prompt_history = [item.get("prompt", "") for item in reversed(prompt_history) if item.get("prompt")]
+        interpretation = conversational_ai.interpret_answer(
+            question, text, previous_fields=previous_fields, previous_prompts=prompt_history,
+        )
+        if interpretation is None:
+            return None
+        logger.info("pilot_wa stage=semantic_interpretation outcome=proposal provider=%s model=%s latency_ms=%s classification=%s",
+                    interpretation.provider, interpretation.model, interpretation.latency_ms,
+                    interpretation.classification)
+        return {
+            "session_id": session.pk, "revision": session.revision, "question_id": session.current_question,
+            "answer_digest": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "classification": interpretation.classification, "fields": interpretation.fields,
+            "clarification": interpretation.clarification, "provider": interpretation.provider,
+            "model": interpretation.model, "latency_ms": interpretation.latency_ms,
+        }
+    except conversational_ai.InterpretationError as error:
+        logger.warning("pilot_wa stage=semantic_interpretation outcome=fallback reason=%s", str(error))
+    except (KeyError, TypeError, ValueError):
+        logger.warning("pilot_wa stage=semantic_interpretation outcome=fallback reason=invalid_context")
+    except Exception:  # provider bugs must fail closed to E5 and must not leak exception bodies
+        logger.warning("pilot_wa stage=semantic_interpretation outcome=fallback reason=provider_failure")
+    return None
+
+
 def apply_reply(reply_id):
+    candidate = _semantic_reply_candidate(reply_id)
+    return _apply_reply_locked(reply_id, candidate)
+
+
+@transaction.atomic
+def _apply_reply_locked(reply_id, semantic_candidate=None):
     # Lock order is invitation, reply, session across both transport directions.
     invite_id = PilotWhatsAppIncoming.objects.values_list("invite_id", flat=True).get(pk=reply_id)
     invite = PilotWhatsAppInvite.objects.select_for_update().select_related("operator").get(pk=invite_id)
@@ -1320,7 +1383,7 @@ def apply_reply(reply_id):
                 return
             session.refresh_from_db()
             PilotWhatsAppOperationalEvent.objects.create(
-                consultation_id=session.consultation_id, kind="outbound_response_observed",
+                consultation_id=session.consultation_id, kind="outbound_response_observed", outbound=latest_prompt,
             )
             logger.info("pilot_wa stage=outbound_reconciliation outcome=interaction_observed "
                         "provider_receipt=uncertain correlation=%s", correlation)
@@ -1380,9 +1443,16 @@ def apply_reply(reply_id):
             )
             kind, override = "question", None
         else:
+            semantic_result = None
+            if (semantic_candidate and semantic_candidate["session_id"] == session.pk
+                    and semantic_candidate["revision"] == session.revision
+                    and semantic_candidate["question_id"] == session.current_question
+                    and semantic_candidate["answer_digest"] == hashlib.sha256(text.encode("utf-8")).hexdigest()):
+                semantic_result = semantic_candidate
             evaluated = interview.evaluate_response(
                 session.pk, actor=invite.operator, expected_revision=session.revision,
                 question_id=session.current_question, source_text=text, channel_incoming=reply,
+                semantic_result=semantic_result,
             )
             progress = evaluated.progress
             kind = "clarification" if evaluated.prompt_kind == "clarification" else "decision" if evaluated.prompt_kind == "decision" else "question"
@@ -1457,7 +1527,7 @@ def _dispatch_outbound(message_id, client):
                 attempt.save(update_fields=["state", "stage", "error_category", "failure_code", "completed_at"])
             if terminal:
                 PilotWhatsAppOperationalEvent.objects.create(
-                    consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
+                    consultation_id=item.invite.session.consultation_id, kind="delivery_attention", outbound=item,
                 )
             return
         receipt = client.send_text(item.invite.recipient, item.text)
@@ -1481,7 +1551,7 @@ def _dispatch_outbound(message_id, client):
             attempt.save(update_fields=["state", "stage", "status_code", "error_category",
                                         "failure_code", "completed_at"])
         PilotWhatsAppOperationalEvent.objects.create(
-            consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
+            consultation_id=item.invite.session.consultation_id, kind="delivery_attention", outbound=item,
         )
         logger.warning("pilot_wa stage=outbound outcome=error stage_code=%s category=%s http_status=%s correlation=%s",
                        error.stage, error.category, error.status, correlation)
@@ -1496,7 +1566,7 @@ def _dispatch_outbound(message_id, client):
             current.failure_code = "provider_recipient_unverified"
             current.save(update_fields=["state", "provider_message_id", "failure_code"])
             PilotWhatsAppOperationalEvent.objects.create(
-                consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
+                consultation_id=item.invite.session.consultation_id, kind="delivery_attention", outbound=current,
             )
             if attempt:
                 attempt.state, attempt.stage = "uncertain", "send"
@@ -1530,7 +1600,7 @@ def _dispatch_outbound(message_id, client):
             current.state, current.failure_code = "uncertain", "session_changed_after_send"
             current.save(update_fields=["state", "failure_code"])
             PilotWhatsAppOperationalEvent.objects.create(
-                consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
+                consultation_id=item.invite.session.consultation_id, kind="delivery_attention", outbound=current,
             )
             return
         if current.kind == "question" and session.question_state == "not_presented":
@@ -1541,7 +1611,7 @@ def _dispatch_outbound(message_id, client):
                 current.state, current.failure_code = "uncertain", "session_changed_after_send"
                 current.save(update_fields=["state", "failure_code"])
                 PilotWhatsAppOperationalEvent.objects.create(
-                    consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
+                    consultation_id=item.invite.session.consultation_id, kind="delivery_attention", outbound=current,
                 )
         elif current.kind == "clarification" and session.clarification_reservation == "reserved":
             try:
@@ -1551,7 +1621,7 @@ def _dispatch_outbound(message_id, client):
                 current.state, current.failure_code = "uncertain", "session_changed_after_send"
                 current.save(update_fields=["state", "failure_code"])
                 PilotWhatsAppOperationalEvent.objects.create(
-                    consultation_id=item.invite.session.consultation_id, kind="delivery_attention",
+                    consultation_id=item.invite.session.consultation_id, kind="delivery_attention", outbound=current,
                 )
 
 

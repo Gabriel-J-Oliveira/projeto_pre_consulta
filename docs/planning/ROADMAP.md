@@ -2044,3 +2044,44 @@ passou. O release `i1-9ed0898` foi construído do commit `9ed0898`, migration
 0023 aplicada após backup validado, e somente `web` e `worker` foram atualizados.
 Checks, drift, health checks e contagens pós-deploy passaram; veja
 `docs/deploy.md`. Nenhuma mensagem real foi enviada.
+
+## 38. Incremento 2 — interpretação conversacional por IA (em desenvolvimento)
+
+Branch local `feature/whatsapp-conversational-ai-i2`, criada em worktree
+separado sobre o HEAD `a69b3867bf5ecec5e70ebad19860fb60c25146c8` do PR #20. A PR #20
+e a branch I1 permanecem intactas. O incremento adiciona um adapter de chat
+provider-neutral, propostas de extração com evidência literal, aplicação
+condicional pelo motor E3/E5, proteção de esclarecimento repetido e correlação
+entre alerta e resposta posterior para remover somente avisos operacionais já
+resolvidos. Migration 0024 adiciona correlação opcional do outbound em eventos
+operacionais; não altera dados já existentes.
+
+E5 segue como fallback e a IA permanece desligada por padrão. Nenhum dos modelos
+pequenos ensaiados na VM de IA pode ser ativado: Qwen2.5 0,5B ficou em 7/29 ações
+corretas; Qwen3 1,7B em 6/29, com um avanço indevido; Qwen2.5 1,5B em 8/29.
+Este último não extraiu fatos nem resolveu a resposta natural fictícia da P2.
+Os detalhes e latências estão em `docs/ai/incremento-2.md`. Nenhuma mensagem real
+foi enviada.
+
+Os testes locais focados da camada e da regressão E9 passaram em SQLite
+temporário. `manage.py check`, `makemigrations --check --dry-run`, compilação
+Python, `git diff --check` e os 440 testes locais passaram (22 casos que exigem
+PostgreSQL foram ignorados nessa execução local). A CI da PR #21 executou a suíte
+com serviço `postgres:17` e passou no run
+[49315687933](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49315687933).
+A PR #21 está aberta como draft sobre `feature/whatsapp-automation-i1`; sem
+merge.
+
+A implantação versionada em homologação ainda não ocorreu. O acesso SSH à VM
+`preconsulta-app` expirou durante a preparação e não foi restabelecido; banco,
+serviços gerenciados, Evolution e sessão WhatsApp não foram alterados. Para
+executar a avaliação E6 existente, um runner contendo apenas fixtures fictícias
+foi copiado temporariamente para `/tmp` no host e no container `web`. A limpeza
+desse arquivo temporário depende do retorno do SSH; nenhuma aplicação ou
+configuração do container foi editada por essa cópia.
+
+Não há protocolo clínico aprovado para classificação automática de urgência ou
+sinais de alerta nos documentos disponíveis; essa capacidade não foi criada e
+depende de decisão/revisão clínica. A seleção de modelo aprovado também segue
+pendente. Não ligar semantic AI até benchmark E6 adequado, revisão e configuração
+explícita.
