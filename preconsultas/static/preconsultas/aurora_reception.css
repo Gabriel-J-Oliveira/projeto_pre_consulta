@@ -165,6 +165,8 @@ dialog#aurora-modal{width:min(620px,94vw);max-width:620px;max-height:90dvh;paddi
 .identity-complete,.identity-review-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px;margin-top:14px}
 .identity-complete label,.identity-review-form label{display:grid;gap:5px;font-size:12px;font-weight:600}
 .identity-complete input,.identity-review-form input:not([type=checkbox]){width:100%;padding:10px;border:1px solid #ccd9d0;border-radius:9px;background:#fffefa;color:#193b31;font:450 13px Inter,sans-serif}
+.modal-shell .test-contact-opt-in{display:flex;grid-template-columns:20px minmax(0,1fr);align-items:flex-start;gap:10px;padding:12px 13px;border:1px solid #c8ded0;border-radius:12px;background:#eff6ef;color:#234f40;line-height:1.55}
+.modal-shell .test-contact-opt-in input{width:18px;height:18px;margin:1px 0 0;accent-color:#12644e;flex:none}
 .identity-complete input:focus,.identity-review-form input:focus{outline:2px solid #11654f35;border-color:var(--g)}
 .identity-complete .identity-hint,.identity-complete button,.identity-complete .identity-error,.identity-review-form button,.identity-review-form .identity-error,.identity-review-form .identity-confirm{grid-column:1/-1}
 .identity-review{margin-top:12px}.identity-review>p{margin:8px 0;color:#53685f;font-size:12px;line-height:1.5}.identity-review code{overflow-wrap:anywhere;color:#185b49}

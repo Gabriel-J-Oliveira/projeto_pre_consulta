@@ -731,6 +731,53 @@ class PilotWhatsAppInvite(models.Model):
         indexes = [models.Index(fields=["state", "available_at"], name="pilot_wa_outbox_ready")]
 
 
+class AuroraAppointmentSubmission(models.Model):
+    """Idempotency record for a reception-created appointment request."""
+    request_key = models.UUIDField(unique=True)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                              related_name="aurora_appointment_submissions")
+    payload_digest = models.CharField(max_length=64)
+    consultation = models.OneToOneField(Consultation, null=True, blank=True, on_delete=models.PROTECT,
+                                        related_name="creation_submission")
+    invite = models.OneToOneField("PilotWhatsAppInvite", null=True, blank=True, on_delete=models.PROTECT,
+                                  related_name="aurora_submission")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class PilotWhatsAppTestContactAuthorization(models.Model):
+    """Operator-recorded authorization to invite one participant to a fictitious test."""
+    consultation = models.OneToOneField(Consultation, on_delete=models.PROTECT,
+                                        related_name="wa_test_contact_authorization")
+    patient = models.ForeignKey(Patient, on_delete=models.PROTECT,
+                                related_name="wa_test_contact_authorizations")
+    clinic = models.ForeignKey(Clinic, on_delete=models.PROTECT,
+                               related_name="wa_test_contact_authorizations")
+    instance = models.CharField(max_length=64)
+    authorized_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                     related_name="wa_test_contact_authorizations")
+    participant_authorized = models.BooleanField(default=False)
+    authorized_at = models.DateTimeField(default=timezone.now, editable=False)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(participant_authorized=True),
+                                               name="wa_test_contact_confirmed")]
+
+    def clean(self):
+        if (self.consultation_id and self.patient_id and self.clinic_id
+                and (self.consultation.patient_id != self.patient_id
+                     or self.consultation.clinic_id != self.clinic_id)):
+            raise ValidationError("A autorização deve corresponder à consulta, paciente e clínica.")
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("A autorização de teste é um registro imutável.")
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("A autorização de teste deve ser preservada.")
+
+
 class PilotWhatsAppDeliveryAttempt(models.Model):
     """Auditable metadata only; provider bodies and participant identifiers are excluded."""
 
@@ -796,7 +843,8 @@ class PilotWhatsAppIdentityBinding(models.Model):
     PROVENANCE_CHOICES = [("provider_pair", "Provider supplied PN/LID pair"),
                           ("operator_confirmed", "Legacy unverified operator assertion"),
                           ("independent_voice_call", "Independent voice challenge"),
-                          ("pilot_test_manual", "Manual test-only pilot link")]
+                          ("pilot_test_manual", "Manual test-only pilot link"),
+                          ("homologation_invite_code", "Homologation invitation code and channel reply")]
 
     instance = models.CharField(max_length=64)
     clinic = models.ForeignKey(Clinic, on_delete=models.PROTECT, related_name="whatsapp_identity_bindings")
@@ -907,6 +955,63 @@ class PilotWhatsAppTestIdentityLink(models.Model):
                                 name="pilot_wa_test_link_scope")]
 
 
+class PilotWhatsAppInvitationIdentityLink(models.Model):
+    """Auditable test-only proof-of-channel association from a unique invitation reply."""
+    event = models.ForeignKey(PilotWhatsAppQuarantinedEvent, on_delete=models.PROTECT,
+                              related_name="invitation_identity_links")
+    invite = models.ForeignKey(PilotWhatsAppInvite, on_delete=models.PROTECT,
+                               related_name="invitation_identity_links")
+    authorization = models.ForeignKey(PilotWhatsAppTestContactAuthorization, on_delete=models.PROTECT,
+                                      related_name="identity_links")
+    binding = models.ForeignKey(PilotWhatsAppIdentityBinding, on_delete=models.PROTECT,
+                                related_name="invitation_identity_links")
+    instance = models.CharField(max_length=64)
+    clinic = models.ForeignKey(Clinic, on_delete=models.PROTECT,
+                               related_name="whatsapp_invitation_identity_links")
+    patient = models.ForeignKey(Patient, on_delete=models.PROTECT,
+                                related_name="whatsapp_invitation_identity_links")
+    identity_digest = models.CharField(max_length=64)
+    identity_kind = models.CharField(max_length=8, choices=PilotWhatsAppIdentityBinding.KIND_CHOICES)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["event", "identity_digest"],
+                                                name="pilot_wa_invite_identity_event_unique")]
+        indexes = [models.Index(fields=["instance", "clinic", "created_at"],
+                                name="pilot_wa_invite_identity_scope")]
+
+    def clean(self):
+        if self.binding_id and (self.binding.instance != self.instance
+                                or self.binding.clinic_id != self.clinic_id
+                                or self.binding.patient_id != self.patient_id
+                                or self.binding.identity_digest != self.identity_digest
+                                or self.binding.identity_kind != self.identity_kind
+                                or self.binding.provenance != "homologation_invite_code"):
+            raise ValidationError("O vínculo de identidade não corresponde à auditoria.")
+        if self.event_id and self.event.instance != self.instance:
+            raise ValidationError("O evento não corresponde à instância do vínculo.")
+        if self.invite_id and (self.invite.instance != self.instance
+                               or self.invite.session.consultation.patient_id != self.patient_id
+                               or self.invite.session.consultation.clinic_id != self.clinic_id):
+            raise ValidationError("O convite não corresponde ao escopo do vínculo.")
+        if self.authorization_id and (
+                not self.authorization.participant_authorized
+                or self.authorization.instance != self.instance
+                or self.authorization.patient_id != self.patient_id
+                or self.authorization.clinic_id != self.clinic_id
+                or self.authorization.consultation_id != self.invite.session.consultation_id):
+            raise ValidationError("A autorização não corresponde ao convite e ao vínculo.")
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("A auditoria de associação deve ser preservada.")
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("A auditoria de associação deve ser preservada.")
+
+
 class PilotWhatsAppOutbound(models.Model):
     """Durable, idempotent question/clarification/recap delivery intent."""
     invite = models.ForeignKey(PilotWhatsAppInvite, on_delete=models.PROTECT, related_name="outbound_messages")
@@ -938,6 +1043,7 @@ class PilotWhatsAppOperationalEvent(models.Model):
         ("inbound_received", "Resposta recebida"), ("inbound_processed", "Resposta processada"),
         ("outbound_queued", "Próxima pergunta preparada"),
         ("outbound_accepted", "Mensagem aceita pelo provedor"),
+        ("outbound_response_observed", "Resposta posterior observada"),
     ]
     consultation = models.ForeignKey(Consultation, on_delete=models.PROTECT, related_name="pilot_wa_events")
     kind = models.CharField(max_length=32, choices=KIND_CHOICES)

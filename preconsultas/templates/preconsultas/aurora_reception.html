@@ -6,10 +6,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f4f5ef">
   <title>Lume Saúde — Central da Recepção</title>
-  <link rel="stylesheet" href="{% static 'preconsultas/aurora_reception.css' %}?v=20261214-test-link-1">
+  <link rel="stylesheet" href="{% static 'preconsultas/aurora_reception.css' %}?v=20261214-i1">
 </head>
 <body>
-<div class="wrap aurora-live" id="aurora" data-api="/recepcao/api/">
+<div class="wrap aurora-live" id="aurora" data-api="/recepcao/api/" data-wa-test-automation="{{ test_automation_enabled|yesno:'true,false' }}">
   <header class="app-header">
     <a class="brand" href="/recepcao/" aria-label="Lume Saúde — início"><svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M20 18C8 16 7 5 11 2c8 0 12 6 9 16Z"/><path d="M22 20c2-12 13-13 16-9 0 8-6 12-16 9Z"/><path d="M20 22c12 2 13 13 9 16-8 0-12-6-9-16Z"/><path d="M18 20C16 32 5 33 2 29c0-8 6-12 16-9Z"/></svg><span>Lume<small>SAÚDE</small></span></a>
     <nav class="switch" aria-label="Navegação principal">
@@ -57,6 +57,6 @@
 <div class="sr-only" aria-live="polite" id="announcer"></div>
 <form hidden>{% csrf_token %}</form>
 <script defer src="{% static 'preconsultas/aurora_phone.js' %}?v=20261213-1"></script>
-<script defer src="{% static 'preconsultas/aurora_reception.js' %}"></script>
+<script defer src="{% static 'preconsultas/aurora_reception.js' %}?v=20261214-i1"></script>
 <script defer src="{% static 'preconsultas/aurora_identity_verification.js' %}?v=20261214-test-link-1"></script>
 </body></html>

@@ -1105,3 +1105,40 @@ durante a implantação. Os registros existentes foram preservados (10 pacientes
 10 consultas, 3 entrevistas, 2 documentos e 4 contas). Após o ensaio, desligue o
 atalho no overlay e volte `E2_DEPLOYMENT_ENV` para `production`, recriando apenas
 `web` e `worker`; mantenha a auditoria.
+
+### Automação do convite de teste no agendamento Aurora
+
+O envio automático é um opt-in separado por novo agendamento, disponível somente
+com `E2_DEPLOYMENT_ENV=homologation` e
+`E2_WA_TEST_AUTOMATION_ENABLED=true`. Os padrões são `development` e `false`.
+Ambos precisam chegar ao processo como `PRECONSULTA_DEPLOYMENT_ENV` e
+`PILOT_WA_TEST_AUTOMATION_ENABLED`; a aplicação não oferece essa ação em
+produção mesmo que o booleano seja ligado. Não habilite essa opção em ambientes
+com pacientes reais.
+
+Na Central da Recepção, ao criar um novo agendamento completo, o operador pode
+marcar a confirmação de participação fictícia e autorização de convite para
+aquele atendimento. A aplicação grava a autorização imutável, inicia ou reutiliza
+a entrevista/convite pelas funções E3/E9 existentes e enfileira o ID da intenção
+em Celery somente após o commit. A chave idempotente protege duplo envio e
+repetição da mesma requisição; o claim no banco impede dispatch repetido pelo
+worker. Salvar um cadastro isolado, deixar a opção desmarcada ou editar/reagendar
+uma consulta não dispara convite. O beat existente continua sendo recuperação da
+fila em caso de indisponibilidade transitória do broker.
+
+O ACEITO automático para PN/LID de comprimento não canônico é igualmente restrito
+ao mesmo gate e requer código temporário válido, convite único, destinatário e
+consulta compatíveis, contato explicitamente autorizado, instância correta,
+clínica do médico e horário coerente. O PN recebido é armazenado como identidade
+exata; não se insere ou remove nono dígito. Conflitos e ambiguidades deixam o
+evento na quarentena privada. Esse atalho expressa posse do canal convidado no
+ensaio fictício, não titularidade legal do número nem política adequada a
+produção. O fluxo independente de verificação permanece disponível.
+
+Para atualização, use a imagem versionada e backup previstos neste guia; aplique
+a migration aditiva 0023 antes de recriar apenas `web` e `worker` com `--no-deps`.
+Confirme `showmigrations`, `manage.py check`, saúde do Celery e Evolution. Não
+execute a suíte contra o banco compartilhado. Nenhuma configuração da Evolution,
+sessão WhatsApp, banco de dados ou volume precisa ser recriada para esta mudança.
+Após o piloto, defina `E2_WA_TEST_AUTOMATION_ENABLED=false` e recrie somente
+`web`/`worker` para remover a opção da Aurora.

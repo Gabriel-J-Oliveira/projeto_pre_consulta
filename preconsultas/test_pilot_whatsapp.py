@@ -12,7 +12,8 @@ from django.utils import timezone
 from . import whatsapp
 from .models import (InterviewEvent, PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming,
                      PilotWhatsAppInvite, PilotWhatsAppQuarantinedEvent,
-                     PilotWhatsAppIdentityProof, PilotWhatsAppTestIdentityLink)
+                     PilotWhatsAppIdentityProof, PilotWhatsAppTestIdentityLink,
+                     PilotWhatsAppTestContactAuthorization, PilotWhatsAppInvitationIdentityLink)
 from .test_interview import DemoActors
 from .whatsapp_evolution import EvolutionClient, EvolutionConfig, SendReceipt, TransportError
 from .whatsapp_identity import event_digest, identities_from_key, identity_digest
@@ -489,6 +490,91 @@ class PilotWhatsAppTests(DemoActors, TestCase):
             self.assertEqual(duplicate.status_code, 409)
             self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
             self.assertEqual(status.json()["events"][0]["current_stage"], "P1")
+
+    def test_homologation_invite_code_reconciles_original_uncertain_acceptance_and_reuses_identity(self):
+        event = self._create_uncertain_quarantined_acceptance("IN-HOMOLOGATION-AUTO")
+        PilotWhatsAppTestContactAuthorization.objects.create(
+            consultation=self.case, patient=self.case.patient, clinic=self.clinic,
+            instance=CONFIG.instance, authorized_by=self.reception_user, participant_authorized=True,
+        )
+        payload = self.event(id="IN-HOMOLOGATION-AUTO")
+        payload["data"]["key"].update({
+            "remoteJid": "551199000101@s.whatsapp.net", "remoteJidAlt": None,
+        })
+        session_count = self.case.interviews.count()
+        invite_count = PilotWhatsAppInvite.objects.count()
+        env = {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
+               "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}
+        with patch.dict(os.environ, env, clear=False):
+            response = self.post(payload)
+            event.refresh_from_db()
+            self.assertEqual(response.json(), {"status": "recorded"})
+            self.assertEqual(event.state, "reprocessed")
+            self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
+            self.assertEqual(PilotWhatsAppInvitationIdentityLink.objects.filter(event=event).count(), 1)
+            binding = PilotWhatsAppIdentityBinding.objects.get(instance=CONFIG.instance)
+            self.assertEqual((binding.identity_kind, binding.provenance, binding.patient_id),
+                             ("pn", "homologation_invite_code", self.case.patient_id))
+            self.assertEqual(self.case.interviews.count(), session_count)
+            self.assertEqual(PilotWhatsAppInvite.objects.count(), invite_count)
+            whatsapp.drain(self.fake)
+            self.assertEqual(self.snapshot()["current_question"], "P1")
+            self.fake.send_text.assert_called_once()
+            answer = self.event(decision="", id="IN-HOMOLOGATION-P1")
+            answer["data"]["key"].update({
+                "remoteJid": "551199000101@s.whatsapp.net", "remoteJidAlt": None,
+            })
+            answer["data"]["message"] = {"conversation": "Dor fictícia no joelho."}
+            self.assertEqual(self.post(answer).json(), {"status": "recorded"})
+            whatsapp.drain(self.fake)
+            self.assertEqual(self.snapshot()["current_question"], "P2")
+            self.assertEqual(self.fake.send_text.call_count, 2)
+            duplicate = self.post(payload)
+            self.assertEqual(duplicate.json(), {"status": "duplicate"})
+            self.assertEqual(PilotWhatsAppIncoming.objects.count(), 2)
+            self.assertEqual(self.case.interviews.count(), session_count)
+            self.assertEqual(PilotWhatsAppInvite.objects.count(), invite_count)
+
+    def test_homologation_identity_automation_is_closed_outside_homologation(self):
+        event = self._create_uncertain_quarantined_acceptance("IN-HOMOLOGATION-OFF")
+        PilotWhatsAppTestContactAuthorization.objects.create(
+            consultation=self.case, patient=self.case.patient, clinic=self.clinic,
+            instance=CONFIG.instance, authorized_by=self.reception_user, participant_authorized=True,
+        )
+        payload = self.event(id="IN-HOMOLOGATION-OFF")
+        payload["data"]["key"].update({"remoteJid": "551199000101@s.whatsapp.net", "remoteJidAlt": None})
+        with patch.dict(os.environ, {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
+                                     "PRECONSULTA_DEPLOYMENT_ENV": "production"}, clear=False):
+            self.post(payload)
+        event.refresh_from_db()
+        self.assertEqual(event.state, "pending")
+        self.assertFalse(PilotWhatsAppIdentityBinding.objects.exists())
+        self.assertFalse(PilotWhatsAppInvitationIdentityLink.objects.exists())
+        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
+
+    def test_homologation_identity_conflict_keeps_original_event_quarantined(self):
+        event = self._create_uncertain_quarantined_acceptance("IN-HOMOLOGATION-CONFLICT")
+        PilotWhatsAppTestContactAuthorization.objects.create(
+            consultation=self.case, patient=self.case.patient, clinic=self.clinic,
+            instance=CONFIG.instance, authorized_by=self.reception_user, participant_authorized=True,
+        )
+        payload = self.event(id="IN-HOMOLOGATION-CONFLICT")
+        payload["data"]["key"].update({"remoteJid": "551199000101@s.whatsapp.net", "remoteJidAlt": None})
+        identity = identities_from_key(payload["data"]["key"])[0]
+        other_patient = type(self.case.patient).objects.create(name="Outro paciente de teste")
+        PilotWhatsAppIdentityBinding.objects.create(
+            instance=CONFIG.instance, clinic=self.clinic, patient=other_patient,
+            identity_kind="pn", identity_digest=identity_digest(CONFIG.instance, identity),
+            provenance="provider_pair",
+        )
+        with patch.dict(os.environ, {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
+                                     "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}, clear=False):
+            self.post(payload)
+        event.refresh_from_db()
+        self.assertEqual(event.state, "pending")
+        self.assertEqual(PilotWhatsAppIdentityBinding.objects.count(), 1)
+        self.assertFalse(PilotWhatsAppInvitationIdentityLink.objects.exists())
+        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
 
     def test_manual_link_rejects_conflicting_identity_and_mismatched_patient(self):
         from django.urls import reverse
