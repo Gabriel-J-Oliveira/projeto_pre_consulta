@@ -1751,3 +1751,61 @@ normalizada, logo esse percurso ainda não está operacional para o JID observad
 O teste sintético isolado (45 testes PostgreSQL) e os checks foram executados na
 árvore de código implantada; o código funcional dessa branch coincide com a imagem
 `preconsulta-e2-app:e92e9ca` utilizada na validação. Não houve CI remoto ainda.
+
+#### Diagnóstico e correção de identidade PN/LID — em andamento
+
+Branch de trabalho: `fix/whatsapp-e4-acceptance`, sobre a base remota
+`feature/aurora-functional-integration` (`999b868`). PR #19 permanece rascunho,
+dependente da PR #18 (e, por cadeia, #17 e #16); sem merge. A CI desta correção
+ainda depende da publicação dos novos commits.
+
+A leitura do código confirmou a hipótese de rejeição: `phone_jid()` só retornava
+PN após validação de telefone canônico. Um PN brasileiro de 12 dígitos com o nono
+dígito ausente não satisfaz o formato móvel aceito e era tratado como
+`sender_unresolved`. A validação da resposta de `sendText` também comparava o PN
+extraído ao E.164 e podia transformar um ID de mensagem válido com JID alternativo
+em `invalid_provider_response`. Isso explica a possibilidade técnica, mas o corpo
+da resposta original não foi guardado; não prova qual condição causou a tentativa
+histórica nem se aquela mensagem foi entregue.
+
+Auditoria somente de leitura na VM encontrou 0 mensagens e 0 contatos na persistência
+Evolution; a instância não conserva o corpo do `MESSAGES_UPSERT` antigo. A cache
+`IsOnWhatsapp` tinha 990 entradas. Em uma única entrada, comparada em memória com o
+telefone canônico do atendimento, `remoteJid` era PN com parte numérica de 12
+dígitos; as opções incluíam tanto a forma de 12 como a forma canônica de 13 dígitos,
+com diferença somente pelo nono dígito. A coluna LID dessa entrada não continha um
+identificador. A tabela `Session` guardava um registro com identificadores LID e PN
+de comprimentos distintos, mas não continha o telefone do atendimento, o candidato
+de 12 dígitos ou uma chave `lid-mapping` legível que associasse esses valores.
+Logo, há evidência direta da variante truncada na cache Evolution, mas não de um
+vínculo PN/LID da `signalRepository.lidMapping` para o remetente da captura. A
+captura de 19:01 não reteve o identificador exato; nenhum valor foi exposto.
+
+A issue Evolution #2687 descreve o mesmo padrão de nono dígito perdido em uma
+cache LID/PN, e o commit upstream associado reescreve variantes de número. Essa
+heurística não foi copiada: o fluxo local mantém telefone E.164, PN e LID separados,
+aceita somente PN exato ou par PN/LID verificado, e nunca deduz identidade pela
+edição de dígitos ou pelo código de convite isolado. A migração 0019 é aditiva e
+cria vínculos HMAC escopados por instância/clínica e quarentena cifrada com TTL de
+24 horas; o worker limpa a quarentena a cada cinco minutos e só um serviço interno
+com confirmação independente reprocessa evento após criar o vínculo auditado.
+Envios com ID de provedor mas identidade alternativa não confirmada permanecem
+`uncertain`; nenhum estado significa entrega.
+
+Validação local executada em Python 3.14.4 com SQLite temporário: `manage.py
+check` passou, `makemigrations --check --dry-run` não encontrou drift, 408 testes
+passaram e 22 testes que exigem recursos PostgreSQL foram ignorados pelo backend
+SQLite. Os 40 testes direcionados a telefones/E4 passaram. A suíte PostgreSQL 17
+e os casos de concorrência ainda dependem de execução real da CI da PR #19; não
+serão descritos como aprovados antes do resultado do GitHub. A análise adicional
+permite `senderPn`/`remoteJidAlt` quando o `remoteJid` direto não é interpretável,
+mas põe a mensagem em quarentena se campos PN trouxerem identidades canônicas
+conflitantes. Não há reparo de dígitos.
+
+Ainda não houve implantação desta migração nem do código novo na VM. Não houve
+envio, reinício da Evolution, alteração do banco compartilhado ou criação de nova
+sessão WhatsApp. A validação real segue limitada porque o evento anterior não foi
+preservado; nenhum novo ACEITO foi solicitado. Próximos gates: CI PostgreSQL 17,
+revisão do diff/PR e implantação controlada apenas de web/worker com backup e
+migração aditiva, sem tocar na Evolution. Só então telemetria ficará ativa no
+ambiente compartilhado.

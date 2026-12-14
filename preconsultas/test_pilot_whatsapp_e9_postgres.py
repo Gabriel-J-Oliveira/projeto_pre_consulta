@@ -13,7 +13,8 @@ from django.utils import timezone
 
 from . import whatsapp
 from .models import (InterviewEvent, InterviewSession, PilotWhatsAppDeliveryAttempt,
-                     PilotWhatsAppIncoming, PilotWhatsAppInvite, PilotWhatsAppOutbound)
+                     PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming, PilotWhatsAppInvite,
+                     PilotWhatsAppOutbound, PilotWhatsAppQuarantinedEvent)
 from .test_interview import DemoActors
 from .test_pilot_whatsapp import CONFIG, PATH, RECIPIENT
 from .whatsapp_evolution import EvolutionClient, TransportError
@@ -116,6 +117,77 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
         self.assertEqual(InterviewEvent.objects.filter(session=session, kind="accepted").count(), 1)
         self.assertEqual(PilotWhatsAppOutbound.objects.filter(invite=invite).count(), 1)
         client.send_text.assert_called_once()
+
+    @skipUnlessDBFeature("has_select_for_update")
+    def test_unresolved_brazilian_pn_quarantine_verification_then_celery_applies_p0_once(self):
+        self.case.patient.phone = RECIPIENT
+        self.case.patient.save(update_fields=["phone"])
+        client = Mock(spec=EvolutionClient)
+        client.config = CONFIG
+        client.state.return_value = "open"
+        client.send_invite.side_effect = TransportError("provider_http_error", 400,
+                                                        category="provider_http_error", stage="send")
+        client.send_text.return_value = "FAKE-P1-OUTBOUND"
+        invite_id = whatsapp.queue_invite(
+            self.current.session_id, actor=self.reception_user,
+            expected_revision=self.current.revision, recipient=RECIPIENT, config=CONFIG,
+        )
+        whatsapp.drain(client)
+        invite = PilotWhatsAppInvite.objects.get(pk=invite_id)
+        self.assertEqual(invite.state, "uncertain")
+
+        payload = {
+            "event": "messages.upsert", "instance": CONFIG.instance,
+            "data": {"key": {"id": "PG-QUARANTINE-IN", "fromMe": False,
+                               "remoteJid": "551199000101@s.whatsapp.net"},
+                     "message": {"conversation": f"ACEITO {invite.reply_code}"},
+                     "messageTimestamp": int(timezone.now().timestamp())},
+        }
+        client_http = Client()
+        headers = {"X-Pilot-Webhook-Secret": CONFIG.webhook_secret}
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            quarantined_response = client_http.post(
+                PATH, json.dumps(payload), content_type="application/json", headers=headers,
+            )
+        self.assertEqual(quarantined_response.status_code, 202)
+        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
+        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
+
+        self.assertEqual(whatsapp.verify_and_reprocess_quarantined_event(
+            quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
+            clinic_id=self.clinic.pk, confirmation_method="independent_contact",
+        ), "recorded")
+        self.assertEqual(PilotWhatsAppIdentityBinding.objects.get().provenance, "operator_confirmed")
+        incoming = PilotWhatsAppIncoming.objects.get(invite=invite)
+
+        from celery.contrib.testing.worker import start_worker
+        with patch.dict(os.environ, {"CELERY_BROKER_URL": "memory://"}):
+            celery_worker = importlib.import_module("infra.e2.worker")
+        app = celery_worker.app
+        app.conf.update(broker_url="memory://", result_backend="cache+memory://",
+                        task_always_eager=False, task_default_queue="celery")
+        with (patch("preconsultas.whatsapp.EvolutionConfig.load", return_value=CONFIG),
+              patch("preconsultas.whatsapp.EvolutionClient", return_value=client),
+              start_worker(app, pool="solo", perform_ping_check=False)):
+            celery_worker.drain_whatsapp.apply_async()
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                incoming.refresh_from_db()
+                invite.refresh_from_db()
+                session = InterviewSession.objects.get(pk=invite.session_id)
+                outbound = PilotWhatsAppOutbound.objects.filter(invite=invite).first()
+                if incoming.state == "applied" and session.current_question == "P1" and outbound:
+                    break
+                time.sleep(0.05)
+        incoming.refresh_from_db()
+        session = InterviewSession.objects.get(pk=invite.session_id)
+        outbound = PilotWhatsAppOutbound.objects.get(invite=invite)
+        self.assertEqual((incoming.state, invite.state), ("applied", "accepted"))
+        self.assertEqual((session.state, session.current_question), ("in_progress", "P1"))
+        self.assertEqual((outbound.kind, outbound.question_id, outbound.state), ("question", "P1", "accepted"))
+        self.assertEqual(PilotWhatsAppIncoming.objects.filter(invite=invite).count(), 1)
+        self.assertEqual(PilotWhatsAppOutbound.objects.filter(invite=invite).count(), 1)
+        self.assertEqual(InterviewEvent.objects.filter(session=session, kind="accepted").count(), 1)
 
     @skipUnlessDBFeature("has_select_for_update")
     def test_concurrent_webhook_and_worker_replay_apply_once(self):

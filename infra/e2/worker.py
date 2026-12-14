@@ -27,6 +27,11 @@ if os.environ.get("PILOT_WA_ENABLED") == "1":
         "schedule": 3.0,
         "options": {"expires": 5},
     }
+    app.conf.beat_schedule["expire-whatsapp-identity-quarantine"] = {
+        "task": "pilot.whatsapp.quarantine.expire",
+        "schedule": 300.0,
+        "options": {"expires": 300},
+    }
 
 
 @app.task(name="pilot.whatsapp.drain")
@@ -34,6 +39,13 @@ def drain_whatsapp():
     from preconsultas.whatsapp import drain
 
     drain()
+
+
+@app.task(name="pilot.whatsapp.quarantine.expire")
+def expire_whatsapp_identity_quarantine():
+    from preconsultas.whatsapp import expire_quarantined_events
+
+    expire_quarantined_events()
 
 
 @app.task(name="pilot.documents.drain", time_limit=DEADLINE_SECONDS + 15)

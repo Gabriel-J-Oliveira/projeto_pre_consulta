@@ -853,3 +853,51 @@ O perfil `recepcao.demo` está ativo e vinculado a uma clínica demonstrativa; a
 senha existente não foi modificada nem documentada. Cadastro e agendamento não
 enviam convite. Consultas canceladas são bloqueadas no serviço antes de iniciar
 novo convite E9; entrevistas ativas não são alteradas automaticamente.
+
+#### Identidade PN/LID, quarentena e resposta de envio
+
+Telefone do paciente permanece em dígitos E.164; PN JID e LID são identidades
+distintas. `remoteJid`, `remoteJidAlt` e `senderPn` são interpretados como
+identidades tipadas. Um PN sem telefone canônico validado (incluindo PN brasileiro
+de 12 dígitos) não é reparado por inserção/remoção do nono dígito. A associação
+normal exige igualdade exata com o telefone do convite. Um LID exige mapeamento
+PN/LID do provedor cujo PN canônico corresponda exatamente ao paciente, ou um
+vínculo criado por serviço interno após confirmação independente por ator
+autorizado. O código do convite não identifica o remetente sozinho; toda busca
+também restringe instância, paciente e clínica.
+
+`PilotWhatsAppIdentityBinding` guarda somente digest HMAC da identidade, paciente,
+clínica, instância, proveniência, autor e momento de verificação. Não guarda JID
+ou telefone bruto. Eventos autenticados sem identidade resolvida entram em
+`PilotWhatsAppQuarantinedEvent`: payload mínimo cifrado com Fernet derivada de
+`DJANGO_SECRET_KEY`, deduplicado por digest HMAC e removido em 24 horas. O Celery
+agenda a limpeza a cada cinco minutos. O serviço interno
+`verify_and_reprocess_quarantined_event` exige usuário autorizado, paciente,
+clínica e confirmação independente além do código; guarda auditoria e reprocessa
+o mesmo evento/inbox. A quarentena e os vínculos não são registrados no Admin nem
+retornados à recepção. Se `DJANGO_SECRET_KEY` for trocada antes do TTL, eventos
+pendentes deixam de ser decifráveis e expiram normalmente.
+
+O `sendText` é considerado aceito pelo provedor apenas com `fromMe` e ID de
+mensagem válidos. A resposta pode apresentar PN/LID alternativo: a tentativa fica
+aceita somente quando há PN canônico exato, ou par alternativo PN/LID exato para
+o destinatário solicitado. Um ID válido sem identidade confirmada é preservado
+como `uncertain`, com representação categórica, sem afirmar entrega e sem retry
+automático. Essa distinção não envia mensagens reais durante testes.
+
+A migração aditiva `0019_whatsapp_identity_quarantine` cria os vínculos e a
+quarentena e acrescenta somente um campo categórico ao histórico de tentativas;
+não tem backfill nem altera mensagens, pacientes, convites ou sessões. A nova
+dependência `cryptography` é usada somente para cifrar a quarentena. Em branch de
+homologação, aplique `0019` apenas depois dos checks/CI PostgreSQL 17, backup e
+revisão da migration. Atualize `web` e `worker` sem dependências para a Evolution;
+não reinicie Evolution, não altere pareamento e não limpe seus volumes.
+
+A hipótese do nono dígito foi observada na tabela `IsOnWhatsapp` da Evolution
+2.3.7: a cache tem um PN JID de 12 dígitos e opções com as formas de 12 e 13
+dígitos que diferem somente pelo nono dígito. Isso é proveniência da cache
+`IsOnWhatsapp`, não prova de um mapeamento `signalRepository.lidMapping` nem prova
+do JID exato do evento antigo. A tabela `Message` não retinha mensagens e a
+resposta de 19:01 só deixou indicadores sanitizados; não é possível reconstruir
+essa tentativa nem inferir entrega. Não aplique o patch upstream que insere ou
+remove o nono dígito como heurística automática.

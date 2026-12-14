@@ -7,6 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .phone_numbers import PhoneNumberError, normalize_phone
+from .whatsapp_identity import identities_from_key
 
 
 class TransportError(Exception):
@@ -17,6 +18,14 @@ class TransportError(Exception):
         self.category = category or code
         self.stage = stage
         super().__init__(code)
+
+
+@dataclass(frozen=True)
+class SendReceipt:
+    """Provider acceptance is distinct from delivery and recipient resolution."""
+    message_id: str
+    recipient_identity: str
+    recipient_verified: bool
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -139,43 +148,27 @@ class EvolutionClient:
         key = result.get("key") if isinstance(result, dict) else None
         message_id = key.get("id") if isinstance(key, dict) else None
         if (not isinstance(key, dict) or key.get("fromMe") is not True
-                or phone_jid(key) != recipient or not valid_message_id(message_id)):
+                or not valid_message_id(message_id)):
             raise TransportError("invalid_provider_response", category="invalid_provider_response", stage="send")
-        return message_id
+        identities = identities_from_key(key)
+        exact = next((item for item in identities if item.kind == "pn" and item.phone == recipient), None)
+        if exact:
+            representation = ("paired_pn" if any(item.kind == "lid" for item in identities)
+                              or exact.field != "remoteJid" else "exact_pn")
+            return SendReceipt(message_id, representation, True)
+        if any(item.kind == "lid" for item in identities):
+            return SendReceipt(message_id, "lid_unresolved", False)
+        if any(item.kind == "pn" for item in identities):
+            return SendReceipt(message_id, "pn_mismatch_or_noncanonical", False)
+        return SendReceipt(message_id, "provider_id_only", False)
 
 
 def phone_jid(key):
-    """Resolve a validated phone JID, including Baileys' PN fallback fields."""
-    raw = key.get("remoteJid")
-    if not isinstance(raw, str):
+    """Return only a valid canonical PN; LIDs and ambiguous PN shapes stay distinct."""
+    primary = key.get("remoteJid") if isinstance(key, dict) else None
+    if isinstance(primary, str) and primary.endswith(("@g.us", "@broadcast", "@newsletter")):
         return None
-    if re.fullmatch(r"[0-9]+@lid", raw):
-        candidates = [key.get("remoteJidAlt"), key.get("senderPn")]
-    elif raw.endswith("@s.whatsapp.net"):
-        candidates = [raw, key.get("remoteJidAlt"), key.get("senderPn")]
-    else:
-        return None
-    for candidate in candidates:
-        if not isinstance(candidate, str):
-            continue
-        # Baileys may append a device identifier to a phone JID. Keep the
-        # account number separate and discard only that syntactic suffix.
-        match = re.fullmatch(r"([1-9][0-9]{7,14})(?::[0-9]+)?@s\.whatsapp\.net", candidate)
-        if not match:
-            continue
-        try:
-            return normalize_phone("+" + match.group(1))
-        except PhoneNumberError:
-            # Some Baileys events expose a Brazilian PN JID without the 55
-            # country code. Parse only standard national BR lengths through
-            # phonenumbers; receive_webhook still requires an exact invite match.
-            if len(match.group(1)) in {10, 11}:
-                try:
-                    return normalize_phone(match.group(1), default_region="BR")
-                except PhoneNumberError:
-                    pass
-            continue
-    return None
+    return next((identity.phone for identity in identities_from_key(key) if identity.phone), None)
 
 
 def valid_message_id(value):

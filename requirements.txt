@@ -2,3 +2,4 @@ Django==6.1.1
 python-dotenv==1.2.3
 psycopg[binary]==3.3.6
 phonenumbers==9.0.45
+cryptography==51.0.1

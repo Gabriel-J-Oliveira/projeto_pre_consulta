@@ -962,3 +962,20 @@ Detalhes dos endpoints, migração, limites de privacidade e operação estão n
 [deploy §20](../deploy.md#20-central-da-recepção-aurora-funcional). O estado e os
 resultados verificados ficam em [ROADMAP](ROADMAP.md). Implementação em branch
 dependente E9 não significa integração/implantação na VM compartilhada.
+
+## 32. Identidade WhatsApp PN/LID e quarentena
+
+Telefone E.164, PN JID (`@s.whatsapp.net`) e LID (`@lid`) são identidades
+distintas. Um PN de 12 dígitos que não passe na validação do contato não é
+convertido ao telefone canônico por inserção/remoção do nono dígito. A associação
+normal exige PN canônico exato; a alternativa LID exige par PN/LID do provedor que
+coincida exatamente com o paciente e o convite, ou um vínculo verificado por
+confirmação independente. O código de convite, sozinho, nunca identifica o
+remetente. Vínculos incluem instância e clínica.
+
+Eventos autenticados sem remetente resolvido entram em quarentena privada. O
+payload mínimo fica cifrado por até 24 horas; deduplicação usa HMAC e o worker
+limpa eventos expirados a cada cinco minutos. Só após verificação explícita por
+usuário autorizado o serviço associa o vínculo e reprocessa o evento. A quarentena
+não é exposta à recepção nem ao Admin. Detalhes e limitações operacionais estão em
+[deploy §19](../deploy.md#19-entrevista-pelo-whatsapp--e9) e no [ROADMAP](ROADMAP.md).

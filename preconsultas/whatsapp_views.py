@@ -43,7 +43,7 @@ def pilot_whatsapp_webhook(request):
         logger.warning("pilot_wa stage=webhook_parser outcome=rejected reason=invalid_event")
         return JsonResponse({"status": "invalid_event"}, status=400)
     # Acknowledge the persisted result. Reprocessing a conflicting ID cannot change it.
-    return JsonResponse({"status": result}, status=202 if result == "recorded" else 200)
+    return JsonResponse({"status": result}, status=202 if result in {"recorded", "quarantined"} else 200)
 
 
 @login_required

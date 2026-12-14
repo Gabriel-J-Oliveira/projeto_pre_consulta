@@ -2,7 +2,8 @@ from django.test import SimpleTestCase
 
 from .phone_numbers import PhoneNumberError, format_phone, normalize_phone
 from .whatsapp import _safe_jid_indicators, normalize_recipient
-from .whatsapp_evolution import phone_jid
+from .whatsapp_evolution import EvolutionClient, EvolutionConfig, SendReceipt, phone_jid
+from .whatsapp_identity import identities_from_key, parse_provider_identity
 
 
 class PhoneNormalizationTests(SimpleTestCase):
@@ -37,6 +38,44 @@ class PhoneNormalizationTests(SimpleTestCase):
         self.assertEqual(phone_jid({"remoteJid": "123456789012345@s.whatsapp.net",
                                     "remoteJidAlt": "5511999000101:3@s.whatsapp.net"}), "5511999000101")
         self.assertIsNone(phone_jid({"remoteJid": "123@g.us", "remoteJidAlt": "5511999000101@s.whatsapp.net"}))
+
+    def test_pn_identity_keeps_twelve_digit_brazilian_jid_unresolved(self):
+        identity = parse_provider_identity("551199000101@s.whatsapp.net", "remoteJid")
+        self.assertEqual(identity.kind, "pn")
+        self.assertIsNone(identity.phone)
+        self.assertEqual(identity.value, "551199000101@s.whatsapp.net")
+
+    def test_thirteen_digit_pn_and_alternate_fields_use_exact_canonical_phone(self):
+        primary = identities_from_key({"remoteJid": "5511999000101@s.whatsapp.net"})
+        self.assertEqual(primary[0].phone, "5511999000101")
+        paired = identities_from_key({"remoteJid": "123456789@lid",
+                                       "remoteJidAlt": "5511999000101@s.whatsapp.net"})
+        self.assertEqual([(item.kind, item.field, item.phone) for item in paired], [
+            ("lid", "remoteJid", None), ("pn", "remoteJidAlt", "5511999000101"),
+        ])
+
+    def test_usable_pn_in_sender_pn_is_not_discarded_when_remote_jid_is_unparseable(self):
+        self.assertEqual(phone_jid({
+            "remoteJid": "opaque-provider-value",
+            "remoteJidAlt": None,
+            "senderPn": "5511999000101@s.whatsapp.net",
+        }), "5511999000101")
+
+    def test_jid_with_missing_ninth_digit_is_not_heuristically_repaired(self):
+        missing_ninth = "551199000101"
+        canonical = "5511999000101"
+        identity = parse_provider_identity(missing_ninth + "@s.whatsapp.net", "remoteJid")
+        self.assertIsNone(identity.phone)
+        self.assertNotEqual(missing_ninth, canonical)
+        self.assertIsNone(phone_jid({"remoteJid": missing_ninth + "@s.whatsapp.net"}))
+
+    def test_send_response_accepts_provider_id_but_marks_unmapped_jid_unverified(self):
+        client = EvolutionClient(EvolutionConfig("preconsulta-piloto-e4", "a" * 64, "b" * 64))
+        result = {"key": {"remoteJid": "551199000101@s.whatsapp.net", "fromMe": True, "id": "OUT-12"}}
+        from unittest.mock import patch
+        with patch.object(client, "_request", return_value=result):
+            receipt = client.send_text("5511999000101", "mensagem fictícia")
+        self.assertEqual(receipt, SendReceipt("OUT-12", "pn_mismatch_or_noncanonical", False))
 
     def test_sender_pn_is_used_only_after_invalid_phone_jids(self):
         key = {
