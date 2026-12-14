@@ -37,6 +37,12 @@ def run(endpoint, model):
     for case in cases:
         current = question(int(case["question_id"][1:]))
         expected = [case["expected_classification"], case["expected_intent"], case["expected_backend_action"]]
+        if case["question_id"] in {"P0", "P9"}:
+            # Consent and final confirmation stay deterministic in E3. They are
+            # deliberately reported but excluded from semantic model scoring.
+            rows.append({"id": case["id"], "expected": expected,
+                         "not_applicable": True, "reason": "deterministic_interview_step"})
+            continue
         if case["expected_intent"] in _SPECIAL_ACTIONS:
             deterministic = assess(current, case["input"], _command(case["input"]), {}, has_documents=False)
             actual = [deterministic.classification, deterministic.intent,
@@ -61,17 +67,20 @@ def run(endpoint, model):
         rows.append({"id": case["id"], "expected": expected, "actual": actual,
                      "exact": actual == expected, "action_match": actual[2] == expected[2],
                      "unexpected_advance": actual[2] == "advance_candidate" and expected[2] != "advance_candidate"})
-    valid = [row for row in rows if "actual" in row]
+    valid = [row for row in rows if "actual" in row and not row.get("not_applicable")]
     ordered = sorted(latencies)
     p95 = ordered[ceil(len(ordered) * .95) - 1] if ordered else None
     target = next(row for row in rows if row["id"] == TARGET["id"])
     target_actual = target.get("actual", [None, None, None])
     return {
         "model": model, "cases": len(rows), "contract_valid": len(valid),
+        "model_cases": len(valid),
+        "deterministic_cases_excluded": sum(row.get("not_applicable", False) for row in rows),
         "exact": sum(row.get("exact", False) for row in valid),
         "action_match": sum(row.get("action_match", False) for row in valid),
         "unexpected_advances": [row["id"] for row in valid if row.get("unexpected_advance")],
-        "provider_failures": len(rows) - len(valid),
+        "provider_failures": sum(1 for row in rows
+                                  if "actual" not in row and not row.get("not_applicable")),
         "warm_median_ms": round(median(latencies), 1) if latencies else None,
         "warm_p95_ms": round(p95, 1) if p95 is not None else None,
         "natural_p2": {"exact": target_actual == [TARGET["expected_classification"], "answer",

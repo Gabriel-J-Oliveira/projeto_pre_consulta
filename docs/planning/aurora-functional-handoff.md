@@ -96,6 +96,37 @@ vigente antes da atualização.
 - Horários não têm política de feriados, fuso por unidade ou bloqueios de agenda;
   apenas intervalos sobrepostos para mesmo médico/paciente são rejeitados.
 
+## Workspace médico Aurora — I3
+
+`/medico/atendimentos/<slug>/` apresenta a consulta clínica ao médico vinculado,
+sem substituir a Central da Recepção. O painel médico encaminha consultas com
+entrevista para esse workspace; a tela existente continua disponível para casos
+legados sem `InterviewSession`. Nenhum model novo ou migração foi necessário.
+
+A view usa a projeção read-only de `preconsultas.medical_workspace` e a consulta
+é novamente escopada por médico/clínica no servidor. A página mostra o estado e
+progresso da entrevista, motivo, respostas estruturadas, texto original em
+timeline cronológica, fontes, documentos/OCR e histórico de publicação/correção
+E8. Os campos estruturados são identificados como organizados a partir do relato;
+o texto literal continua marcado como relato. Lacunas só são exibidas para
+respostas parciais, e contradições são apresentadas para conferência humana. A
+entrevista incompleta é sempre preliminar; completar P9 não cria nem publica
+automaticamente um candidato E8.
+
+Sem aceite P0 registrado, respostas, timeline e documentos permanecem ocultos.
+O download de anexo chama novamente o serviço E7, que revalida escopo e acesso.
+O endpoint `/medico/atendimentos/<slug>/estado/` devolve somente revisão,
+estado, progresso e marcador de atualização, com `Cache-Control: no-store,
+private`; o navegador o consulta a cada 15 segundos e recarrega a página quando
+há nova versão. A origem semântica I2 só aparece em proveniência quando presente
+nos eventos. A flag de IA permanece desativada e não é requisito da interface.
+
+O preview navegável usa dados inteiramente fictícios em SQLite temporário e não
+modifica a base compartilhada. A release compartilhada ainda depende de SSH
+restabelecido, CI PostgreSQL 17 aprovada, revisão e procedimento operacional de
+release; não aplicar migrações nem substituir containers com esta branch antes
+dessas etapas.
+
 ## Telefones e recuperação de convite — 13/12/2026
 
 O campo reutilizável da Aurora mostra seletor de DDI (Brasil `+55` inicialmente),

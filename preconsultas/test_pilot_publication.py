@@ -290,6 +290,14 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         self.assertEqual(next(item for item in read["publication"].content_snapshot["answers"]
                               if item["question_id"] == "P1")["text"], original)
         self.assertEqual(read["corrections"][0].replacement, "Correção fictícia do médico.")
+        self.client.force_login(self.doctor_user)
+        workspace = self.client.get(reverse("preconsultas:medical_workspace", args=[self.case.slug]))
+        self.assertEqual(workspace.status_code, 200)
+        self.assertContains(workspace, "Atividade da revisão")
+        self.assertContains(workspace, "Revisão médica iniciada")
+        self.assertContains(workspace, "Correções médicas registradas")
+        self.assertContains(workspace, "Correção fictícia do médico.")
+        self.assertContains(workspace, "Ajuste demonstrativo.")
 
     def test_withdrawal_removes_current_read_and_preserves_auditable_history(self):
         candidate = self.new_candidate()

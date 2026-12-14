@@ -1,0 +1,130 @@
+{% load static %}
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Workspace clínico Lume Saúde.">
+  <title>{{ consultation.patient.name }} · Lume Saúde</title>
+  <link rel="icon" href="{% static 'preconsultas/favicon.svg' %}" type="image/svg+xml">
+  <link rel="stylesheet" href="{% static 'preconsultas/demo.css' %}">
+  <link rel="stylesheet" href="{% static 'preconsultas/medical_workspace.css' %}">
+  <script src="{% static 'preconsultas/medical_workspace.js' %}" defer></script>
+</head>
+<body class="medical-workspace" data-status-url="{{ status_url }}" data-current-version="{{ status_version }}">
+  <a class="skip-link" href="#clinical-content">Ir para o atendimento</a>
+  <header class="topbar">
+    <div class="topbar__inner">
+      <a class="brand" href="{% url 'preconsultas:dashboard' %}" aria-label="Lume Saúde — agenda médica">
+        <span class="brand__mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 5v22M5 16h22"/></svg></span>
+        <span>Lume<span>saúde</span></span>
+      </a>
+      <nav class="workspace-crumb" aria-label="Navegação"><a href="{% url 'preconsultas:dashboard' %}">Minha agenda</a><span aria-hidden="true">/</span><span>Atendimento</span></nav>
+      <div class="topbar__meta">
+        <span class="prototype-pill"><span></span> Ambiente de desenvolvimento</span>
+        <form class="logout-form" method="post" action="{% url 'accounts:logout' %}">{% csrf_token %}<button class="logout-button" type="submit">Sair</button></form>
+      </div>
+    </div>
+  </header>
+
+  <main id="clinical-content" class="medical-main">
+    <section class="patient-heading">
+      <div class="patient-heading__main">
+        <a class="back-link" href="{% url 'preconsultas:dashboard' %}">← Voltar à agenda</a>
+        <div class="patient-heading__title">
+          <span class="patient-monogram" aria-hidden="true">{{ consultation.patient.name|slice:":1" }}</span>
+          <div><p class="eyebrow eyebrow--green">{{ consultation.appointment_type }}</p><h1>{{ consultation.patient.name }}</h1><p>{{ consultation.scheduled_for|date:"d/m/Y" }} às {{ consultation.scheduled_for|time:"H:i" }} <span aria-hidden="true">·</span> {{ consultation.clinic.name }}</p></div>
+        </div>
+      </div>
+      <div class="interview-state-card">
+        <span class="state-indicator{% if session.state == 'in_progress' %} state-indicator--live{% endif %}" aria-hidden="true"></span>
+        <div><span>Pré-consulta</span><strong>{{ session_label }}</strong>{% if session %}<small>{{ progress_percent }}% da entrevista</small>{% endif %}</div>
+        {% if is_preliminary %}<span class="preliminary-pill">Preliminar</span>{% endif %}
+      </div>
+    </section>
+
+    <div id="live-update" class="live-update" role="status" aria-live="polite"><span class="live-dot" aria-hidden="true"></span><span data-live-label>Atualização automática ativa</span><button type="button" class="refresh-link" data-refresh-page>Atualizar página</button></div>
+
+    {% if can_read_clinical %}
+      <section class="reason-banner" aria-labelledby="reason-title">
+        <div class="reason-banner__label"><span aria-hidden="true">✳</span> MOTIVO DA CONSULTA <span class="origin-badge">Relato do paciente</span></div>
+        <h2 id="reason-title">{% for item in structured_facts %}{% if item.label == 'Motivo relatado' %}{{ item.value }}{% endif %}{% endfor %}{% if not structured_facts %}Aguardando informações do paciente{% endif %}</h2>
+        <p>Informação organizada a partir do que foi relatado. Não representa diagnóstico.</p>
+      </section>
+
+      <div class="clinical-grid">
+        <div class="clinical-primary">
+          <section class="clinical-card" aria-labelledby="summary-title">
+            <div class="section-heading"><div><span class="eyebrow eyebrow--green">CONSOLIDAÇÃO EM TEMPO REAL</span><h2 id="summary-title">Resumo preliminar</h2></div><span class="preliminary-pill">Requer revisão médica</span></div>
+            <p class="section-intro">Pontos extraídos das respostas já registradas, com a fonte preservada. Informações ausentes permanecem em aberto.</p>
+            {% if structured_facts %}
+              <dl class="fact-grid">{% for item in structured_facts %}<div class="fact-item"><dt>{{ item.label }} <span class="origin-mini">Estruturado</span></dt><dd>{{ item.value }}</dd></div>{% endfor %}</dl>
+            {% else %}<div class="empty-note">Ainda não há campos estruturados para este atendimento.</div>{% endif %}
+            {% if missing_items or contradictions %}<div class="attention-list" aria-label="Pontos para conferência">
+              {% if missing_items %}<div class="attention-item"><span class="attention-icon" aria-hidden="true">!</span><div><strong>Informações ainda ausentes</strong><ul>{% for item in missing_items %}<li>{{ item }}</li>{% endfor %}</ul></div></div>{% endif %}
+              {% for row in contradictions %}<div class="attention-item attention-item--amber"><span class="attention-icon" aria-hidden="true">↔</span><div><strong>Resposta a conferir · {{ row.title }}</strong><p>Há informações registradas que precisam de conferência médica. O sistema não escolhe entre versões.</p></div></div>{% endfor %}
+            </div>{% endif %}
+            {% if is_preliminary %}<p class="preliminary-note"><strong>Esta entrevista ainda está em andamento.</strong> O conteúdo pode mudar. A confirmação P9 não publica nem libera automaticamente a consulta.</p>{% endif %}
+          </section>
+
+          <section class="clinical-card" aria-labelledby="conversation-title">
+            <div class="section-heading"><div><span class="eyebrow eyebrow--green">FONTE ORIGINAL</span><h2 id="conversation-title">Entrevista</h2></div><span class="source-count">{{ timeline|length }} interações</span></div>
+            <p class="section-intro">Perguntas e respostas em ordem cronológica. O texto do paciente é preservado como recebido.</p>
+            {% if timeline %}<ol class="conversation-timeline">{% for item in timeline %}
+              <li class="conversation-entry conversation-entry--{{ item.direction }}">
+                <span class="conversation-marker" aria-hidden="true">{% if item.direction == 'patient' %}P{% else %}L{% endif %}</span>
+                <div class="conversation-entry__body"><div class="conversation-entry__meta"><strong>{% if item.direction == 'patient' %}Paciente{% else %}Lume Saúde{% endif %} <span>· {{ item.label }}</span></strong><time datetime="{{ item.at|date:'c' }}">{{ item.at|date:'d/m/Y H:i' }}</time></div><p>{{ item.text }}</p><small>{{ item.source }}</small></div>
+              </li>
+            {% endfor %}</ol>{% else %}<div class="empty-note">Nenhuma pergunta ou resposta registrada até agora.</div>{% endif %}
+          </section>
+
+          <section class="clinical-card" aria-labelledby="answers-title">
+            <div class="section-heading"><div><span class="eyebrow eyebrow--green">CAMPOS E EVIDÊNCIAS</span><h2 id="answers-title">Informações por tema</h2></div><span class="source-count">{{ questions|length }} etapas</span></div>
+            <div class="question-list">{% for row in questions %}
+              <details class="question-row" {% if row.outcome == 'partial' or row.is_contradictory %}open{% endif %}>
+                <summary><span class="question-state question-state--{{ row.outcome }}" aria-hidden="true"></span><span class="question-title">{{ row.title }}</span><span class="question-status">{{ row.outcome_label }}</span><span class="question-chevron" aria-hidden="true">⌄</span></summary>
+                <div class="question-row__content">
+                  {% if row.fields %}<dl class="field-list">{% for field in row.fields %}<div><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div>{% endfor %}</dl>{% endif %}
+                  {% if row.missing %}<p class="missing-line"><strong>Não informado:</strong> {{ row.missing|join:", " }}</p>{% endif %}
+                  {% if row.is_contradictory %}<p class="conflict-line">Resposta sinalizada para conferência. Compare as fontes antes de registrar uma correção.</p>{% endif %}
+                  {% if row.evidence_available %}<p class="evidence-line">Fonte disponível: {{ row.source_label }}{% if row.source_at %} · {{ row.source_at|date:"d/m/Y H:i" }}{% endif %}</p>{% else %}<p class="evidence-line">Aguardando resposta ou fonte.</p>{% endif %}
+                </div>
+              </details>
+            {% endfor %}</div>
+          </section>
+
+          <section class="clinical-card" aria-labelledby="documents-title">
+            <div class="section-heading"><div><span class="eyebrow eyebrow--green">EVIDÊNCIAS DOCUMENTAIS</span><h2 id="documents-title">Documentos enviados</h2></div><span class="source-count">{{ documents|length }}</span></div>
+            {% if documents %}<div class="document-list">{% for document in documents %}
+              <article class="document-card"><div class="document-card__top"><span class="document-icon" aria-hidden="true">▤</span><div><strong>{{ document.filename }}</strong><span>{{ document.state_label }}{% if document.pages %} · {{ document.pages|length }} página(s) lida(s){% endif %}</span></div><a class="document-download" href="{{ document.download_url }}">Baixar arquivo</a></div>
+                {% if document.pages %}<details class="ocr-details"><summary>Ver texto extraído</summary>{% for page in document.pages %}<div class="ocr-page"><span>Página {{ page.number }}</span><p>{{ page.text }}</p></div>{% endfor %}{% endif %}
+                {% for limitation in document.limitations %}<p class="document-limitation">{{ limitation }}</p>{% endfor %}
+              </article>
+            {% endfor %}</div>{% else %}<div class="empty-note">Nenhum documento enviado para esta entrevista.</div>{% endif %}
+          </section>
+
+          <section class="clinical-card" aria-labelledby="history-title">
+            <div class="section-heading"><div><span class="eyebrow eyebrow--green">AUDITORIA</span><h2 id="history-title">Revisões e publicações</h2></div></div>
+            {% if session.state == 'completed' %}
+              {% if publication_workspace.publication %}<div class="publication-state"><span class="publication-mark" aria-hidden="true">✓</span><div><strong>Versão {{ publication_workspace.publication.revision }}{% if publication_workspace.publication.partial %} · publicação parcial{% endif %}</strong><span>{{ publication_workspace.publication.published_at|date:"d/m/Y H:i" }} · revisão médica: {{ publication_workspace.publication.medical_review.get_state_display }}</span></div><a class="button button--primary" href="{% url 'preconsultas:pilot_publication' session.pk %}">Abrir revisão médica</a></div>
+              {% elif publication_workspace.candidate %}<div class="publication-state"><span class="publication-mark publication-mark--pending" aria-hidden="true">•</span><div><strong>Consolidação pronta para decisão médica</strong><span>Entrevista concluída. Ainda não publicada.</span></div><a class="button button--primary" href="{% url 'preconsultas:pilot_publication' session.pk %}">Revisar e publicar</a></div>
+              {% else %}<div class="publication-state"><span class="publication-mark publication-mark--pending" aria-hidden="true">•</span><div><strong>Publicação ainda não iniciada</strong><span>Entrevista encerrada. O P9 não publica nem libera o conteúdo automaticamente.</span></div><a class="button button--secondary" href="{% url 'preconsultas:pilot_publication' session.pk %}">Abrir publicação médica</a></div>{% endif %}
+            {% else %}<div class="empty-note">A revisão e a publicação E8 ficam disponíveis após a conclusão da entrevista e continuam sendo ações explícitas do médico.</div>{% endif %}
+            {% if publication_workspace.history %}<ol class="publication-history">{% for item in publication_workspace.history %}<li><span>Versão {{ item.revision }}</span><strong>{% if item.state == 'current' %}Vigente{% elif item.state == 'requires_revalidation' %}Evidências atualizadas — requer republicação{% else %}Retirada{% endif %}{% if item.partial %} · parcial{% endif %}</strong><time>{{ item.published_at|date:"d/m/Y H:i" }}</time></li>{% endfor %}</ol>{% endif %}
+            {% if review_history %}<div class="correction-history"><h3>Atividade da revisão</h3><ol class="publication-history">{% for item in review_history %}<li><span>{{ item.actor }}{% if item.revision %} · versão {{ item.revision }}{% endif %}{% if item.review_revision %} · revisão {{ item.review_revision }}{% endif %}</span><strong>{{ item.label }}</strong><time>{{ item.occurred_at|date:"d/m/Y H:i" }}</time></li>{% endfor %}</ol></div>{% endif %}
+            {% if correction_history %}<div class="correction-history"><h3>Correções médicas registradas</h3><ol class="publication-history">{% for item in correction_history %}<li><span>Versão {{ item.revision }} · {{ item.actor }} · {{ item.created_at|date:"d/m/Y H:i" }}</span><strong>{{ item.previous }} → {{ item.replacement }}</strong><p>{{ item.reason }}</p></li>{% endfor %}</ol></div>{% endif %}
+          </section>
+        </div>
+
+        <aside class="clinical-aside" aria-label="Contexto do atendimento">
+          <section class="aside-card"><h2>Atendimento</h2><dl class="aside-facts"><div><dt>Médico responsável</dt><dd>{{ consultation.doctor.name }}</dd></div><div><dt>Clínica</dt><dd>{{ consultation.clinic.name }}</dd></div><div><dt>Data e horário</dt><dd>{{ consultation.scheduled_for|date:"d/m/Y" }} · {{ consultation.scheduled_for|time:"H:i" }}</dd></div><div><dt>Paciente</dt><dd>{{ consultation.patient.name }}</dd></div></dl></section>
+          <section class="aside-card"><h2>Como ler esta pré-consulta</h2><ul class="legend-list"><li><span class="legend-dot legend-dot--patient"></span><span><strong>Relato</strong><small>Texto informado pelo paciente.</small></span></li><li><span class="legend-dot legend-dot--structured"></span><span><strong>Estruturado</strong><small>Campos organizados a partir da resposta.</small></span></li><li><span class="legend-dot legend-dot--doctor"></span><span><strong>Correção médica</strong><small>Registrada na revisão versionada.</small></span></li></ul><p class="aside-note">Não há diagnóstico nem prescrição gerados automaticamente.</p></section>
+          {% if not can_read_clinical %}<section class="aside-card"><h2>Conteúdo clínico protegido</h2><p>As informações da entrevista só aparecem após o registro do aceite e para o médico responsável por esta consulta.</p></section>{% endif %}
+        </aside>
+      </div>
+    {% else %}
+      <section class="clinical-card no-consent-card"><span class="eyebrow eyebrow--green">CONTEÚDO CLÍNICO PROTEGIDO</span><h2>{% if session and session.state == 'declined' %}Participação recusada{% elif session and session.state == 'cancelled' %}Entrevista cancelada{% else %}Aguardando aceite do paciente{% endif %}</h2><p>Nenhuma resposta, mensagem ou documento clínico é exibido antes do aceite. O painel mostra apenas o estado operacional do fluxo.</p></section>
+    {% endif %}
+  </main>
+</body>
+</html>
