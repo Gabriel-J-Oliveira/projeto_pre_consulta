@@ -106,6 +106,38 @@ class AnswerEvaluationTests(DemoActors, TestCase):
         self.assertEqual(result.progress.question_id, "P3")
         self.assertEqual(len(self.snapshot()["answers"][2]["references"]), 1)
 
+    def test_natural_p2_phrase_with_typo_keeps_literal_timeline_without_generic_loop(self):
+        self.start()
+        self.solve()
+        self.operate("present")
+        text = "Ha 3 dias, era uma dor fraca e agora estou muita dificuldade de engolir."
+        result = self.evaluate(text)
+        self.assertEqual(result.classification, "sufficient")
+        self.assertIsNone(result.prompt)
+        self.assertEqual(result.progress.question_id, "P3")
+        answer = self.snapshot()["answers"][2]
+        self.assertEqual(answer["outcome"], "answered")
+        self.assertEqual(answer["text"], text)
+        source = InterviewEvent.objects.get(pk=answer["references"][0]["source_id"])
+        self.assertEqual(source.data["fields"]["onset"].casefold(), "3 dias")
+        self.assertIn("era uma dor fraca e agora", source.data["fields"]["evolution"].casefold())
+
+    def test_p2_phrase_with_context_and_explicit_course_is_retained_as_evidence(self):
+        self.start()
+        self.solve()
+        self.operate("present")
+        text = ("Tudo começou após tomar muito sorvete 3 dias atrás. Comecei com fortes dores "
+                "que foram evoluindo, e agora mal consigo engolir a própria saliva.")
+        result = self.evaluate(text)
+        self.assertEqual(result.classification, "sufficient")
+        self.assertIsNone(result.prompt)
+        self.assertEqual(result.progress.question_id, "P3")
+        answer = self.snapshot()["answers"][2]
+        source = InterviewEvent.objects.get(pk=answer["references"][0]["source_id"])
+        self.assertEqual(source.data["source_text"], text)
+        self.assertEqual(source.data["fields"]["onset"], "3 dias atrás")
+        self.assertIn("foram evoluindo", source.data["fields"]["evolution"].casefold())
+
     def test_followup_medication_can_supply_only_the_requested_name(self):
         self.start()
         for _ in range(4):

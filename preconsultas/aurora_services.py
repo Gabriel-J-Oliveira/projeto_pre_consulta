@@ -21,6 +21,7 @@ from .models import (
 )
 from .permissions import reception_clinics
 from .phone_numbers import PhoneNumberError, normalize_phone as canonical_phone, phone_identity
+from .interview_progress import project_interview_progress
 
 
 class ReceptionInputError(ValueError):
@@ -160,20 +161,12 @@ def _document_state(session):
 
 
 def _progress(session):
-    if not session or session.state in {"created", "awaiting_acceptance", "declined", "cancelled"}:
-        return 0
-    if session.state == "completed":
-        return 100
-    question = session.current_question or "P0"
-    try:
-        index = int(question[1:])
-    except (ValueError, IndexError):
-        index = 0
-    return min(95, max(5, index * 10))
+    return project_interview_progress(session)
 
 
 def serialize_appointment(consultation, *, include_phone=True):
     session, invite, operational = _session_projection(consultation)
+    progress = project_interview_progress(session)
     patient = consultation.patient
     phone = patient.phone if include_phone else patient.masked_phone
     return {
@@ -192,7 +185,11 @@ def serialize_appointment(consultation, *, include_phone=True):
         "type": consultation.appointment_type,
         "appointment_cancelled": consultation.appointment_status == Consultation.APPOINTMENT_CANCELLED,
         "status": operational,
-        "progress": _progress(session),
+        "progress": progress["percent"],
+        "current_stage": progress["current_stage"],
+        "completed_stages": progress["completed_count"],
+        "pending_stages": progress["pending_count"],
+        "total_stages": progress["total_stages"],
         "document_status": _document_state(session),
         "invite_status": {
             "pending": "Convite na fila", "sending": "Enviando convite",

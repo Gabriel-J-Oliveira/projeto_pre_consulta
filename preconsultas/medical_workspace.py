@@ -4,9 +4,10 @@ from django.urls import reverse
 
 from .models import (
     Consultation, InterviewEvent, InterviewSession, PilotDocument,
-    PilotDocumentAttempt, PilotWhatsAppInvite,
+    PilotDocumentAttempt, PilotWhatsAppDeliveryAttempt, PilotWhatsAppInvite, PilotWhatsAppOperationalEvent,
 )
 from .permissions import doctor_consultations
+from .interview_progress import project_interview_progress
 
 
 QUESTION_TITLES = {
@@ -87,16 +88,24 @@ def _question_rows(session, include_content):
             continue
         answer = answers.get(question_id)
         source_event = None
+        source_events = []
         if answer:
             for reference in answer.get("references", []):
-                source_event = events.get(reference.get("source_id"))
-                if source_event and source_event.kind == "response":
-                    break
+                referenced = events.get(reference.get("source_id"))
+                if referenced:
+                    source_events.append(referenced)
+                    if referenced.kind == "response":
+                        source_event = referenced
             if source_event is None:
-                source_event = next((events.get(item.get("source_id"))
-                                     for item in answer.get("references", [])
-                                     if events.get(item.get("source_id"))), None)
-        fields = source_event.data.get("fields", {}) if source_event else {}
+                source_event = next((event for event in source_events
+                                     if event.kind in {"accepted", "declined", "confirmed"}), None)
+        # Only committed response events contribute consolidated facts. A
+        # response_evaluated event is a proposal and remains visible solely in
+        # the timeline with its unvalidated status.
+        fields = {}
+        for event in reversed(source_events):
+            if event.kind == "response":
+                fields.update(event.data.get("fields", {}))
         required = definition.get("required_fields", [])
         missing = ([FIELD_TITLES.get(key, key) for key in required if key not in fields]
                    if answer and answer.get("outcome") == "partial" else [])
@@ -116,6 +125,9 @@ def _question_rows(session, include_content):
             "source_label": _event_source_label(source_event) if source_event else "",
             "source_at": source_event.recorded_at if source_event else None,
             "evidence_available": bool(source_event),
+            "current": bool(session.current_question == question_id
+                             and question_id in {f"P{number}" for number in range(1, 9)}
+                             and answer is None),
         })
     return rows
 
@@ -124,39 +136,114 @@ def _timeline(session, include_content):
     if not session or not include_content:
         return []
     items = []
-    answer_ids = set()
-    for answer in (session.answers or {}).values():
-        answer_ids.update(reference.get("source_id") for reference in answer.get("references", [])
-                          if type(reference.get("source_id")) is int)
-    response_events = InterviewEvent.objects.filter(
-        session=session, pk__in=answer_ids, kind__in=("response", "accepted", "declined", "confirmed"),
-    ).order_by("recorded_at", "pk")
-    for event in response_events:
-        text = event.data.get("source_text")
-        if not isinstance(text, str) or not text.strip():
+    event_kinds = {
+        "response", "response_evaluated", "accepted", "declined", "confirmed",
+        "correction_requested", "late_response", "participant_pause", "participant_resume",
+        "clarification_accepted", "clarification_not_sent", "clarification_uncertain",
+        "clarification_reserve", "clarification_decision", "evaluation_begin", "evaluation_failed",
+        "document_pending",
+    }
+    labels = {
+        "accepted": "Aceite registrado", "declined": "Participação recusada",
+        "confirmed": "Confirmação final recebida", "response": "Resposta validada pelo roteiro",
+        "response_evaluated": "Relato recebido — interpretação não consolidada",
+        "correction_requested": "Pedido de correção recebido", "late_response": "Resposta recebida fora da etapa atual",
+        "participant_pause": "Entrevista pausada pelo paciente", "participant_resume": "Entrevista retomada",
+        "clarification_accepted": "Esclarecimento enviado", "clarification_not_sent": "Esclarecimento não enviado",
+        "clarification_uncertain": "Envio do esclarecimento sem confirmação",
+        "clarification_reserve": "Esclarecimento preparado", "clarification_decision": "Decisão de continuidade solicitada",
+        "evaluation_begin": "Avaliação da resposta iniciada", "evaluation_failed": "Falha técnica na avaliação",
+        "document_pending": "Documento recebido para processamento",
+    }
+    evaluation_labels = {
+        "partial": "Resposta parcial", "ambiguous": "Resposta ainda não interpretada",
+        "contradictory": "Informação contraditória — requer conferência",
+        "off_topic": "Resposta fora do tema atual", "sufficient": "Resposta compreendida pelo roteiro",
+    }
+    events = list(InterviewEvent.objects.filter(
+        session=session, kind__in=event_kinds,
+    ).order_by("recorded_at", "pk"))
+    # E9 stores an evaluated proposal and later an applied response. The latter
+    # references the former; show the original text once, in its final validated
+    # context, while retaining standalone ambiguous/partial attempts.
+    evaluated_ids_applied = {
+        event.data.get("previous_reference", {}).get("source_id")
+        for event in events if event.kind == "response"
+        and isinstance(event.data, dict)
+        and isinstance(event.data.get("previous_reference"), dict)
+    }
+    for event in events:
+        if event.kind == "response_evaluated" and event.pk in evaluated_ids_applied:
             continue
-        items.append({
-            "at": event.recorded_at,
-            "direction": "patient",
-            "label": QUESTION_TITLES.get(event.question_id, "Resposta do paciente"),
-            "text": text,
-            "source": _event_source_label(event),
-        })
+        data = event.data or {}
+        text = data.get("source_text")
+        is_raw_response = event.kind in {"response", "response_evaluated", "accepted", "declined",
+                                         "confirmed", "correction_requested", "late_response"}
+        if is_raw_response and isinstance(text, str) and text.strip():
+            source = _event_source_label(event)
+            if event.kind == "response_evaluated":
+                source = evaluation_labels.get(data.get("classification"), "Aguardando validação do roteiro")
+            items.append({
+                "at": event.recorded_at, "order": (0, event.pk), "direction": "patient",
+                "label": labels.get(event.kind, QUESTION_TITLES.get(event.question_id, "Resposta do paciente")),
+                "text": text, "source": source,
+                "validated": event.kind == "response",
+                "proposed_fields": ([{"label": FIELD_TITLES.get(key, key), "value": value}
+                                     for key, value in data.get("fields", {}).items()
+                                     if isinstance(value, str) and value.strip()]
+                                    if event.kind == "response_evaluated" else []),
+            })
+        elif event.kind in {"participant_pause", "participant_resume", "clarification_accepted",
+                            "clarification_not_sent", "clarification_uncertain", "clarification_reserve",
+                            "clarification_decision", "evaluation_begin", "evaluation_failed", "document_pending"}:
+            items.append({"at": event.recorded_at, "order": (0, event.pk), "direction": "system",
+                          "label": labels[event.kind], "text": "", "source": "Evento registrado",
+                          "validated": False, "proposed_fields": []})
     invite = PilotWhatsAppInvite.objects.filter(session=session).first()
     if invite:
-        for outbound in invite.outbound_messages.order_by("created_at", "pk"):
+        outbounds = list(invite.outbound_messages.order_by("created_at", "pk"))
+        observed_ids = set(PilotWhatsAppOperationalEvent.objects.filter(
+            outbound_id__in=[item.pk for item in outbounds], kind="outbound_response_observed",
+        ).values_list("outbound_id", flat=True))
+        for outbound in outbounds:
             if outbound.kind not in {"question", "clarification", "decision", "recap"}:
                 continue
+            status = {
+                "accepted": "Aceita pelo provedor; entrega/leitura não confirmadas",
+                "uncertain": "Resultado de envio incerto",
+                "pending": "Preparada para envio", "failed": "Falha de envio pendente",
+                "sending": "Envio em andamento",
+            }.get(outbound.state, "Estado do envio indisponível")
+            interaction_observed = outbound.pk in observed_ids
+            if interaction_observed:
+                status += "; interação posterior autenticada observada"
+            attempt_labels = {
+                "accepted": "Aceita pelo provedor; entrega/leitura não confirmadas",
+                "uncertain": "Resultado incerto", "failed": "Falha operacional",
+                "sending": "Em andamento", "pending": "Aguardando envio",
+            }
+            attempts = [{
+                "number": attempt.attempt_number,
+                "at": attempt.started_at,
+                "label": attempt_labels.get(attempt.state, "Resultado indisponível"),
+            } for attempt in PilotWhatsAppDeliveryAttempt.objects.filter(
+                outbound=outbound,
+            ).order_by("attempt_number", "pk")]
             items.append({
                 "at": outbound.started_at or outbound.created_at,
+                "order": (1, outbound.pk),
                 "direction": "assistant",
                 "label": QUESTION_TITLES.get(outbound.question_id, "Mensagem da entrevista"),
                 "text": outbound.text,
-                "source": {"accepted": "Enviada pelo WhatsApp", "uncertain": "Envio sem confirmação",
-                           "pending": "Preparada para envio", "failed": "Falha no envio",
-                           "sending": "Envio em andamento"}.get(outbound.state, "Estado do envio indisponível"),
+                "source": status,
+                "validated": False,
+                "interaction_observed": interaction_observed,
+                "attempts": attempts,
+                "proposed_fields": [],
             })
-    return sorted(items, key=lambda item: item["at"])
+    # Event PKs and outbound PKs make same-timestamp ordering stable; persisted
+    # source rows remain unique and no answer is synthesized from a proposal.
+    return sorted(items, key=lambda item: (item["at"], item["order"]))
 
 
 def _documents(session, include_content):
@@ -213,11 +300,13 @@ def consultation_workspace(slug, *, actor):
     missing = [f"{row['title']}: {', '.join(row['missing'])}" for row in questions if row["missing"]]
     contradictions = [row for row in questions if row["is_contradictory"]]
     documents = _documents(session, can_read)
+    progress = project_interview_progress(session if can_read else None)
     return {
         "consultation": consultation,
         "session": session,
         "session_label": SESSION_LABELS.get(session.state, "Estado indisponível") if session else "Pré-consulta ainda não iniciada",
-        "progress_percent": min(100, round(sum(1 for row in questions if row["outcome"] in {"answered", "partial", "unknown", "declined", "not_applicable"} and row["question_id"] not in {"P0", "P9"}) / 8 * 100)) if can_read else 0,
+        "progress": progress,
+        "progress_percent": progress["percent"],
         "can_read_clinical": can_read,
         "is_preliminary": bool(session and session.state != "completed"),
         "questions": questions,
@@ -246,14 +335,17 @@ def consultation_status(slug, *, actor):
         latest_document.current_version.created_at if latest_document else None,
         latest_publication_event.occurred_at if latest_publication_event else None,
     )]
+    progress = project_interview_progress(session)
+    accepted = bool(session and (session.answers or {}).get("P0", {}).get("outcome") == "answered")
+    if not accepted:
+        progress = project_interview_progress(None)
     return {
         "revision": session.revision if session else 0,
         "state": session.state if session else "not_started",
-        "progress": min(100, round(sum(
-            1 for key, answer in (session.answers or {}).items()
-            if key not in {"P0", "P9"} and answer.get("outcome") in {
-                "answered", "partial", "unknown", "declined", "not_applicable",
-            }
-        ) / 8 * 100)) if session and session.answers.get("P0", {}).get("outcome") == "answered" else 0,
+        "progress": progress["percent"],
+        "current_stage": progress["current_stage"],
+        "completed_count": progress["completed_count"],
+        "pending_count": progress["pending_count"],
+        "total_stages": progress["total_stages"],
         "version": ":".join([str(session.revision if session else 0), *updated]),
     }

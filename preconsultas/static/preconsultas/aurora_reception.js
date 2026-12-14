@@ -19,6 +19,9 @@
   const tint = index => { const [bg,fg]=colors[index%colors.length].split(' '); return `style="background:${bg};color:${fg}"`; };
   const stateTone = state => /concluída|realizado|recebido|confirmado/i.test(state||'')?'good':/falha|conferir|atrasad|recusad/i.test(state||'')?'alert':'';
   const stateBadge = state => `<span class="operational-badge ${stateTone(state)}">${esc(state||'Agendada')}</span>`;
+  const progressLabel = appointment => appointment.has_interview
+    ? `${appointment.current_stage?`Etapa atual ${appointment.current_stage} · `:''}${appointment.completed_stages} de ${appointment.total_stages} concluídas · ${appointment.pending_stages} pendentes · ${Number(appointment.progress).toLocaleString('pt-BR',{maximumFractionDigits:1})}% concluído`
+    : 'Pré-consulta ainda não iniciada';
   const modal = $('#aurora-modal'), modalContent=$('#modal-content'), modalActions=$('#modal-actions');
   let reference={clinics:[],doctors:[]}, appointments=[], patients=[], selected=null, view='central', period='today';
   let selectedDay=iso(today), weekOffset=0, dirState={q:'',clinic:'',filter:'all',patient:null}, queueState={q:'',clinic:'',doctor:'',status:''};
@@ -96,7 +99,7 @@
     $('#queue-rows').innerHTML=rows.length?rows.map((a,index)=>`<article class="grid entry ${selected===a.id?'selected':''}" data-appointment="${a.id}">
       <div class="time-cell"><b>${esc(fmtTime(a.time))}</b><small>${a.date<iso(today)?'Atrasado':esc(humanDate(a.date))}</small></div>
       <div class="patient-cell"><span class="avatar" ${tint(index)} aria-hidden="true">${esc(initials(a.patient))}</span><span><button type="button" class="patient-link dir-name" data-open-patient="${a.patient_id}">${esc(a.patient)}</button><small>${esc(a.doctor)} · ${esc(a.clinic)}</small></span></div>
-      <div>${stateBadge(a.status)}<small class="progress-label">${a.has_interview?`${a.progress}% da pré-consulta`:'Pré-consulta ainda não iniciada'}</small></div>
+      <div>${stateBadge(a.status)}<small class="progress-label">${esc(progressLabel(a))}</small></div>
       <div class="pending-label">${esc(a.document_status==='Sem solicitação'?'Sem documento solicitado':a.document_status)}</div>
       <div class="channel-label">${a.has_interview?'WhatsApp vinculado':'Não iniciado'}</div>
       <div class="row-actions"><button class="icon-button" type="button" data-open-operation="${a.id}" aria-label="Ver acompanhamento de ${esc(a.patient)}">›</button></div>
@@ -155,7 +158,7 @@
     selected=appointment.id; const panel=$('#operation-panel');panel.hidden=false;
     const timeline=appointment.timeline||[];
     panel.innerHTML=`<div class="operation-head"><div><p class="eyebrow">ACOMPANHAMENTO OPERACIONAL</p><h2>${esc(appointment.patient)}</h2><small>${esc(humanDate(appointment.date))} · ${esc(appointment.time)} · ${esc(appointment.clinic)} · ${esc(appointment.doctor)}</small></div><button class="icon-button" data-action="close-operation" aria-label="Fechar acompanhamento">×</button></div>
-      <div class="operation-summary"><div>${stateBadge(appointment.status)}</div><p>Pré-consulta: <b>${appointment.has_interview?`${appointment.progress}% concluída`:'ainda não iniciada'}</b></p><p>Documentos: <b>${esc(appointment.document_status)}</b></p></div>
+      <div class="operation-summary"><div>${stateBadge(appointment.status)}</div><p>Pré-consulta: <b>${esc(progressLabel(appointment))}</b></p><p>Documentos: <b>${esc(appointment.document_status)}</b></p></div>
       <div class="operation-timeline"><h3>Histórico operacional</h3>${timeline.length?timeline.map(event=>`<div class="operation-event"><span>${esc(event.label)}</span><time>${event.occurred_at?esc(new Date(event.occurred_at).toLocaleString('pt-BR')):''}</time></div>`).join(''):'<p class="muted">Nenhuma atualização operacional registrada.</p>'}</div>
       <div class="profile-actions"><button class="outline" data-action="reschedule" data-id="${appointment.id}" ${appointment.appointment_cancelled?'disabled':''}>Reagendar</button><button class="outline" data-action="record-contact" data-patient-id="${appointment.patient_id}" data-consultation-id="${appointment.id}">Registrar contato</button>${appointment.invite_recovery_available?`<button class="primary" data-action="recover-invite" data-id="${appointment.id}">Recuperar convite incerto</button>`:appointment.has_interview?`<button class="outline" data-action="whatsapp-status" data-id="${appointment.id}">Atualizar acompanhamento</button>`:`<button class="outline" data-action="send-invite" data-id="${appointment.id}" ${appointment.appointment_cancelled?'disabled':''}>Preparar convite WhatsApp</button>`}<button class="text danger" data-action="cancel-appointment" data-id="${appointment.id}" ${appointment.appointment_cancelled?'disabled':''}>Cancelar consulta</button></div>
       <p class="muted">A recepção visualiza somente o andamento operacional. Respostas, conversas e documentos clínicos permanecem restritos à equipe médica.</p>`;

@@ -24,14 +24,23 @@ OFF_TOPIC = re.compile(
     r"(?:qual|como) .*\b(?:futebol|clima|tempo amanhã)\b)"
 )
 ONSET = re.compile(
-    r"\b(?:começ(?:ou|aram)|inici(?:ou|aram)|desde|há|faz)\s+"
+    r"\b(?:começ(?:ou|aram)|inici(?:ou|aram)|desde|h[aá]|faz)\s+"
     r"(?:desde\s+)?((?:anteontem|ontem|hoje|agora|na semana passada|no mês passado|"
     r"\d{1,3}\s+(?:horas?|dias?|semanas?|meses|anos)|"
     r"(?:um|uma|dois|duas|três|quatro|cinco|seis|sete)\s+(?:horas?|dias?|semanas?|meses|anos)))\b",
     re.IGNORECASE,
 )
 EVOLUTION = re.compile(
-    r"\b(melhorou|piorou|permaneceu igual|permanece igual|continua igual|ficou igual|sem mudança)\b",
+    r"\b(melhorou|piorou|permaneceu igual|permanece igual|continua igual|ficou igual|sem mudança|"
+    r"(?:vai|ia) e volta|(?:foi|foram) evoluindo)\b",
+    re.IGNORECASE,
+)
+ONSET_AGO = re.compile(
+    r"\b((?:\d{1,3}|um|uma|dois|duas|três|quatro|cinco|seis|sete)\s+"
+    r"(?:horas?|dias?|semanas?|meses|anos)\s+atrás)\b", re.IGNORECASE,
+)
+EVOLUTION_CONTEXT = re.compile(
+    r"\b(?:era|começou com|comecei com|iniciou com)\b.{1,100}?\b(?:e agora|mas agora)\b.{1,120}",
     re.IGNORECASE,
 )
 MEDICATION = re.compile(
@@ -98,14 +107,14 @@ def _timeline(text, command, previous, prompt):
     if re.search(r"\bnão\b", command) or len(ONSET.findall(text)) > 1 or len(EVOLUTION.findall(text)) > 1:
         return Assessment("ambiguous", clarification=prompt)
     fields = {}
-    onset = ONSET.search(text)
-    evolution = EVOLUTION.search(text)
+    onset = ONSET.search(text) or ONSET_AGO.search(text)
+    evolution = EVOLUTION_CONTEXT.search(text) or EVOLUTION.search(text)
     if onset:
         fields["onset"] = onset[1]
     elif re.fullmatch(r"ontem|anteontem|hoje|na semana passada", command):
         fields["onset"] = text.strip().rstrip(".!?")
     if evolution:
-        fields["evolution"] = evolution[1]
+        fields["evolution"] = evolution.group(1) if evolution.lastindex else evolution.group(0).strip()
     if not fields:
         return Assessment("ambiguous", clarification=prompt)
     if any(key in previous and previous[key].casefold() != value.casefold() for key, value in fields.items()):

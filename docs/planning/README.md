@@ -1021,3 +1021,26 @@ ACEITO, sua aplicação pode avançar P0→P1 e colocar a pergunta real na outbo
 somente com dados de teste e transporte autorizado no piloto. Desative a opção ao
 concluir o ensaio. Consulte [docs/deploy.md](../deploy.md) para configuração e
 operação.
+
+## 35. Aurora Médica I3.1 — histórico e progresso compartilhados
+
+O dashboard e o workspace médico usam a mesma navegação e camada visual Aurora.
+O workspace reconstrói a entrevista a partir de todos os `InterviewEvent` e
+mensagens de saída persistidas, com ordenação temporal estável e deduplicação por
+registro. Relatos em `response_evaluated` aparecem como tentativas recebidas, com
+classificação e propostas de campos claramente não consolidadas; somente eventos
+`response` alimentam os fatos confirmados por etapa. Perguntas repetidas,
+esclarecimentos, pausas, avaliações e respostas tardias continuam auditáveis.
+
+Uma projeção comum mede apenas etapas P1–P8 com resultado persistido. A etapa atual
+é mostrada à parte e não conta como concluída; uma resposta parcial/“não sei” só
+conta quando o motor a registra como resultado e avança. Recepção recebe somente
+contagens, percentual e código da etapa, sem conteúdo clínico. A IA conversacional
+permanece desligada; a melhoria determinística E5 trata os dois exemplos fictícios
+de P2 preservando o texto-fonte e só avança com onset/evolução presentes no relato.
+
+Envios marcados como incertos continuam incertos. Quando há evento persistido de
+interação posterior autenticada, o workspace mostra esse fato sem declarar
+entrega/leitura. Não há migration ou configuração nova. A direção de interação
+entre entrevistas e telas segue descrita em `medical_workspace.py`; o estado e a
+validação de I3.1 estão no [ROADMAP](ROADMAP.md).

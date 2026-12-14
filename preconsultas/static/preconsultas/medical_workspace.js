@@ -5,6 +5,7 @@
   const label = document.querySelector("[data-live-label]");
   let checking = false;
   document.querySelector("[data-refresh-page]")?.addEventListener("click", () => window.location.reload());
+  document.querySelector("[data-print-workspace]")?.addEventListener("click", () => window.print());
 
   async function refreshStatus() {
     if (checking || document.visibilityState !== "visible" || !endpoint) return;

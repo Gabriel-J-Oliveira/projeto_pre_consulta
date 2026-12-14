@@ -5,8 +5,14 @@ from django.test import TestCase
 from django.urls import reverse
 
 from . import interview, medical_workspace
-from .models import Clinic, Doctor, InterviewSession, PilotPublicationCandidate
+from .models import (
+    Clinic, Doctor, InterviewSession, InterviewEvent, PilotPublicationCandidate,
+    PilotWhatsAppDeliveryAttempt, PilotWhatsAppInvite, PilotWhatsAppOutbound,
+    PilotWhatsAppOperationalEvent,
+)
 from .test_interview import DemoActors, FIXTURE_ANSWERS
+from .interview_progress import project_interview_progress
+from .aurora_services import serialize_appointment
 
 
 class MedicalWorkspaceTests(DemoActors, TestCase):
@@ -43,7 +49,9 @@ class MedicalWorkspaceTests(DemoActors, TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, reverse("preconsultas:medical_workspace", args=[self.case.slug]))
         self.assertContains(response, "Entrevista em andamento")
-        self.assertContains(response, "12%")
+        self.assertContains(response, "1 de 8 concluídas")
+        self.assertContains(response, "Etapa atual P2")
+        self.assertContains(response, "12,5% concluído")
 
     def test_only_explicitly_partial_answer_lists_missing_fields(self):
         self.solve()  # P1
@@ -115,7 +123,9 @@ class MedicalWorkspaceTests(DemoActors, TestCase):
         self.solve()
         second_data = self.client.get(route).json()
         self.assertNotEqual(first_data["version"], second_data["version"])
-        self.assertEqual(second_data["progress"], 12)
+        self.assertEqual(second_data["progress"], 12.5)
+        self.assertEqual(second_data["current_stage"], "P2")
+        self.assertEqual((second_data["completed_count"], second_data["pending_count"]), (1, 7))
 
     def test_service_rechecks_doctor_clinic_membership(self):
         self.assertEqual(medical_workspace.consultation_workspace(
@@ -124,3 +134,123 @@ class MedicalWorkspaceTests(DemoActors, TestCase):
         self.doctor.clinics.remove(self.clinic)
         with self.assertRaises(PermissionDenied):
             medical_workspace.consultation_workspace(self.case.slug, actor=self.doctor_user)
+
+    def test_progress_separates_current_stage_from_resolved_answers_for_all_projections(self):
+        self.solve()
+        state = InterviewSession.objects.get(pk=self.current.session_id)
+        progress = project_interview_progress(state)
+        self.assertEqual(progress["current_stage"], "P2")
+        self.assertEqual(progress["completed_stages"], ["P1"])
+        self.assertEqual(progress["pending_stages"], [f"P{i}" for i in range(2, 9)])
+        self.assertEqual(progress["percent"], 12.5)
+        serialized = serialize_appointment(self.case)
+        self.assertEqual((serialized["current_stage"], serialized["completed_stages"],
+                          serialized["pending_stages"], serialized["progress"]),
+                         ("P2", 1, 7, 12.5))
+
+    def test_timeline_includes_each_unvalidated_partial_and_ambiguous_attempt_without_consolidating_it(self):
+        self.solve()
+        self.operate("present")
+        first_text = "Não consigo precisar se começou antes ou depois, talvez."
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=first_text,
+        )
+        self.current = result.progress
+        timeline = medical_workspace.consultation_workspace(self.case.slug, actor=self.doctor_user)["timeline"]
+        patient_items = [item for item in timeline if item["direction"] == "patient"]
+        self.assertIn(first_text, [item["text"] for item in patient_items])
+        pending = next(item for item in patient_items if item["text"] == first_text)
+        self.assertFalse(pending["validated"])
+        self.assertEqual(pending["source"], "Resposta ainda não interpretada")
+        self.assertNotIn("Como evoluiu", {item["label"] for item in patient_items})
+        rows = {row["question_id"]: row for row in
+                medical_workspace.consultation_workspace(self.case.slug, actor=self.doctor_user)["questions"]}
+        self.assertEqual(rows["P2"]["outcome"], "pending")
+        self.assertEqual(rows["P2"]["fields"], [])
+
+        self.clarify("accepted")
+        second_text = "Talvez, não consigo dizer."
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=second_text,
+        )
+        self.current = result.progress
+        timeline = medical_workspace.consultation_workspace(self.case.slug, actor=self.doctor_user)["timeline"]
+        attempts = [item for item in timeline if item["direction"] == "patient"]
+        self.assertIn(first_text, [item["text"] for item in attempts])
+        self.assertIn(second_text, [item["text"] for item in attempts])
+
+        self.clarify("accepted")
+        partial_text = "Começou ontem."
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=partial_text,
+        )
+        self.current = result.progress
+        timeline = medical_workspace.consultation_workspace(self.case.slug, actor=self.doctor_user)["timeline"]
+        attempts = [item for item in timeline if item["direction"] == "patient"]
+        self.assertIn(partial_text, [item["text"] for item in attempts])
+        partial = next(item for item in attempts if item["text"] == partial_text)
+        self.assertFalse(partial["validated"])
+        self.assertEqual(partial["source"], "Resposta parcial")
+        self.assertEqual(partial["proposed_fields"], [{"label": "Quando começou", "value": "ontem"}])
+        rows = {row["question_id"]: row for row in
+                medical_workspace.consultation_workspace(self.case.slug, actor=self.doctor_user)["questions"]}
+        self.assertEqual(rows["P2"]["outcome"], "pending")
+        self.assertEqual(rows["P2"]["fields"], [])
+        self.assertTrue(all(item["at"] <= later["at"] for item, later in zip(timeline, timeline[1:])))
+
+    def test_timeline_deduplicates_only_evaluation_linked_to_applied_response(self):
+        evaluated_revision = self.current.revision + 1
+        evaluated = InterviewEvent.objects.create(
+            session_id=self.current.session_id, revision=evaluated_revision, kind="response_evaluated",
+            question_id="P2", data={"source_text": "Começou ontem.", "classification": "partial",
+                                     "fields": {"onset": "ontem"}},
+        )
+        InterviewEvent.objects.create(
+            session_id=self.current.session_id, revision=evaluated_revision + 1, kind="response", question_id="P2",
+            data={"source_text": "Começou ontem.", "outcome": "answered", "fields": {"onset": "ontem"},
+                  "previous_reference": {"source_id": evaluated.pk}},
+        )
+        timeline = medical_workspace.consultation_workspace(self.case.slug, actor=self.doctor_user)["timeline"]
+        patient_items = [item for item in timeline if item["direction"] == "patient"]
+        self.assertEqual([item["text"] for item in patient_items].count("Começou ontem."), 1)
+        self.assertTrue(next(item for item in patient_items if item["text"] == "Começou ontem.")["validated"])
+
+    def test_timeline_marks_authenticated_interaction_after_uncertain_outbound_without_claiming_delivery(self):
+        self.operate("present")
+        invite = PilotWhatsAppInvite.objects.create(
+            session_id=self.current.session_id, operator=self.reception_user, instance="demo-e4",
+            recipient="15555550100", reply_code="ABCDEF123456", expected_revision=self.current.revision,
+        )
+        outbound = PilotWhatsAppOutbound.objects.create(
+            invite=invite, idempotency_key="medical-workspace-test-outbound", revision=self.current.revision,
+            question_id="P1", kind="question", text="Pergunta fictícia de teste.", state="uncertain",
+        )
+        PilotWhatsAppOperationalEvent.objects.create(
+            consultation=self.case, outbound=outbound, kind="outbound_response_observed",
+        )
+        PilotWhatsAppDeliveryAttempt.objects.create(
+            outbound=outbound, attempt_number=1, state="uncertain", stage="send",
+        )
+        timeline = medical_workspace.consultation_workspace(self.case.slug, actor=self.doctor_user)["timeline"]
+        message = next(item for item in timeline if item.get("interaction_observed"))
+        self.assertEqual(message["source"], "Resultado de envio incerto; interação posterior autenticada observada")
+        self.assertNotIn("entregue", message["source"].casefold())
+        self.assertEqual(message["attempts"][0]["label"], "Resultado incerto")
+
+    def test_progress_does_not_count_current_question_or_unaccepted_answer(self):
+        progress = project_interview_progress(InterviewSession.objects.get(pk=self.current.session_id))
+        self.assertEqual((progress["completed_count"], progress["current_stage"], progress["percent"]),
+                         (0, "P1", 0))
+        waiting_case = type(self.case).objects.create(
+            slug="aguardando-progresso-i31", patient=self.case.patient, doctor=self.doctor,
+            clinic=self.clinic, scheduled_for=self.case.scheduled_for, status=self.case.status,
+        )
+        waiting_session = interview.create_session(waiting_case.pk, actor=self.reception_user)
+        waiting_projection = project_interview_progress(
+            InterviewSession.objects.get(pk=waiting_session.session_id),
+        )
+        self.assertEqual(waiting_projection["percent"], 0)
+        self.assertIsNone(waiting_projection["current_stage"])

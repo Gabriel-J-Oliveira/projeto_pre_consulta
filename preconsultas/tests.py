@@ -202,7 +202,8 @@ class DoctorDashboardTests(DemoDataMixin, TestCase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Sua agenda")
-        self.assertContains(response, "Protótipo — dados fictícios")
+        self.assertContains(response, "Área médica")
+        self.assertContains(response, "Agenda médica")
 
     def test_demo_schedule_has_no_duplicates_and_uses_two_clinics(self):
         self.assertEqual(Consultation.objects.filter(slug__startswith="demo-").count(), 7)
