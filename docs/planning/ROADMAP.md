@@ -1889,3 +1889,34 @@ uma única captura real acompanhada. Se a identidade for resolvida por PN/par
 confiável, acompanhar o worker até P1 e confirmar a aceitação da pergunta pela
 Evolution e a timeline Aurora; se não, preservar e analisar o evento em quarentena
 e reportar a evidência faltante, sem associação por aproximação ou novo convite.
+
+## 35. Verificação auditada pela Aurora e modo de revisão do piloto
+
+Atualização da PR #19: aproveita a branch `fix/whatsapp-e4-acceptance` e adiciona
+à Central da Recepção a fila privada de eventos ACEITO em quarentena, o desafio
+temporário por ligação, registro da referência/hash do artefato externo e a
+revisão antes de vincular e reprocessar o evento original. O resultado permanece
+visível na Aurora como estágio da entrevista e estado do primeiro envio, sem texto
+clínico, código ou JID. Não há migration ou convite novo.
+
+A revisão por segundo operador continua padrão. A variável
+`PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF` é `false` por padrão; somente o ambiente
+isolado do piloto pode ativar explicitamente `true` para o mesmo operador conferir
+o artefato após a chamada. Desafio, referência verificável e hash continuam
+obrigatórios, e o vínculo é escopado por instância, clínica e paciente.
+
+Consulta read-only `IsOnWhatsapp` da Evolution 2.3.7 retornou resposta de cache com
+PN correspondente ao evento e indicação LID, mas o código da versão expande as
+opções brasileiras com e sem nono dígito; portanto não prova o vínculo exigido.
+Estado confirmado no PostgreSQL compartilhado em 13/12/2026: evento original
+`c50e2d8a8591bb99` pendente, válido até 14/12/2026 às 22:22 BRT; inbox/vínculo/
+prova ausentes; convite `uncertain`; entrevista `created`; sem P1. Nenhuma
+intervenção de estado ou mensagem foi feita.
+
+Validação local SQLite: `manage.py check` passou; `makemigrations --check --dry-run`
+sem drift; 415 testes passaram (22 casos PostgreSQL foram ignorados no SQLite),
+incluindo fluxo de revisão dual e opt-in single-operator, endpoint Aurora e
+reprocessamento fictício até P1 com transporte simulado. Sintaxe JS e
+`git diff --check` passaram. CI PostgreSQL 17 e implantação da imagem versionada
+estão pendentes após publicar esta atualização; o checkout sujo da VM não deve ser
+alterado. Nenhuma mensagem real foi enviada e o evento não foi reprocessado.

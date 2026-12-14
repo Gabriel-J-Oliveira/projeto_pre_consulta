@@ -28,4 +28,6 @@ urlpatterns = [
          whatsapp_views.recover_whatsapp_invite, name="whatsapp_recover"),
     path("consultas/<int:consultation_id>/pre-consulta/operacao/",
          whatsapp_views.whatsapp_operational_status, name="whatsapp_status"),
+    path("api/whatsapp/verificacoes-identidade/", whatsapp_views.whatsapp_identity_operations,
+         name="whatsapp_identity_operations"),
 ]

@@ -1,11 +1,14 @@
 """One bounded JSON endpoint on the isolated pilot network."""
 import json
 import logging
+from datetime import timedelta
 from secrets import compare_digest
 
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import Q
 from django.http import JsonResponse
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
@@ -13,7 +16,8 @@ from .pilot_contracts import PilotContractError
 from .whatsapp import ChannelError, MAX_WEBHOOK_BYTES, receive_webhook
 from .whatsapp_evolution import EvolutionClient, EvolutionConfig
 from .models import (Consultation, InterviewSession, PilotWhatsAppInvite,
-                     PilotWhatsAppOperationalEvent, PilotWhatsAppIdentityProof)
+                     PilotWhatsAppOperationalEvent, PilotWhatsAppIdentityProof,
+                     PilotWhatsAppQuarantinedEvent, PilotWhatsAppOutbound)
 from .state_engine import authorized_roles
 from . import whatsapp
 
@@ -169,7 +173,10 @@ def complete_whatsapp_identity_proof(request, proof_id):
         return JsonResponse({"status": "forbidden"}, status=403)
     except (ChannelError, TypeError, ValueError, ValidationError, KeyError):
         return JsonResponse({"status": "verification_not_completed"}, status=409)
-    return JsonResponse({"status": result, "replay": "awaiting_independent_review"}, status=202)
+    return JsonResponse({"status": result,
+                         "replay": "awaiting_review",
+                         "single_operator_review": whatsapp.single_operator_identity_proof_enabled()},
+                        status=202)
 
 
 @login_required
@@ -203,3 +210,80 @@ def whatsapp_identity_proof_review_details(request, proof_id):
     except ChannelError:
         return JsonResponse({"status": "not_found"}, status=404)
     return JsonResponse(details)
+
+
+@login_required
+@require_GET
+def whatsapp_identity_operations(request):
+    """List only the unresolved, non-clinical identity tasks visible to reception."""
+    config = EvolutionConfig.load()
+    if config is None:
+        return JsonResponse({"status": "disabled"}, status=404)
+    now = timezone.now()
+    single_operator = whatsapp.single_operator_identity_proof_enabled()
+    # Keep the event visible after review/replay so reception can verify the
+    # persisted outcome without exposing the preserved message or identity.
+    events = PilotWhatsAppQuarantinedEvent.objects.filter(
+        instance=config.instance, expires_at__gt=now,
+    ).filter(
+        Q(state="pending")
+        | Q(state="reprocessed", processed_at__gte=now - timedelta(hours=24))
+    ).order_by("received_at", "pk")[:100]
+    items = []
+    for event in events:
+        try:
+            payload = whatsapp.decrypt_payload(event.encrypted_payload)
+            match = whatsapp.REPLY.fullmatch(payload.get("text") or "")
+            if not match or match.group(1).upper() != "ACEITO":
+                continue
+            invite = PilotWhatsAppInvite.objects.select_related(
+                "session__consultation__patient", "session__consultation__clinic",
+            ).filter(
+                instance=event.instance, reply_code=match.group(2).upper(),
+                state__in=("sending", "accepted", "uncertain"),
+            ).first()
+            if invite is None:
+                continue
+            consultation = invite.session.consultation
+            roles = authorized_roles(request.user, consultation)
+            if "reception" not in roles:
+                continue
+        except (ValueError, TypeError, ChannelError, PermissionDenied):
+            continue
+
+        proof = event.identity_proofs.order_by("-pk").first()
+        if proof and proof.state not in {"pending", "awaiting_review", "verified", "reprocessed"}:
+            proof = None
+        if proof and proof.state in {"pending", "awaiting_review"} and proof.expires_at <= now:
+            proof = None
+        can_review = bool(
+            proof and proof.state == "awaiting_review"
+            and (request.user.pk not in {proof.requested_by_id, proof.verified_by_id}
+                 or (single_operator and request.user.pk == proof.requested_by_id == proof.verified_by_id))
+        )
+        session = invite.session
+        first_question = PilotWhatsAppOutbound.objects.filter(
+            invite=invite, question_id="P1", kind="question",
+        ).order_by("-pk").first() if event.state == "reprocessed" else None
+        items.append({
+            "event": event.pk,
+            "received_at": event.received_at.isoformat(),
+            "expires_at": event.expires_at.isoformat(),
+            "patient": consultation.patient_id,
+            "patient_name": consultation.patient.name,
+            "masked_phone": consultation.patient.masked_phone,
+            "clinic": consultation.clinic_id,
+            "clinic_name": consultation.clinic.name,
+            "consultation": consultation.pk,
+            "proof": proof.pk if proof else None,
+            "proof_state": proof.state if proof else None,
+            "call_reference": proof.call_reference if proof and proof.state == "awaiting_review" else None,
+            "can_start": proof is None and event.state == "pending",
+            "can_review": can_review,
+            "single_operator": single_operator,
+            "result": ("reprocessed" if event.state == "reprocessed" else None),
+            "interview_state": session.state if event.state == "reprocessed" else None,
+            "current_stage": session.current_question if event.state == "reprocessed" else None,
+            "first_question_delivery": first_question.state if first_question else None,
+        })
+    return JsonResponse({"events": items})

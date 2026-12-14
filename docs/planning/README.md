@@ -979,3 +979,23 @@ limpa eventos expirados a cada cinco minutos. Só após verificação explícita
 usuário autorizado o serviço associa o vínculo e reprocessa o evento. A quarentena
 não é exposta à recepção nem ao Admin. Detalhes e limitações operacionais estão em
 [deploy §19](../deploy.md#19-entrevista-pelo-whatsapp--e9) e no [ROADMAP](ROADMAP.md).
+
+## 33. Verificação auditada de identidade WhatsApp no piloto
+
+Quando um evento autenticado contém ACEITO, mas o PN não corresponde exatamente
+ao telefone canônico, o evento permanece cifrado em quarentena. A consulta
+Evolution `IsOnWhatsapp` não é prova de identidade: a versão 2.3.7 consulta uma
+cache cujas opções brasileiras incluem formas com e sem o nono dígito. A recepção
+pode usar o painel de verificação na Aurora para iniciar uma ligação ao contato
+cadastrado, confirmar um desafio temporário falado durante a ligação e registrar
+referência verificável e hash de evidência externa. O serviço cria o vínculo por
+instância, clínica e paciente e reprocessa somente o evento preservado após a
+revisão autorizada; não altera diretamente os estados da entrevista.
+
+A revisão por pessoa diferente é o padrão seguro. Somente o piloto isolado pode
+habilitar `PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF=true` explicitamente para
+permitir que o mesmo operador confira o artefato e conclua. `false` é o padrão no
+Compose. Antes de uso com pacientes reais, manter/repor `false` e recriar os
+containers Django que executam o serviço. Nenhum fluxo automatiza ligações ou
+envia convite novo. Consulte o procedimento operacional em
+[docs/deploy.md](../deploy.md).

@@ -2,6 +2,7 @@
 from datetime import timedelta
 import json
 import io
+import os
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
@@ -273,6 +274,17 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
         whatsapp.drain(self.fake)
         self.assertEqual(self.snapshot()["current_question"], "P1")
+        client = Client()
+        client.force_login(reviewer)
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            status = client.get("/recepcao/api/whatsapp/verificacoes-identidade/")
+        self.assertEqual(status.status_code, 200)
+        outcome = status.json()["events"][0]
+        self.assertEqual((outcome["result"], outcome["current_stage"],
+                          outcome["first_question_delivery"]), ("reprocessed", "P1", "accepted"))
+        rendered = json.dumps(outcome)
+        self.assertNotIn(spoken_challenge, rendered)
+        self.assertNotIn("ACEITO", rendered)
         self.assertEqual(self.invite().outbound_messages.get().kind, "question")
 
     def test_voice_challenge_requires_same_scoped_invite_and_rejects_conflict(self):
@@ -307,6 +319,105 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         response = client.post("/pilot/whatsapp/identity-proof/", data="{}",
                                content_type="application/json")
         self.assertEqual(response.status_code, 403)
+
+    def test_aurora_identity_queue_is_clinic_scoped_and_contains_no_message_or_jid(self):
+        whatsapp.drain(self.fake)
+        event = self.event(id="IN-AURORA-IDENTITY")
+        event["data"]["key"].update({
+            "remoteJid": "551199000101@s.whatsapp.net",
+            "remoteJidAlt": "551199000101@s.whatsapp.net",
+        })
+        self.assertEqual(self.post(event).json(), {"status": "quarantined"})
+        client = Client()
+        client.force_login(self.reception_user)
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            response = client.get("/recepcao/api/whatsapp/verificacoes-identidade/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["events"]), 1)
+        item = response.json()["events"][0]
+        self.assertEqual((item["event"], item["patient"], item["clinic"]),
+                         (PilotWhatsAppQuarantinedEvent.objects.get().pk,
+                          self.case.patient_id, self.clinic.pk))
+        rendered = json.dumps(item)
+        for sensitive in (RECIPIENT, self.invite().reply_code, "551199000101@s.whatsapp.net"):
+            self.assertNotIn(sensitive, rendered)
+        self.assertTrue(item["can_start"])
+
+        client.force_login(self.doctor_user)
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            denied_scope = client.get("/recepcao/api/whatsapp/verificacoes-identidade/")
+        self.assertEqual(denied_scope.json(), {"events": []})
+
+    def test_aurora_independent_review_does_not_disclose_expected_evidence_hash(self):
+        whatsapp.drain(self.fake)
+        event = self.event(id="IN-AURORA-REVIEW")
+        event["data"]["key"].update({
+            "remoteJid": "551199000101@s.whatsapp.net",
+            "remoteJidAlt": "551199000101@s.whatsapp.net",
+        })
+        self.post(event)
+        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
+        proof_id, challenge = whatsapp.start_voice_identity_verification(
+            quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
+            clinic_id=self.clinic.pk,
+        )
+        whatsapp.complete_voice_identity_verification(
+            proof_id, actor=self.reception_user, challenge=challenge,
+            call_reference="call-log-review-01", evidence_sha256="a" * 64,
+        )
+        from django.contrib.auth import get_user_model
+        from .models import ReceptionProfile
+        reviewer = get_user_model().objects.create_user(username="aurora-reviewer")
+        reviewer_profile = ReceptionProfile.objects.create(user=reviewer)
+        reviewer_profile.clinics.add(self.clinic)
+        client = Client()
+        client.force_login(reviewer)
+        response = client.get(f"/pilot/whatsapp/identity-proof/{proof_id}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["call_reference"], "call-log-review-01")
+        self.assertNotIn("evidence_sha256", response.json())
+        self.assertNotIn("a" * 64, response.content.decode())
+
+    def test_single_operator_review_is_explicit_pilot_opt_in(self):
+        whatsapp.drain(self.fake)
+        event = self.event(id="IN-AURORA-SINGLE-OP-PILOT")
+        event["data"]["key"].update({
+            "remoteJid": "551199000101@s.whatsapp.net",
+            "remoteJidAlt": "551199000101@s.whatsapp.net",
+        })
+        self.post(event)
+        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
+        proof_id, challenge = whatsapp.start_voice_identity_verification(
+            quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
+            clinic_id=self.clinic.pk,
+        )
+        whatsapp.complete_voice_identity_verification(
+            proof_id, actor=self.reception_user, challenge=challenge,
+            call_reference="pilot-call-20261214", evidence_sha256="b" * 64,
+        )
+        client = Client()
+        client.force_login(self.reception_user)
+        with patch.dict(os.environ, {"PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF": "true"}), \
+                patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            queue = client.get("/recepcao/api/whatsapp/verificacoes-identidade/").json()["events"]
+        self.assertTrue(queue[0]["single_operator"])
+        self.assertTrue(queue[0]["can_review"])
+        with patch.dict(os.environ, {"PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF": "false"}):
+            with self.assertRaises(whatsapp.ChannelError):
+                whatsapp.review_voice_identity_verification(
+                    proof_id, actor=self.reception_user, evidence_sha256="b" * 64,
+                )
+        with patch.dict(os.environ, {"PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF": "true"}):
+            self.assertEqual(whatsapp.identity_proof_review_details(
+                proof_id, actor=self.reception_user,
+            )["call_reference"], "pilot-call-20261214")
+            self.assertEqual(whatsapp.review_voice_identity_verification(
+                proof_id, actor=self.reception_user, evidence_sha256="b" * 64,
+            ), "recorded")
+        quarantined.refresh_from_db()
+        self.assertEqual(quarantined.state, "reprocessed")
+        self.assertEqual(PilotWhatsAppIdentityBinding.objects.get().provenance,
+                         "independent_voice_call")
 
     def test_cannot_bind_quarantine_to_another_patient_using_invite_code(self):
         self.fake.send_invite.side_effect = TransportError("provider_unavailable")

@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone as utc
 import json
 import logging
+import os
 import re
 import hmac
 from secrets import randbelow, token_hex
@@ -30,6 +31,13 @@ MAX_WEBHOOK_BYTES = 65536
 CLAIM_TIMEOUT = timedelta(seconds=90)
 BACKOFF = (5, 30)
 logger = logging.getLogger(__name__)
+
+
+def single_operator_identity_proof_enabled():
+    """Opt-in pilot mode; independent review remains the safe default."""
+    return os.getenv("PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF", "false").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
 
 
 def _safe_jid_indicators(key):
@@ -683,6 +691,8 @@ def complete_voice_identity_verification(proof_id, *, actor, challenge, call_ref
         raise ChannelError("identity_proof_expired")
     if "reception" not in authorized_roles(actor, _consultation_for_proof(proof)):
         raise PermissionDenied
+    if actor.pk != proof.requested_by_id:
+        raise ChannelError("identity_verifier_mismatch")
     if not isinstance(challenge, str) or not re.fullmatch(r"[0-9]{8}", challenge):
         raise ChannelError("identity_challenge_invalid")
     if not hmac.compare_digest(proof.challenge_digest, voice_challenge_digest(proof.pk, challenge)):
@@ -706,13 +716,15 @@ def complete_voice_identity_verification(proof_id, *, actor, challenge, call_ref
 
 @transaction.atomic
 def review_voice_identity_verification(proof_id, *, actor, evidence_sha256):
-    """Require a different scoped receptionist to verify the referenced evidence."""
+    """Review the evidence; self-review is opt-in for the isolated pilot only."""
     proof = PilotWhatsAppIdentityProof.objects.select_for_update().select_related(
         "event", "patient", "clinic",
     ).filter(pk=proof_id, state="awaiting_review", expires_at__gt=timezone.now()).first()
     if proof is None or proof.event.state != "pending" or proof.event.expires_at <= timezone.now():
         raise ChannelError("identity_proof_expired")
-    if actor.pk in {proof.verified_by_id, proof.requested_by_id}:
+    single_operator = single_operator_identity_proof_enabled()
+    if actor.pk in {proof.verified_by_id, proof.requested_by_id} and not (
+            single_operator and actor.pk == proof.verified_by_id == proof.requested_by_id):
         raise ChannelError("independent_reviewer_required")
     if "reception" not in authorized_roles(actor, _consultation_for_proof(proof)):
         raise PermissionDenied
@@ -779,7 +791,9 @@ def identity_proof_review_details(proof_id, *, actor):
     ).filter(pk=proof_id, state="awaiting_review").first()
     if proof is None:
         raise ChannelError("identity_proof_not_reviewable")
-    if actor.pk in {proof.verified_by_id, proof.requested_by_id}:
+    single_operator = single_operator_identity_proof_enabled()
+    if actor.pk in {proof.verified_by_id, proof.requested_by_id} and not (
+            single_operator and actor.pk == proof.verified_by_id == proof.requested_by_id):
         raise ChannelError("independent_reviewer_required")
     if "reception" not in authorized_roles(actor, _consultation_for_proof(proof)):
         raise PermissionDenied
@@ -792,9 +806,7 @@ def identity_proof_review_details(proof_id, *, actor):
         "received_at": proof.event.received_at.isoformat(),
         "method": proof.method,
         "call_reference": proof.call_reference,
-        "evidence_sha256": proof.evidence_sha256,
-        "requested_by": proof.requested_by_id,
-        "call_verified_by": proof.verified_by_id,
+        "call_verified": bool(proof.verified_by_id and proof.verified_at),
         "call_verified_at": proof.verified_at.isoformat() if proof.verified_at else None,
         "expires_at": proof.expires_at.isoformat(),
     }

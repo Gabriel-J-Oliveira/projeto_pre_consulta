@@ -36,6 +36,11 @@
       <div class="table-wrap"><div class="grid head"><span>Horário</span><span>Paciente / Médico</span><span>Pré-consulta</span><span>Pendência</span><span>Canal</span><span></span></div><div id="queue-rows" aria-live="polite"></div></div>
       <div class="between queue-footer"><small id="queue-footnote"></small><button type="button" class="text" data-action="refresh">Atualizar</button></div>
     </section>
+    <section class="card identity-operations" id="wa-identity-operations" hidden aria-labelledby="wa-identity-title">
+      <div class="between identity-heading"><div><p class="eyebrow">PILOTO WHATSAPP · RECEPÇÃO</p><h2 id="wa-identity-title">Verificação independente</h2><p>Resolva respostas recebidas sem associação segura. Nenhuma mensagem clínica é exibida aqui.</p></div><button type="button" class="outline" id="wa-identity-refresh">Atualizar</button></div>
+      <div id="wa-identity-items" aria-live="polite"></div>
+      <div id="wa-identity-result" role="status" aria-live="polite"></div>
+    </section>
     <section class="card agenda-view" id="agenda-view" hidden aria-label="Agenda clínica"></section>
     <section class="card directory-view" id="patients-view" hidden aria-label="Gestão de pacientes"></section>
     <aside class="card operation-panel" id="operation-panel" hidden aria-label="Acompanhamento operacional"></aside>
@@ -48,4 +53,5 @@
 <form hidden>{% csrf_token %}</form>
 <script defer src="{% static 'preconsultas/aurora_phone.js' %}?v=20261213-1"></script>
 <script defer src="{% static 'preconsultas/aurora_reception.js' %}"></script>
+<script defer src="{% static 'preconsultas/aurora_identity_verification.js' %}?v=20261213-1"></script>
 </body></html>

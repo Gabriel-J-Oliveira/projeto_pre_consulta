@@ -965,3 +965,36 @@ vazios; o convite continua `uncertain` (duas tentativas), e a entrevista `create
 Nenhum convite foi reenviado e nenhuma sessão foi criada. O teste real acompanhado
 continua pendente; só após ele será possível confirmar a entrega da pergunta P1
 pela Evolution e sua apresentação na timeline Aurora.
+
+### Verificação de identidade em quarentena pela Aurora
+
+A tela de recepção `GET /recepcao/` mostra eventos ACEITO autenticados que seguem
+pendentes em quarentena e pertencem a uma clínica autorizada. Ela não mostra o
+código, texto ou PN. O operador inicia o desafio por ligação; o desafio é exibido
+somente na sessão do navegador e expira em dez minutos. Faça a ligação pelo
+sistema telefônico corporativo ao número cadastrado, peça que a pessoa leia o
+desafio e guarde a referência verificável da chamada e o artefato sob acesso
+controlado. A Aurora armazena referência e SHA-256, não o áudio.
+
+O modo seguro exige que outra pessoa da recepção, também autorizada pela clínica,
+abra a revisão, confira o artefato fora da aplicação e informe seu hash. Somente
+após essa conferência o serviço cria o vínculo PN–paciente escopado por instância,
+clínica e paciente, reprocessa o evento original e deixa o worker seguir o fluxo
+E3/E9. Em seguida a tela mostra o estágio P1 e o estado da pergunta sem expor seu
+conteúdo. A API não altera `InterviewSession` diretamente e não cria outro convite.
+
+Para o piloto isolado, a mesma pessoa que realizou e registrou a ligação pode
+reconferir a evidência e concluir, mas apenas com opt-in explícito no ambiente.
+No `.env.e2.local`, use `E2_WA_SINGLE_OPERATOR_IDENTITY_PROOF=true`; o Compose
+passa isso como `PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF`. Ausência, valor vazio ou
+qualquer valor diferente de `true` mantém a revisão por segundo operador. O
+arquivo `.env.example` usa `false`. Antes de usar com pacientes reais, configure
+explicitamente `false` e recrie `web` e `worker`. Essa opção não remove o desafio,
+referência ou evidência exigidos e não deve ser ativada fora de ambiente piloto.
+
+Para uma imagem reproduzível, `E2_APP_IMAGE` permite fixar tag versionada; não
+construa a partir do checkout compartilhado quando ele tiver alterações locais.
+Extraia um `git archive` do SHA publicado em um diretório novo sob `releases/`,
+construa a imagem versionada dali, atualize somente `web` e `worker` com
+`--no-deps` e preserve o checkout, banco, volumes e Evolution. Não é necessária
+migração para essa interface.
