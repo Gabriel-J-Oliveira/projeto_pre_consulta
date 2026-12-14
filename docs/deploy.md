@@ -1072,3 +1072,36 @@ Depois do ensaio, remova as duas atribuições de `pilot.env.release` ou defina
 `E2_WA_TEST_IDENTITY_LINK_ENABLED=false` e `E2_DEPLOYMENT_ENV=production`; recrie
 somente `web` e `worker` com `--no-deps`. Não apague a auditoria. O recurso volta a
 ficar inacessível; o fluxo independente por ligação continua disponível.
+
+#### Registro da implantação de homologação — 14/12/2026
+
+O commit funcional `b739f7128502fce97d3c8ae8fa35c878bada2ed9` está implantado no
+release `/opt/preconsulta/releases/e4-b739f71`, com imagem
+`preconsulta-e2-app:e4-b739f71` (`sha256:1c1dc06cbb333b50c46c543a453e35d51f15b4d51e000ecccfc522548a35cc2f`).
+A CI PostgreSQL da PR #19 passou no run
+[49204490340](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49204490340).
+A migration aditiva 0022 foi aplicada após validar o backup
+`/var/backups/preconsulta/pre-0022-20261214.dump`, com permissão 0600. Somente
+`web` e `worker` foram atualizados; ambos estão saudáveis, o worker respondeu
+`pong`, `manage.py check` passou e não há drift de migrations. Evolution e os
+serviços de banco/cache não foram reiniciados.
+
+No release isolado, `pilot.env.release` habilita o recurso apenas com
+`E2_DEPLOYMENT_ENV=homologation` e `E2_WA_TEST_IDENTITY_LINK_ENABLED=true`.
+Esses valores foram confirmados no ambiente efetivo do container web. Para
+utilizar o cartão, acesse `http://127.0.0.1:18000/recepcao/` pelo túnel SSH,
+entre com o superusuário ativo e confira cuidadosamente o evento e o paciente
+compatível apresentados. Selecione o paciente, marque a confirmação somente se
+for realmente um cadastro fictício controlado pelo operador e informe a
+justificativa. A ação grava auditoria e reprocessa o evento original; Celery
+segue o fluxo normal. Não confirme dados pessoais reais como fictícios. Se essa
+condição não puder ser afirmada, não submeta o formulário e use o fluxo de
+verificação independente por ligação.
+
+Na consulta pós-deploy, o evento `c50e2d8a8591bb99` ainda estava pendente, sem
+inbox nem vínculo auditado; convite `uncertain`, entrevista `created`, sem pergunta
+P1 enviada. Nenhum vínculo, consentimento, mensagem ou transição foi executado
+durante a implantação. Os registros existentes foram preservados (10 pacientes,
+10 consultas, 3 entrevistas, 2 documentos e 4 contas). Após o ensaio, desligue o
+atalho no overlay e volte `E2_DEPLOYMENT_ENV` para `production`, recriando apenas
+`web` e `worker`; mantenha a auditoria.

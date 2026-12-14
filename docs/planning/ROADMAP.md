@@ -1958,3 +1958,41 @@ auditoria, inbox e P0→P1 com transporte simulado. CI PostgreSQL e implantaçã
 `docs/planning/README.md` foi atualizado como referência conceitual; `docs/deploy.md`
 documenta os gates e o procedimento de implantação. Nenhuma mudança ao README
 principal é necessária nesta etapa.
+
+#### Implantação controlada em homologação — 14/12/2026
+
+O commit funcional `b739f7128502fce97d3c8ae8fa35c878bada2ed9` foi enviado à PR #19
+e a CI PostgreSQL passou no run
+[49204490340](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49204490340).
+A PR segue aberta, sem merge, com base `feature/aurora-functional-integration`.
+A implantação foi construída de um arquivo do commit em release isolado; o checkout
+preexistente em `/opt/preconsulta`, que tinha alterações locais, permaneceu intacto.
+A imagem de `web` e `worker` é `preconsulta-e2-app:e4-b739f71`, ID
+`sha256:1c1dc06cbb333b50c46c543a453e35d51f15b4d51e000ecccfc522548a35cc2f`.
+
+O plano listou somente a migration aditiva
+`0022_alter_pilotwhatsappidentitybinding_provenance_and_more`. Antes dela, foi
+validado o backup `/var/backups/preconsulta/pre-0022-20261214.dump` (modo 0600).
+A migration foi aplicada. Apenas `web` e `worker` foram atualizados; ambos estão
+saudáveis e o worker respondeu `pong`. Django `check`, verificação de drift de
+migrations, `showmigrations` até 0022 e resposta HTTP do cartão/asset pelo túnel
+foram confirmados. O container e a imagem da Evolution, o webhook, a sessão, os
+bancos e os volumes não foram recriados nem alterados.
+
+A configuração efetiva do container `web` foi conferida como
+`PRECONSULTA_DEPLOYMENT_ENV=homologation` e
+`PILOT_WA_TEST_IDENTITY_LINK_ENABLED=true`. A função de vinculação de teste só
+pode ser concluída por superusuário ativo, com seleção do paciente apresentado,
+confirmação explícita de que é um cadastro fictício controlado pelo operador e
+justificativa. Não foi feita essa confirmação pelo assistente nem criada auditoria
+de vínculo.
+
+Após a implantação, a consulta sanitizada encontrou o evento original
+`c50e2d8a8591bb99` ainda pendente e dentro do prazo, sem inbox ou auditoria de
+vínculo. O convite permanece `uncertain`, a entrevista permanece `created`, e não
+há pergunta P1 enviada. Os totais permanecem 10 pacientes, 10 consultas,
+3 entrevistas, 2 documentos e 4 usuários. Portanto, a implantação preparou o
+caminho, mas não aplicou consentimento nem iniciou a entrevista. A etapa pendente
+é a ação explícita do operador na Aurora, somente se puder confirmar honestamente
+que o cadastro selecionado é fictício e controlado; o serviço então reprocessa o
+evento original e Celery executa as transições normais.
