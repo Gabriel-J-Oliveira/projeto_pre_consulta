@@ -1917,6 +1917,17 @@ Validação local SQLite: `manage.py check` passou; `makemigrations --check --dr
 sem drift; 415 testes passaram (22 casos PostgreSQL foram ignorados no SQLite),
 incluindo fluxo de revisão dual e opt-in single-operator, endpoint Aurora e
 reprocessamento fictício até P1 com transporte simulado. Sintaxe JS e
-`git diff --check` passaram. CI PostgreSQL 17 e implantação da imagem versionada
-estão pendentes após publicar esta atualização; o checkout sujo da VM não deve ser
-alterado. Nenhuma mensagem real foi enviada e o evento não foi reprocessado.
+`git diff --check` passaram. A CI PostgreSQL 17 passou no run
+[`49200581259`](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49200581259).
+O commit `e787261f20da6cbbac176e87d1a60ba36925f8bd` foi implantado na imagem
+versionada `preconsulta-e2-app:e4-e787261` (`sha256:8b28f9717638591ef76e930ac27d142753aedfcec6206793874a62f12379da4b`).
+Somente `web` e `worker` foram atualizados; nenhuma migração foi necessária ou
+aplicada. Django check, drift de migrações, ping Celery, saúde dos serviços e
+Evolution `open` foram confirmados. O checkout local sujo em `/opt/preconsulta`
+permaneceu intacto, e a Evolution não foi reiniciada.
+
+O evento `c50e2d8a8591bb99` continua pendente e válido até 14/12/2026 às 22:22
+BRT; ainda não há prova registrada, vínculo, inbox ou reprocessamento. O convite
+permanece `uncertain`, a entrevista `created` e nenhuma mensagem P1 foi enviada.
+O próximo passo depende da ligação independente e da confirmação da evidência na
+Aurora; nenhuma ação real de identidade ou mensagem foi feita nesta implantação.

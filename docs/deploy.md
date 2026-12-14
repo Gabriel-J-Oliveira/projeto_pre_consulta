@@ -998,3 +998,36 @@ Extraia um `git archive` do SHA publicado em um diretório novo sob `releases/`,
 construa a imagem versionada dali, atualize somente `web` e `worker` com
 `--no-deps` e preserve o checkout, banco, volumes e Evolution. Não é necessária
 migração para essa interface.
+
+#### Implantação da interface de verificação no piloto — 13/12/2026
+
+O commit `e787261f20da6cbbac176e87d1a60ba36925f8bd`, da branch
+`fix/whatsapp-e4-acceptance`, está implantado como imagem
+`preconsulta-e2-app:e4-e787261` (`sha256:8b28f9717638591ef76e930ac27d142753aedfcec6206793874a62f12379da4b`).
+O build foi feito de um `git archive` em
+`/opt/preconsulta/releases/e4-e787261`; o checkout preexistente em
+`/opt/preconsulta` tinha alterações locais e não foi alterado. A configuração
+específica do release está em `pilot.env.release` e habilita o modo de prova por
+um único operador apenas neste piloto isolado. O Compose mantém
+`PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF=false` por padrão; antes de uso com
+pacientes reais, desative o opt-in do release e recrie apenas `web` e `worker`.
+
+Somente os containers `web` e `worker` foram atualizados com `--no-deps`. Não
+houve migração nem escrita no banco compartilhado. Django `check`, drift de
+migrações, resposta do worker Celery, saúde dos serviços e estado Evolution
+`open` foram confirmados. Evolution, webhook, sessão, banco e volumes não foram
+reiniciados nem recriados. O evento preservado `c50e2d8a8591bb99` segue pendente;
+nenhuma prova foi registrada, o inbox permanece vazio e não houve reprocessamento
+ou envio de mensagem.
+
+Pelo túnel SSH local, abra `http://127.0.0.1:18000/recepcao/` e entre com uma
+conta ativa de recepção vinculada à clínica do atendimento. Na fila de verificação
+de identidade, inicie o desafio apenas quando puder ligar ao número canônico já
+cadastrado por um canal independente. Leia o desafio durante a chamada e guarde
+uma referência verificável e o artefato de comprovação sob acesso controlado. No
+modo piloto, o mesmo operador pode concluir a revisão informando a referência e
+o SHA-256 do artefato; a aplicação exige desafio e evidência, não uma simples
+marcação. Após confirmação, o serviço cria o vínculo escopado e reprocessa o
+evento original. A tela mostra o resultado operacional de P1 sem expor conteúdo
+clínico. Nenhuma pergunta P1 foi enviada até que essa comprovação seja realmente
+registrada e validada.
