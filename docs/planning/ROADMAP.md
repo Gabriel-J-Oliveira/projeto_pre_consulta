@@ -2165,8 +2165,17 @@ Validação local: os testes focados de workspace/E5 e dashboard (45 casos) e a 
 (458 testes) passaram em SQLite temporário; 22 casos dependentes de PostgreSQL foram
 ignorados por não haver serviço PostgreSQL local. `manage.py check`,
 `makemigrations --check --dry-run`, sintaxe dos dois JS alterados e
-`git diff --check` passaram. A CI PostgreSQL 17 da I3.1 e o deploy controlado em
-homologação ainda aguardam publicação/CI real. A inspeção visual autenticada em
-desktop/mobile aguarda login manual do médico no browser; nenhum login foi
-automatizado. Nenhuma mensagem foi enviada e a Evolution/banco compartilhado não
-foram modificados.
+`git diff --check` passaram. A CI PostgreSQL 17 do commit de implementação
+`9cec0c04bad2fa2d439df80a78acab7346fd03ca` passou no run
+[49380576573](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49380576573).
+O PR #23 está aberto como draft, com base em `feature/aurora-medical-i3`; não houve
+merge. O deploy controlado não foi concluído: o código foi extraído para
+`/opt/preconsulta/releases/i31-9cec0c0`, mas a conexão SSH à VM caiu durante o
+build. Uma checagem posterior não alcançou `192.168.106.112:22` nem o túnel local
+`127.0.0.1:18000`, portanto o resultado da imagem é desconhecido e nenhum
+container, migration ou dado compartilhado foi alterado nesta tentativa. Antes da
+queda, observou-se a migração 0024 já aplicada, IA conversacional desligada e
+contagens de 4 usuários, 10 consultas, 3 entrevistas e 2 documentos. A inspeção
+visual autenticada desktop/mobile aguarda acesso restaurado e login manual do
+médico no navegador; nenhum login foi automatizado. Nenhuma mensagem foi enviada
+e a Evolution não foi modificada.
