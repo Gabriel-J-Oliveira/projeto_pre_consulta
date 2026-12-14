@@ -12,7 +12,8 @@ from django.views.decorators.http import require_GET, require_POST
 from .pilot_contracts import PilotContractError
 from .whatsapp import ChannelError, MAX_WEBHOOK_BYTES, receive_webhook
 from .whatsapp_evolution import EvolutionClient, EvolutionConfig
-from .models import Consultation, InterviewSession, PilotWhatsAppInvite, PilotWhatsAppOperationalEvent
+from .models import (Consultation, InterviewSession, PilotWhatsAppInvite,
+                     PilotWhatsAppOperationalEvent, PilotWhatsAppIdentityProof)
 from .state_engine import authorized_roles
 from . import whatsapp
 
@@ -122,3 +123,83 @@ def whatsapp_operational_status(request, consultation_id):
         "updated_at": events[0].occurred_at.isoformat() if events else (session.created_at.isoformat() if session else None),
         "events": [{"type": event.kind, "occurred_at": event.occurred_at.isoformat()} for event in events],
     })
+
+
+@login_required
+@require_POST
+def start_whatsapp_identity_proof(request):
+    """Start a clinic-scoped voice challenge; normal CSRF middleware applies."""
+    try:
+        if request.content_type != "application/json" or len(request.body) > 1024:
+            return JsonResponse({"status": "invalid_request"}, status=400)
+        payload = json.loads(request.body)
+        if not isinstance(payload, dict) or set(payload) != {"event", "patient", "clinic"}:
+            return JsonResponse({"status": "invalid_request"}, status=400)
+        proof_id, challenge = whatsapp.start_voice_identity_verification(
+            int(payload["event"]), actor=request.user,
+            patient_id=int(payload["patient"]), clinic_id=int(payload["clinic"]),
+        )
+        proof = PilotWhatsAppIdentityProof.objects.get(pk=proof_id)
+    except PermissionDenied:
+        return JsonResponse({"status": "forbidden"}, status=403)
+    except (ChannelError, TypeError, ValueError, ValidationError, KeyError):
+        return JsonResponse({"status": "verification_not_available"}, status=409)
+    return JsonResponse({"proof": proof_id, "challenge": challenge,
+                         "expires_at": proof.expires_at.isoformat(),
+                         "method": "voice_call"}, status=201)
+
+
+@login_required
+@require_POST
+def complete_whatsapp_identity_proof(request, proof_id):
+    """Record the call proof; a different receptionist must review it to replay."""
+    try:
+        if request.content_type != "application/json" or len(request.body) > 2048:
+            return JsonResponse({"status": "invalid_request"}, status=400)
+        payload = json.loads(request.body)
+        if not isinstance(payload, dict) or set(payload) != {
+                "challenge", "call_reference", "evidence_sha256"}:
+            return JsonResponse({"status": "invalid_request"}, status=400)
+        result = whatsapp.complete_voice_identity_verification(
+            proof_id, actor=request.user, challenge=payload["challenge"],
+            call_reference=payload["call_reference"],
+            evidence_sha256=payload["evidence_sha256"],
+        )
+    except PermissionDenied:
+        return JsonResponse({"status": "forbidden"}, status=403)
+    except (ChannelError, TypeError, ValueError, ValidationError, KeyError):
+        return JsonResponse({"status": "verification_not_completed"}, status=409)
+    return JsonResponse({"status": result, "replay": "awaiting_independent_review"}, status=202)
+
+
+@login_required
+@require_POST
+def review_whatsapp_identity_proof(request, proof_id):
+    """Independent evidence review before creating a scoped binding or replay."""
+    try:
+        if request.content_type != "application/json" or len(request.body) > 1024:
+            return JsonResponse({"status": "invalid_request"}, status=400)
+        payload = json.loads(request.body)
+        if not isinstance(payload, dict) or set(payload) != {"evidence_sha256"}:
+            return JsonResponse({"status": "invalid_request"}, status=400)
+        result = whatsapp.review_voice_identity_verification(
+            proof_id, actor=request.user, evidence_sha256=payload["evidence_sha256"],
+        )
+    except PermissionDenied:
+        return JsonResponse({"status": "forbidden"}, status=403)
+    except (ChannelError, TypeError, ValueError, ValidationError, KeyError):
+        return JsonResponse({"status": "verification_not_completed"}, status=409)
+    return JsonResponse({"status": result, "replay": "queued_for_worker"}, status=202)
+
+
+@login_required
+@require_GET
+def whatsapp_identity_proof_review_details(request, proof_id):
+    """Read-only, clinic-scoped call evidence view for the second operator."""
+    try:
+        details = whatsapp.identity_proof_review_details(proof_id, actor=request.user)
+    except PermissionDenied:
+        return JsonResponse({"status": "forbidden"}, status=403)
+    except ChannelError:
+        return JsonResponse({"status": "not_found"}, status=404)
+    return JsonResponse(details)

@@ -5,12 +5,13 @@ import io
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from django.test import TestCase
+from django.test import Client, TestCase
 from django.utils import timezone
 
 from . import whatsapp
 from .models import (InterviewEvent, PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming,
-                     PilotWhatsAppInvite, PilotWhatsAppQuarantinedEvent)
+                     PilotWhatsAppInvite, PilotWhatsAppQuarantinedEvent,
+                     PilotWhatsAppIdentityProof)
 from .test_interview import DemoActors
 from .whatsapp_evolution import EvolutionClient, EvolutionConfig, SendReceipt, TransportError
 from .whatsapp_identity import event_digest, identities_from_key, identity_digest
@@ -203,6 +204,109 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         )
         self.assertEqual(self.post(event).json(), {"status": "quarantined"})
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
+
+    def test_voice_challenge_audits_and_reprocesses_original_quarantined_pn(self):
+        whatsapp.drain(self.fake)
+        event = self.event(id="IN-VOICE-PROOF")
+        event["data"]["key"].update({
+            "remoteJid": "551199000101@s.whatsapp.net",
+            "remoteJidAlt": "551199000101@s.whatsapp.net",
+        })
+        self.assertEqual(self.post(event).json(), {"status": "quarantined"})
+        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
+
+        proof_id, spoken_challenge = whatsapp.start_voice_identity_verification(
+            quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
+            clinic_id=self.clinic.pk,
+        )
+        proof = PilotWhatsAppIdentityProof.objects.get(pk=proof_id)
+        self.assertEqual(proof.state, "pending")
+        self.assertNotIn(spoken_challenge, proof.challenge_digest)
+        with self.assertRaises(whatsapp.ChannelError):
+            whatsapp.complete_voice_identity_verification(
+                proof.pk, actor=self.reception_user, challenge="00000000",
+                call_reference="call-log-20261214-01", evidence_sha256="a" * 64,
+            )
+        with self.assertRaises(whatsapp.ChannelError):
+            whatsapp.complete_voice_identity_verification(
+                proof.pk, actor=self.reception_user, challenge=spoken_challenge,
+                call_reference="", evidence_sha256="a" * 64,
+            )
+        self.assertFalse(PilotWhatsAppIdentityBinding.objects.exists())
+        self.assertEqual(PilotWhatsAppIncoming.objects.count(), 0)
+
+        self.assertEqual(whatsapp.complete_voice_identity_verification(
+            proof.pk, actor=self.reception_user, challenge=spoken_challenge,
+            call_reference="call-log-20261214-01", evidence_sha256="a" * 64,
+        ), "awaiting_review")
+        proof.refresh_from_db()
+        self.assertEqual(proof.state, "awaiting_review")
+        self.assertFalse(PilotWhatsAppIdentityBinding.objects.exists())
+        self.assertEqual(PilotWhatsAppIncoming.objects.count(), 0)
+        with self.assertRaises(whatsapp.ChannelError):
+            whatsapp.review_voice_identity_verification(
+                proof.pk, actor=self.reception_user, evidence_sha256="a" * 64,
+            )
+        from django.contrib.auth import get_user_model
+        from .models import ReceptionProfile
+        reviewer = get_user_model().objects.create_user(username="independent-reviewer")
+        profile = ReceptionProfile.objects.create(user=reviewer)
+        profile.clinics.add(self.clinic)
+        with self.assertRaises(whatsapp.ChannelError):
+            whatsapp.review_voice_identity_verification(
+                proof.pk, actor=reviewer, evidence_sha256="b" * 64,
+            )
+
+        result = whatsapp.review_voice_identity_verification(
+            proof.pk, actor=reviewer, evidence_sha256="a" * 64,
+        )
+        self.assertEqual(result, "recorded")
+        proof.refresh_from_db()
+        quarantined.refresh_from_db()
+        binding = PilotWhatsAppIdentityBinding.objects.get()
+        self.assertEqual((proof.state, proof.method, proof.verified_by_id, proof.reviewed_by_id),
+                         ("reprocessed", "voice_call", self.reception_user.pk, reviewer.pk))
+        self.assertEqual((binding.provenance, binding.patient_id, binding.clinic_id),
+                         ("independent_voice_call", self.case.patient_id, self.clinic.pk))
+        self.assertEqual((quarantined.state, quarantined.verified_binding_id),
+                         ("reprocessed", binding.pk))
+        self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.snapshot()["current_question"], "P1")
+        self.assertEqual(self.invite().outbound_messages.get().kind, "question")
+
+    def test_voice_challenge_requires_same_scoped_invite_and_rejects_conflict(self):
+        whatsapp.drain(self.fake)
+        event = self.event(id="IN-VOICE-CONFLICT")
+        event["data"]["key"].update({
+            "remoteJid": "551199000101@s.whatsapp.net",
+            "remoteJidAlt": "551199000101@s.whatsapp.net",
+        })
+        self.post(event)
+        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
+        identity = identities_from_key(event["data"]["key"])[0]
+        other = type(self.case.patient).objects.create(name="Paciente fictício conflitante")
+        PilotWhatsAppIdentityBinding.objects.create(
+            instance=CONFIG.instance, clinic=self.clinic, patient=other,
+            identity_kind="pn", identity_digest=identity_digest(CONFIG.instance, identity),
+            provenance="provider_pair",
+        )
+        with self.assertRaises(whatsapp.ChannelError):
+            whatsapp.start_voice_identity_verification(
+                quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
+                clinic_id=self.clinic.pk,
+            )
+        self.assertEqual(PilotWhatsAppQuarantinedEvent.objects.get().state, "pending")
+
+    def test_voice_identity_proof_endpoints_require_login_and_csrf(self):
+        client = Client(enforce_csrf_checks=True)
+        response = client.post("/pilot/whatsapp/identity-proof/", data="{}",
+                               content_type="application/json")
+        self.assertEqual(response.status_code, 403)
+        client.force_login(self.reception_user)
+        response = client.post("/pilot/whatsapp/identity-proof/", data="{}",
+                               content_type="application/json")
+        self.assertEqual(response.status_code, 403)
 
     def test_cannot_bind_quarantine_to_another_patient_using_invite_code(self):
         self.fake.send_invite.side_effect = TransportError("provider_unavailable")

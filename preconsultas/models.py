@@ -794,7 +794,8 @@ class PilotWhatsAppIdentityBinding(models.Model):
     """Clinic and instance scoped, verified mapping from a provider ID to a patient."""
     KIND_CHOICES = [("pn", "Phone JID"), ("lid", "Linked ID")]
     PROVENANCE_CHOICES = [("provider_pair", "Provider supplied PN/LID pair"),
-                          ("operator_confirmed", "Independently confirmed by operator")]
+                          ("operator_confirmed", "Legacy unverified operator assertion"),
+                          ("independent_voice_call", "Independent voice challenge")]
 
     instance = models.CharField(max_length=64)
     clinic = models.ForeignKey(Clinic, on_delete=models.PROTECT, related_name="whatsapp_identity_bindings")
@@ -833,6 +834,53 @@ class PilotWhatsAppQuarantinedEvent(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["state", "expires_at"], name="pilot_wa_quarantine_ttl")]
+
+
+class PilotWhatsAppIdentityProof(models.Model):
+    """Audited, one-time voice challenge used to bind an unresolved provider PN.
+
+    The provider identity remains opaque and is stored only as an HMAC digest.
+    A call-log reference and evidence checksum are required at completion so a
+    reviewer can verify the independent contact outside this application.
+    """
+    STATE_CHOICES = [("pending", "Pendente"), ("awaiting_review", "Aguardando revisão"),
+                     ("verified", "Verificado"), ("reprocessed", "Reprocessado"),
+                     ("expired", "Expirado")]
+
+    event = models.ForeignKey(PilotWhatsAppQuarantinedEvent, on_delete=models.PROTECT,
+                              related_name="identity_proofs")
+    instance = models.CharField(max_length=64)
+    clinic = models.ForeignKey(Clinic, on_delete=models.PROTECT,
+                               related_name="whatsapp_identity_proofs")
+    patient = models.ForeignKey("Patient", on_delete=models.PROTECT,
+                                related_name="whatsapp_identity_proofs")
+    identity_digest = models.CharField(max_length=64)
+    challenge_digest = models.CharField(max_length=64)
+    state = models.CharField(max_length=16, choices=STATE_CHOICES, default="pending")
+    method = models.CharField(max_length=24, default="voice_call")
+    call_reference = models.CharField(max_length=120, blank=True)
+    evidence_sha256 = models.CharField(max_length=64, blank=True)
+    requested_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                     related_name="requested_whatsapp_identity_proofs")
+    verified_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                    on_delete=models.PROTECT,
+                                    related_name="verified_whatsapp_identity_proofs")
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
+                                    on_delete=models.PROTECT,
+                                    related_name="reviewed_whatsapp_identity_proofs")
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    verified_at = models.DateTimeField(null=True, blank=True)
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    reprocessed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["event"], condition=models.Q(state__in=("pending", "awaiting_review")),
+            name="pilot_wa_one_pending_proof_per_event",
+        )]
+        indexes = [models.Index(fields=["state", "expires_at"],
+                                name="pilot_wa_identity_proof_ttl")]
 
 
 class PilotWhatsAppOutbound(models.Model):

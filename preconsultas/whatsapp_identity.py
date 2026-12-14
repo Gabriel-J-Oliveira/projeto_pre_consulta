@@ -69,6 +69,13 @@ def event_digest(instance, provider_id):
     return hmac.new(_derived_key(b"quarantine-event-v1"), material, hashlib.sha256).hexdigest()
 
 
+def voice_challenge_digest(proof_id, code):
+    """Bind a short-lived spoken challenge to one proof record without storing it."""
+    material = f"{proof_id}\0{code}".encode("ascii", errors="strict")
+    return hmac.new(_derived_key(b"independent-voice-proof-v1"), material,
+                    hashlib.sha256).hexdigest()
+
+
 def encrypt_payload(value):
     key = base64.urlsafe_b64encode(_derived_key(b"quarantine-encryption-v1"))
     return Fernet(key).encrypt(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()).decode()
