@@ -711,6 +711,37 @@ consulta demonstrativa nova, contato autorizado e confirmação explícita do
 titular. P7 não recebe arquivos nesta entrega; sua decisão apenas respeita os
 documentos já associados pelo fluxo E7. Não inicie E10 como parte desta operação.
 
+### Reconciliação de aceite incerto e telemetria operacional
+
+Um JID telefônico com 10 ou 11 dígitos sem `55` pode ser interpretado como
+número nacional brasileiro somente após validação `phonenumbers`; todos os
+outros formatos continuam usando a interpretação internacional explícita. O
+resultado ainda precisa coincidir com o destinatário normalizado do convite,
+instância e código. Um sufixo numérico de dispositivo do Baileys é removido
+antes da validação do PN. JIDs LID continuam exigindo um `remoteJidAlt` ou
+`senderPn` telefônico válido. A validação do telefone não substitui essa
+associação.
+
+Se um convite estiver `uncertain` e o destinatário enviar resposta autenticada
+`ACEITO <código>` compatível, o inbox persiste primeiro o evento. O worker aceita
+essa evidência tardia, reconcilia o convite e chama os serviços E3 para registrar
+P0/consentimento e preparar P1. Não se atualiza o estado da entrevista por ORM/SQL.
+Sem resposta correspondente, `created`/revisão 0 permanece correto; não retente o
+convite automaticamente.
+
+Logs `pilot_wa` registram etapa, resultado, motivo categórico e apenas indicadores
+sanitizados de JID; nunca conteúdo, telefone, JID, código, token ou credencial.
+Eventos operacionais allowlist (`inbound_received`, `inbound_processed`,
+`outbound_queued`, `outbound_accepted`) aparecem na timeline da recepção sem
+informação clínica. `0018_alter_pilotwhatsappoperationalevent_kind` só atualiza
+as opções do campo de evento; não acrescenta ou apaga colunas nem reescreve dados.
+
+Para a regressão do worker Celery, instale também `infra/e2/requirements.txt`.
+Em PostgreSQL isolado, `test_pilot_whatsapp_e9_postgres` inicia um worker Celery
+de teste com broker em memória e transporte Evolution simulado; ele valida o
+percurso completo sem Redis compartilhado nem envio real. Nunca execute esse
+teste apontando para o banco de homologação.
+
 ## 20. Central da Recepção Aurora funcional
 
 A interface Aurora da recepção entra em `/recepcao/`; exige login ativo e
@@ -745,6 +776,61 @@ banco temporário. Os testes de bloqueio concorrente ignorados em SQLite precisa
 de execução real em PostgreSQL 17 na CI; não trate `check`, SQLite ou screenshots
 como validação PostgreSQL.
 
+### Telefone E.164 e recuperação auditada de convite
+
+`phonenumbers==9.0.45` valida e normaliza telefones no servidor. A Aurora usa um
+componente compartilhado com DDI selecionável (`+55` padrão), máscara brasileira
+`(DD) 9xxxx-xxxx`, colagem de formatos comuns e feedback de DDD/número incompleto.
+Novos cadastros salvam somente dígitos E.164, por exemplo `5511999000101`; a
+Evolution recebe esse valor sem `+` ou pontuação. Não há atualização em massa:
+busca, duplicidade, convites e remetentes do webhook normalizam valores legados
+apenas ao comparar. Números internacionais devem trazer DDI explícito ou ser
+informados com o seletor; o sistema não presume `55` para números estrangeiros.
+
+A migração aditiva `0017_whatsapp_delivery_recovery` cria `PilotWhatsAppDeliveryAttempt`
+e os campos de autorização única de recuperação em `PilotWhatsAppInvite`. O
+backfill registra o estado/count dos convites já tentados com etapa
+`legacy_unknown` e categoria `legacy_unclassified`; ele não inventa status HTTP,
+não altera telefone, consulta, entrevista ou destinatário. Um status descartado
+pela versão anterior não pode ser reconstruído. Novas tentativas guardam ID
+interno, estado, etapa, status HTTP numérico opcional, categoria allowlist,
+autorizador e timestamps, sem copiar corpo de resposta, telefone, token ou texto.
+HTTP 400 em chamada de envio permanece `uncertain`; somente autenticação ou rota
+rejeitada com evidência explícita é classificada como falha definitiva. O worker
+nunca reenvia convite incerto automaticamente.
+
+Antes de migrar a homologação, confira branch/código, plano de `0017`, saúde dos
+serviços e faça backup restrito conforme a seção 20. Com o Compose E4 já ativo,
+use a raiz `/opt/preconsulta` e o arquivo de ambiente local já configurado (não
+mostre seu conteúdo):
+
+~~~sh
+sudo docker compose --env-file .env.e2.local -f compose.e2.yaml -f compose.e4.yaml build web worker
+sudo docker compose --env-file .env.e2.local -f compose.e2.yaml -f compose.e4.yaml run --rm --no-deps web python manage.py migrate
+sudo docker compose --env-file .env.e2.local -f compose.e2.yaml -f compose.e4.yaml up -d --no-deps web worker
+sudo docker compose --env-file .env.e2.local -f compose.e2.yaml -f compose.e4.yaml ps
+~~~
+
+Neste Compose de homologação, `DEBUG=True` e o `runserver` serve os arquivos
+encontrados pelo `staticfiles`; `STATIC_ROOT` não está configurado, portanto
+`collectstatic` não se aplica a esse ambiente. Produção precisa de um pipeline
+de estáticos próprio antes de usar `DEBUG=False`.
+
+Não rode `down`, `down -v`, `load_demo`, `flush`, testes Django ou criação de
+test database no PostgreSQL compartilhado. Evolution, seus bancos/volumes, sessão
+conectada e webhook não precisam ser recriados. Os testes usam banco temporário;
+os cenários marcados para PostgreSQL devem passar na CI PostgreSQL 17 antes de
+serem declarados validados nessa plataforma.
+
+Na Central `/recepcao/`, um convite `uncertain` elegível exibe **Recuperar convite
+incerto**. A rota POST autenticada e protegida por CSRF exige uma confirmação
+humana e usa o telefone atualizado do paciente autorizado. Ela reaproveita o
+mesmo atendimento/convite, registra quem autorizou e só permite uma recuperação.
+Se houver resposta tardia antes do despacho, o worker a processa antes de chamar
+a Evolution; a chave de resposta e as restrições da sessão impedem duplicar
+entrevista ou evento aplicado. A confirmação pode causar uma mensagem real e deve
+ser usada somente após conferir o destinatário; nenhuma recuperação é automática.
+
 ### Homologação autorizada em 13/12/2026
 
 Como exceção explícita ao gate de integração acima, o piloto compartilhado recebeu
@@ -767,3 +853,255 @@ O perfil `recepcao.demo` está ativo e vinculado a uma clínica demonstrativa; a
 senha existente não foi modificada nem documentada. Cadastro e agendamento não
 enviam convite. Consultas canceladas são bloqueadas no serviço antes de iniciar
 novo convite E9; entrevistas ativas não são alteradas automaticamente.
+
+#### Identidade PN/LID, quarentena e resposta de envio
+
+Telefone do paciente permanece em dígitos E.164; PN JID e LID são identidades
+distintas. `remoteJid`, `remoteJidAlt` e `senderPn` são interpretados como
+identidades tipadas. Um PN sem telefone canônico validado (incluindo PN brasileiro
+de 12 dígitos) não é reparado por inserção/remoção do nono dígito. A associação
+normal exige igualdade exata com o telefone do convite. Um LID exige mapeamento
+PN/LID do provedor cujo PN canônico corresponda exatamente ao paciente, ou um
+vínculo criado por serviço interno após confirmação independente por ator
+autorizado. O código do convite não identifica o remetente sozinho; toda busca
+também restringe instância, paciente e clínica.
+
+`PilotWhatsAppIdentityBinding` guarda somente digest HMAC da identidade, paciente,
+clínica, instância, proveniência, autor e momento de verificação. Não guarda JID
+ou telefone bruto. Eventos autenticados sem identidade resolvida entram em
+`PilotWhatsAppQuarantinedEvent`: payload mínimo cifrado com Fernet derivada de
+`DJANGO_SECRET_KEY`, deduplicado por digest HMAC e removido em 24 horas. O Celery
+agenda a limpeza a cada cinco minutos. **Na versão 0019 implantada**, o serviço
+`verify_and_reprocess_quarantined_event` aceita uma string `confirmation_method`;
+isso não prova verificação independente. Não use esse caminho para vincular
+identidades. A correção em revisão remove essa flag e só permite reprocessar com
+PN canônico exato no evento ou vínculo PN/LID de proveniência `provider_pair`,
+escopado por instância e clínica. Vínculos legados `operator_confirmed` não são
+usados para resolver remetentes. A quarentena e os vínculos não são registrados
+no Admin nem retornados à recepção. Se `DJANGO_SECRET_KEY` for trocada antes do
+TTL, eventos pendentes deixam de ser decifráveis e expiram normalmente.
+
+O `sendText` é considerado aceito pelo provedor apenas com `fromMe` e ID de
+mensagem válidos. A resposta pode apresentar PN/LID alternativo: a tentativa fica
+aceita somente quando há PN canônico exato, ou par alternativo PN/LID exato para
+o destinatário solicitado. Um ID válido sem identidade confirmada é preservado
+como `uncertain`, com representação categórica, sem afirmar entrega e sem retry
+automático. Essa distinção não envia mensagens reais durante testes.
+
+A migração aditiva `0019_whatsapp_identity_quarantine` cria os vínculos e a
+quarentena e acrescenta somente um campo categórico ao histórico de tentativas;
+não tem backfill nem altera mensagens, pacientes, convites ou sessões. A nova
+dependência `cryptography` é usada somente para cifrar a quarentena. Em branch de
+homologação, aplique `0019` apenas depois dos checks/CI PostgreSQL 17, backup e
+revisão da migration. Atualize `web` e `worker` sem dependências para a Evolution;
+não reinicie Evolution, não altere pareamento e não limpe seus volumes.
+
+A hipótese do nono dígito foi observada na tabela `IsOnWhatsapp` da Evolution
+2.3.7: a cache tem um PN JID de 12 dígitos e opções com as formas de 12 e 13
+dígitos que diferem somente pelo nono dígito. Isso é proveniência da cache
+`IsOnWhatsapp`, não prova de um mapeamento `signalRepository.lidMapping` nem prova
+do JID exato do evento antigo. A tabela `Message` não retinha mensagens e a
+resposta de 19:01 só deixou indicadores sanitizados; não é possível reconstruir
+essa tentativa nem inferir entrega. Não aplique o patch upstream que insere ou
+remove o nono dígito como heurística automática.
+
+### Homologação autorizada em 13/12/2026
+
+Por autorização explícita, o piloto compartilhado recebeu o HEAD `37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e` da branch Aurora, com CI PostgreSQL 17 aprovada. As migrações `0015` e `0016` foram aplicadas depois da revisão do plano e de um backup protegido por root. Os totais permaneceram: 9 pacientes, 9 consultas, 2 entrevistas, 2 documentos e 4 contas.
+
+Somente `web`, `worker` e `document-worker` foram recriados. PostgreSQL, Redis, Evolution, a instância E4, o webhook, o número conectado e os volumes foram preservados. Checks, drift, contratos e health checks passaram; Evolution permaneceu `open`.
+
+A URL de homologação no Windows é `http://127.0.0.1:18000/recepcao/`, acessada por túnel SSH para `preconsulta-app`. O perfil `recepcao.demo` está ativo e vinculado à clínica de demonstração; a senha existente não foi modificada nem documentada. Cadastro e agendamento não enviam convite; o envio exige ação explícita.
+
+### Correção de identidade E4 implantada — 14/12/2026
+
+A branch `fix/whatsapp-e4-acceptance`, commit `c2521b10c2eedd90931c8421ef32def10f784968`, foi implantada após CI PostgreSQL 17 aprovada. A imagem compartilhada é `preconsulta-e2-app:e4-c2521b1` (ID `sha256:e70942d2f40115c6f1c55174f4b5e4be9826246c095eac7b7bf146dfd35c9663`). O checkout de trabalho em `/opt/preconsulta` tinha alterações locais e ficou intocado; o build foi feito de um `git archive` extraído em `/opt/preconsulta/releases/e4-c2521b1`.
+
+Antes de aplicar a migração aditiva `0019_whatsapp_identity_quarantine`, foi feito e validado backup PostgreSQL sob `/var/backups/preconsulta/`, root-only e modo 0600. A migração acrescenta o resultado categórico do JID de envio e cria tabelas para vínculos verificados por instância/clínica e eventos cifrados de quarentena; não reescreve pacientes, consultas, sessões, convites ou mensagens. Foram atualizados somente `web` e `worker`. Não reinicie nem recrie Evolution para esta alteração.
+
+Validação pós-implantação: Django `check`, drift de migrações, login HTTP 200, web/worker/document-worker/PostgreSQL/Redis/Evolution saudáveis, migração 0019 marcada aplicada, Evolution `open`, webhook `MESSAGES_UPSERT` habilitado e contagens preservadas (10 pacientes, 10 consultas, 3 entrevistas, 2 documentos, 4 usuários). O worker E4 tem `PILOT_WA_ENABLED` ativo e Celery Beat agenda remoção de eventos cifrados expirados a cada 5 minutos. Não execute testes Django no banco compartilhado; a validação automatizada PostgreSQL está no run CI 49183097596.
+
+Os logs descrevem apenas etapas, resultado, status e categorias allowlist; não registrar telefones, JIDs, código de aceite, QR, credenciais ou texto. Eventos sem identidade ficam cifrados por até 24 horas e deduplicados por HMAC. A versão 0019 aceitava uma flag textual como confirmação independente; essa flag não é prova e o caminho não deve ser usado. O código corrigido está registrado abaixo.
+
+O estado `open` confirma a conexão do transporte, não valida a entrega de uma mensagem nem o percurso E4. A mensagem recebida às 19:01 não está persistida pela Evolution e não foi possível recuperar seu identificador; não solicite outro ACEITO até uma nova captura autorizada. Nenhuma mensagem real foi enviada durante esta atualização.
+
+### Captura correlacionada E4 — 13/12/2026
+
+Após CI PostgreSQL 17 aprovada no run
+[49189686847](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49189686847),
+o commit `9a9de68ebd61ea6ca622c0dfa7c0731bc9145409` foi preparado de um `git archive`
+verificado por SHA-256 e implantado em `/opt/preconsulta/releases/e4-9a9de68`.
+A imagem usada por `web` e `worker` é `preconsulta-e2-app:local`, ID
+`sha256:11e3bff8381bff286ac5c581902ee4f10e4cbe7e8e1d7f30eb307d64e911c673`;
+hashes dos módulos de identidade, webhook e migration dentro da imagem conferem
+com o release. O checkout local existente em `/opt/preconsulta` não foi alterado.
+
+Antes da migração, o backup
+`/var/backups/preconsulta/e4-pre-0020-20261213.dump` foi validado com `pg_restore`
+e ficou root-only, modo 0600. O plano listou somente `0020_whatsapp_event_correlation`,
+que adiciona digest HMAC a inbox e outbox sem reescrever o conteúdo dos registros.
+Ela foi aplicada; `manage.py check` e `showmigrations` confirmaram a versão. Apenas
+`web` e `worker` foram recriados, sem dependências. O container e a imagem da
+Evolution ficaram inalterados; seu estado atual segue `open`. Web, worker e
+document-worker estão saudáveis, e Celery confirmou ambos os workers online.
+
+O prefixo curto do HMAC de `event_digest(instance, provider_message_id)` é comum
+nos logs do evento autenticado, quarentena/inbox, processamento Celery e outbox
+P1. O digest completo fica apenas nos campos de correlação e na chave HMAC de
+quarentena. A validação local cobriu o percurso com transporte falso, inclusive
+P0→P1 e correlação; a CI PostgreSQL 17 aprovou o novo HEAD. Nenhuma mensagem
+sintética foi escrita no banco compartilhado.
+
+O reprocessamento foi endurecido: não aceita mais `confirmation_method` fornecido
+por chamador, ignora vínculos legados `operator_confirmed` e exige PN canônico
+exato ou vínculo `provider_pair` verificado e escopado. Não existe ainda fluxo
+próprio de prova independente no produto; se a próxima tentativa não trouxer
+identidade exata/par confiável, mantenha o evento em quarentena e não o associe
+por número aproximado ou código.
+
+No momento desta implantação, os dados seguem em 10 pacientes, 10 consultas, 3
+entrevistas, 2 documentos e 4 contas. A quarentena válida, inbox e outbox estão
+vazios; o convite continua `uncertain` (duas tentativas), e a entrevista `created`.
+Nenhum convite foi reenviado e nenhuma sessão foi criada. O teste real acompanhado
+continua pendente; só após ele será possível confirmar a entrega da pergunta P1
+pela Evolution e sua apresentação na timeline Aurora.
+
+### Verificação de identidade em quarentena pela Aurora
+
+A tela de recepção `GET /recepcao/` mostra eventos ACEITO autenticados que seguem
+pendentes em quarentena e pertencem a uma clínica autorizada. Ela não mostra o
+código, texto ou PN. O operador inicia o desafio por ligação; o desafio é exibido
+somente na sessão do navegador e expira em dez minutos. Faça a ligação pelo
+sistema telefônico corporativo ao número cadastrado, peça que a pessoa leia o
+desafio e guarde a referência verificável da chamada e o artefato sob acesso
+controlado. A Aurora armazena referência e SHA-256, não o áudio.
+
+O modo seguro exige que outra pessoa da recepção, também autorizada pela clínica,
+abra a revisão, confira o artefato fora da aplicação e informe seu hash. Somente
+após essa conferência o serviço cria o vínculo PN–paciente escopado por instância,
+clínica e paciente, reprocessa o evento original e deixa o worker seguir o fluxo
+E3/E9. Em seguida a tela mostra o estágio P1 e o estado da pergunta sem expor seu
+conteúdo. A API não altera `InterviewSession` diretamente e não cria outro convite.
+
+Para o piloto isolado, a mesma pessoa que realizou e registrou a ligação pode
+reconferir a evidência e concluir, mas apenas com opt-in explícito no ambiente.
+No `.env.e2.local`, use `E2_WA_SINGLE_OPERATOR_IDENTITY_PROOF=true`; o Compose
+passa isso como `PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF`. Ausência, valor vazio ou
+qualquer valor diferente de `true` mantém a revisão por segundo operador. O
+arquivo `.env.example` usa `false`. Antes de usar com pacientes reais, configure
+explicitamente `false` e recrie `web` e `worker`. Essa opção não remove o desafio,
+referência ou evidência exigidos e não deve ser ativada fora de ambiente piloto.
+
+Para uma imagem reproduzível, `E2_APP_IMAGE` permite fixar tag versionada; não
+construa a partir do checkout compartilhado quando ele tiver alterações locais.
+Extraia um `git archive` do SHA publicado em um diretório novo sob `releases/`,
+construa a imagem versionada dali, atualize somente `web` e `worker` com
+`--no-deps` e preserve o checkout, banco, volumes e Evolution. Não é necessária
+migração para essa interface.
+
+#### Implantação da interface de verificação no piloto — 13/12/2026
+
+O commit `e787261f20da6cbbac176e87d1a60ba36925f8bd`, da branch
+`fix/whatsapp-e4-acceptance`, está implantado como imagem
+`preconsulta-e2-app:e4-e787261` (`sha256:8b28f9717638591ef76e930ac27d142753aedfcec6206793874a62f12379da4b`).
+O build foi feito de um `git archive` em
+`/opt/preconsulta/releases/e4-e787261`; o checkout preexistente em
+`/opt/preconsulta` tinha alterações locais e não foi alterado. A configuração
+específica do release está em `pilot.env.release` e habilita o modo de prova por
+um único operador apenas neste piloto isolado. O Compose mantém
+`PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF=false` por padrão; antes de uso com
+pacientes reais, desative o opt-in do release e recrie apenas `web` e `worker`.
+
+Somente os containers `web` e `worker` foram atualizados com `--no-deps`. Não
+houve migração nem escrita no banco compartilhado. Django `check`, drift de
+migrações, resposta do worker Celery, saúde dos serviços e estado Evolution
+`open` foram confirmados. Evolution, webhook, sessão, banco e volumes não foram
+reiniciados nem recriados. O evento preservado `c50e2d8a8591bb99` segue pendente;
+nenhuma prova foi registrada, o inbox permanece vazio e não houve reprocessamento
+ou envio de mensagem.
+
+Pelo túnel SSH local, abra `http://127.0.0.1:18000/recepcao/` e entre com uma
+conta ativa de recepção vinculada à clínica do atendimento. Na fila de verificação
+de identidade, inicie o desafio apenas quando puder ligar ao número canônico já
+cadastrado por um canal independente. Leia o desafio durante a chamada e guarde
+uma referência verificável e o artefato de comprovação sob acesso controlado. No
+modo piloto, o mesmo operador pode concluir a revisão informando a referência e
+o SHA-256 do artefato; a aplicação exige desafio e evidência, não uma simples
+marcação. Após confirmação, o serviço cria o vínculo escopado e reprocessa o
+evento original. A tela mostra o resultado operacional de P1 sem expor conteúdo
+clínico. Nenhuma pergunta P1 foi enviada até que essa comprovação seja realmente
+registrada e validada.
+
+### Vínculo manual de identidade para homologação isolada
+
+Esta alternativa não substitui nem remove a verificação por ligação. É um atalho
+de ensaio, desativado por padrão e bloqueado salvo quando as duas variáveis
+chegam explicitamente ao processo Django:
+
+```dotenv
+E2_DEPLOYMENT_ENV=homologation
+E2_WA_TEST_IDENTITY_LINK_ENABLED=true
+```
+
+O Compose passa esses valores como `PRECONSULTA_DEPLOYMENT_ENV` e
+`PILOT_WA_TEST_IDENTITY_LINK_ENABLED`. Seus padrões são `production` e `false`;
+qualquer ambiente diferente de `homologation` bloqueia o recurso mesmo se o
+booleano for ligado. Mantenha o opt-in somente em uma implantação segregada de
+homologação, sem pacientes reais. A operação exige usuário Django ativo com
+`is_staff` e `is_superuser`; a recepção comum não vê nem pode chamar a API.
+
+A migration aditiva `0022_alter_pilotwhatsappidentitybinding_provenance_and_more`
+acrescenta a tabela de auditoria do vínculo de teste e a proveniência
+`pilot_test_manual`. Não reescreve pacientes, sessões, eventos ou convites. Faça o
+backup descrito nas etapas gerais de deploy, confira `showmigrations`, aplique
+`migrate` e atualize apenas `web` e `worker` usando uma imagem versionada extraída
+de `git archive`; nunca reconstrua do checkout sujo compartilhado.
+
+Com as variáveis ligadas apenas na homologação, o superusuário abre
+`/recepcao/` pelo túnel já estabelecido. O cartão **Vincular identidade — Ambiente
+de Testes** exibe o evento ACEITO pendente e somente o paciente do convite único
+compatível. A ação exige seleção explícita, confirmação de cadastro fictício e
+justificativa. Registra usuário, horário, paciente, clínica, instância, evento e
+digest do PN; o valor recebido não é normalizado por heurística. Conflitos e
+repetições são recusados. A confirmação reprocessa o evento original para o inbox;
+Celery segue as transições normais, reconcilia o convite incerto e pode enviar a
+pergunta P1. O estado `accepted` significa que o provedor aceitou a mensagem, não
+que o telefone a recebeu ou leu.
+
+Depois do ensaio, remova as duas atribuições de `pilot.env.release` ou defina
+`E2_WA_TEST_IDENTITY_LINK_ENABLED=false` e `E2_DEPLOYMENT_ENV=production`; recrie
+somente `web` e `worker` com `--no-deps`. Não apague a auditoria. O recurso volta a
+ficar inacessível; o fluxo independente por ligação continua disponível.
+
+#### Registro da implantação de homologação — 14/12/2026
+
+O commit funcional `b739f7128502fce97d3c8ae8fa35c878bada2ed9` está implantado no
+release `/opt/preconsulta/releases/e4-b739f71`, com imagem
+`preconsulta-e2-app:e4-b739f71` (`sha256:1c1dc06cbb333b50c46c543a453e35d51f15b4d51e000ecccfc522548a35cc2f`).
+A CI PostgreSQL da PR #19 passou no run
+[49204490340](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49204490340).
+A migration aditiva 0022 foi aplicada após validar o backup
+`/var/backups/preconsulta/pre-0022-20261214.dump`, com permissão 0600. Somente
+`web` e `worker` foram atualizados; ambos estão saudáveis, o worker respondeu
+`pong`, `manage.py check` passou e não há drift de migrations. Evolution e os
+serviços de banco/cache não foram reiniciados.
+
+No release isolado, `pilot.env.release` habilita o recurso apenas com
+`E2_DEPLOYMENT_ENV=homologation` e `E2_WA_TEST_IDENTITY_LINK_ENABLED=true`.
+Esses valores foram confirmados no ambiente efetivo do container web. Para
+utilizar o cartão, acesse `http://127.0.0.1:18000/recepcao/` pelo túnel SSH,
+entre com o superusuário ativo e confira cuidadosamente o evento e o paciente
+compatível apresentados. Selecione o paciente, marque a confirmação somente se
+for realmente um cadastro fictício controlado pelo operador e informe a
+justificativa. A ação grava auditoria e reprocessa o evento original; Celery
+segue o fluxo normal. Não confirme dados pessoais reais como fictícios. Se essa
+condição não puder ser afirmada, não submeta o formulário e use o fluxo de
+verificação independente por ligação.
+
+Na consulta pós-deploy, o evento `c50e2d8a8591bb99` ainda estava pendente, sem
+inbox nem vínculo auditado; convite `uncertain`, entrevista `created`, sem pergunta
+P1 enviada. Nenhum vínculo, consentimento, mensagem ou transição foi executado
+durante a implantação. Os registros existentes foram preservados (10 pacientes,
+10 consultas, 3 entrevistas, 2 documentos e 4 contas). Após o ensaio, desligue o
+atalho no overlay e volte `E2_DEPLOYMENT_ENV` para `production`, recriando apenas
+`web` e `worker`; mantenha a auditoria.

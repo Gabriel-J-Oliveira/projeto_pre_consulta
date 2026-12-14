@@ -1526,3 +1526,473 @@ Estado: homologação implantada, pronta para revisão manual visual e cadastro 
 atendimento demonstrativo. E3–E9 foram cobertos pela suíte local temporária e CI
 PostgreSQL; não houve teste da suíte no banco compartilhado. A PR #18 permanece
 rascunho e depende da integração ordenada das PRs #16 e #17.
+
+## 31. Normalização de telefones e recuperação E4 — 13/12/2026
+
+Branch local `fix/whatsapp-phone-normalization-recovery`, derivada da integração
+Aurora. Implementação registrada localmente no commit
+`e1eb5127dd7507bf73724cde6d2573666faed1ae`; esse commit contém o código e a
+documentação operacional. Não foi publicado no GitHub; sem push, PR ou CI remota.
+A VM estava em `37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e`, detached, com o diretório
+local não rastreado `infra/e2/evolution-fixed/`; ele permaneceu intocado. A
+alteração foi aplicada como patch revisável, sem checkout Windows alterado.
+
+O serviço central `preconsultas.phone_numbers` usa
+`phonenumbers==9.0.45`, valida celulares brasileiros com DDD e nove dígitos e
+normaliza para dígitos E.164. A Aurora mostra DDI selecionável (`+55` inicial),
+máscara e validação progressiva; backend, duplicidade, convites, JIDs/remetentes
+e transporte compartilham a identidade normalizada. Novos cadastros gravam o
+formato canônico; registros existentes não foram atualizados em massa. Não houve
+deduplicação por telefone.
+
+O envio agora registra tentativa UUID interna, número ordinal, estado, etapa,
+categoria segura, status HTTP numérico e timestamps. A leitura do corpo HTTP é
+limitada e só códigos de erro allowlist são preservados; texto de resposta,
+telefone, mensagens e credenciais não são gravados. HTTP 400 em POST de envio
+continua incerto. A migração aditiva `0017_whatsapp_delivery_recovery` cria a
+tabela de tentativas e registra tentativas antigas como `legacy_unknown` /
+`legacy_unclassified`, sem inventar status HTTP ou alterar destinatário,
+paciente, consulta e entrevista. O endpoint de recuperação autenticado e CSRF
+permite uma única ação explícita, auditada, na mesma consulta/entrevista/convite,
+com o contato atual normalizado; não há retry automático. Respostas atrasadas
+pendentes são reconciliadas antes de reclamar um convite recuperado.
+
+Na tentativa inicial, o convite permaneceu `uncertain` com uma tentativa. A linha
+de auditoria criada pelo backfill não contém status antigo; o provider ID também
+está ausente. A consulta de leitura ao endpoint de busca da Evolution retornou
+zero mensagem enviada correspondente. Isso não prova não-entrega; o HTTP status
+e a entrega histórica não podem ser determinados. O `provider_http_error` antigo
+não foi reclassificado. Naquele momento, a recuperação ficou elegível e nenhuma
+mensagem foi enviada.
+
+Validação local isolada: `manage.py check` passou; `makemigrations --check
+--dry-run` sem alterações; suíte Django completa, 388 passaram e 20 testes
+PostgreSQL foram ignorados por usar SQLite; regressão focada E4/E9/Aurora/telefone,
+60 passaram; teste Node da máscara, 4 passaram; `git diff --check` passou. Não
+havia PostgreSQL descartável local, portanto nenhum resultado local de testes de
+concorrência PostgreSQL é declarado. A migração real no banco compartilhado foi
+aplicada após backup PostgreSQL comprimido validado e protegido root/0600. Os
+serviços foram conferidos antes/depois; Django, PostgreSQL, Redis, Celery, worker
+documental e Evolution permaneceram ativos; Evolution reportou `open` e o
+webhook `MESSAGES_UPSERT` continuou configurado. Foram preservados 10 pacientes,
+10 consultas, 3 entrevistas, 2 documentos e 4 contas. Apenas `web` e `worker`
+foram reconstruídos/recriados; Evolution, seus volumes, sessão e webhook não
+foram alterados. Migração 0017 está aplicada e sem drift. A rota de recepção
+responde pelo túnel e o asset novo retorna HTTP 200; `collectstatic` não se
+aplica ao Compose de homologação (`DEBUG=True`, `runserver`, sem `STATIC_ROOT`).
+
+Foi usada a única recuperação autorizada do convite, preservando a consulta, o
+paciente e a entrevista. O transporte voltou a classificar a resposta da Evolution
+como `invalid_provider_response`, portanto o convite continua `uncertain`; isso
+não prova que a mensagem não foi entregue. A conexão permaneceu `open`. A resposta
+real relatada pelo usuário não aparece no inbox; a sessão segue `created`, revisão
+0, sem pergunta ativa ou saída pendente. Não foi enviado outro convite durante a
+investigação.
+
+#### Diagnóstico do aceite WhatsApp — 13/12/2026
+
+Os POSTs passaram autenticação. Nas capturas, o parser descartou o evento como
+`sender_unresolved` antes de procurar convite ou código; portanto o estado
+`uncertain` não bloqueou a associação e Celery não recebeu trabalho. A Evolution
+retornou ao webhook HTTP 200 (`ignored`), e nenhuma mensagem entrou no inbox.
+
+Na captura sanitizada das 17:05, `remoteJid` e `remoteJidAlt` eram strings no
+domínio de telefone, formato numérico e sem sufixo de dispositivo. Ambos tinham
+faixa de comprimento 12–15; a validação E.164 e a validação local BR falharam, e
+nenhum candidato normalizado correspondeu ao convite. O evento não revelou valores
+ou conteúdo. O cadastro do paciente e o destinatário do convite foram validados
+somente por booleanos: ambos são números válidos e correspondem. Assim, a falha
+está no identificador numérico entregue no evento, mas não há dado suficiente
+para associá-lo com segurança ao contato cadastrado.
+
+As hipóteses de aceitar JID com sufixo de dispositivo e fallback de número
+nacional brasileiro de 11 dígitos foram descartadas: não correspondem à
+estrutura observada (12–15 dígitos, sem sufixo). O usuário confirmou que o
+telefone de origem é o mesmo cadastrado e usado pelo convite. A causa imediata
+continua sendo a ausência de um identificador telefônico validável nos campos
+`remoteJid` e `remoteJidAlt`; o convite `uncertain` não é consultado antes desse
+descarte.
+
+Foi implementado um fallback restrito para `senderPn` no objeto `key` do evento
+Baileys. O campo só é aceito como JID telefônico completo e passa pela mesma
+normalização/validação antes da comparação com o destinatário do convite; não há
+fallback para texto arbitrário nem associação apenas por código. O código foi
+atualizado no checkout `/opt/preconsulta` e no container `web`, que foi reiniciado
+isoladamente. O worker, Evolution, webhook configurado, banco e sessão não foram
+alterados. O caso sintético de fallback no container passou; `manage.py check`
+passou; web e worker estão saudáveis e Evolution permanece `open`. Regressão E4,
+E9 e telefones em SQLite isolado: 40 testes passaram. Nenhuma migração ou envio
+foi realizado.
+
+Estado no momento do deploy do fallback: convite `uncertain` (duas tentativas;
+recuperação usada), sessão `created`, revisão 0, sem pergunta ativa; inbox e
+outbox vazios. A mensagem de 17:05 precedeu a atualização e não foi persistida.
+Ainda não há evidência de que o evento real inclua `senderPn`; portanto a correção
+é candidata, não confirmada no tráfego real. Não reenviei o convite nem criei
+consulta/sessão. `git diff --check` passou. Não houve commit, push ou PR.
+
+Na tentativa informada às 17:25, a captura sanitizada registrou HTTP 200 com
+resposta de 21 bytes e `sender_unresolved`: `remoteJid` e `remoteJidAlt` eram
+numéricos no domínio `s.whatsapp.net`, sem sufixo de dispositivo, na faixa de
+comprimento 11–12, mas inválidos como E.164; `senderPn` estava ausente. O evento
+foi descartado antes da busca do convite. A instrumentação temporária foi então
+removida e o web reiniciado.
+
+Correção mínima adicional: para JIDs telefônicos numéricos sem DDI, somente os
+comprimentos nacionais brasileiros de 10 ou 11 dígitos passam por validação
+`phonenumbers` com região BR. O destinatário ainda precisa coincidir exatamente
+com o convite; outros comprimentos e JIDs continuam rejeitados. A validação do
+caso sintético no container passou, assim como `manage.py check` e 42 testes E4,
+E9 e telefones em SQLite isolado. Apenas o container web foi reiniciado; worker,
+Evolution e banco não foram alterados. Ainda não houve mensagem real após essa
+correção: o convite continua `uncertain`, a entrevista `created` em P0 e inbox e
+outbox seguem vazios. Sem commit, push ou PR.
+
+Próximo passo: após o fallback estar ativo, o titular pode enviar uma única vez
+`ACEITO <código original>` pelo mesmo WhatsApp. Conferir inbox, associação ao
+convite, avanço para P1 e envio da primeira pergunta; não reenviar o convite.
+
+#### Reconciliação ponta a ponta e telemetria — 13/12/2026
+
+Na auditoria do código implantado, a inconsistência hipotética de estados não
+estava presente: `drain()` inclui inbox pendente de convite `accepted`, `uncertain`
+ou `pending`; `apply_reply()` reconcilia um aceite com código e remetente
+correspondentes quando a sessão está `created`, chamando
+`interview.operate(action="invite")` e depois `interview.record_whatsapp_agreement`.
+Essa ordem preserva domínio, revisão e eventos; não há escrita direta do estado
+da entrevista. `created`/revisão 0 enquanto o envio ainda é incerto é o estado
+esperado, até chegar evidência autenticada de recebimento. Testes E9 de aceite
+tardio já cobriam o caminho sem recuperação; foi acrescentada regressão para o
+caso com recuperação usada.
+
+Última evidência real disponível: o callback mais recente foi às 20:25:48 UTC
+(17:25:48 em São Paulo), HTTP 200 com resposta `ignored`; não criou inbox. Não há
+callback posterior nos logs até 20:48 UTC, e a consulta sanitizada ao banco da
+Evolution encontrou zero mensagens persistidas nos últimos 30 minutos. A
+Evolution continua `open`, o webhook está habilitado para `MESSAGES_UPSERT` e
+aponta ao callback interno. Isso não permite determinar se uma tentativa
+posterior chegou ao telefone/Evolution; ela não aparece na aplicação e não pode
+ser recuperada. Uma nova leitura dos logs da VM às 20:56 UTC não encontrou
+callback posterior a 20:25:48 UTC. O banco compartilhado segue com inbox/outbox vazios, convite
+`uncertain` (duas tentativas; recuperação usada) e sessão `created`, revisão 0,
+sem pergunta ativa. Nenhum convite ou mensagem foi enviado por esta validação.
+
+A implementação acrescenta validação de JID brasileiro nacional sem DDI,
+estritamente por `phonenumbers` para 10/11 dígitos e sempre exigindo igualdade
+com destinatário normalizado, instância e código. A telemetria usa códigos fixos
+de etapa/resultado e indicadores categóricos do JID sem valores; a timeline Aurora
+recebe eventos allowlist de resposta recebida/processada e de pergunta preparada/
+aceita pelo provedor. Sem texto, telefone, JID, código ou credenciais. A migração
+`0018_alter_pilotwhatsappoperationalevent_kind` apenas altera choices; `sqlmigrate`
+confirmou operação SQL no-op. Ela não foi aplicada ao banco compartilhado.
+
+Regressão isolada no host Linux: PostgreSQL 17 descartável em rede Docker interna,
+sem portas publicadas nem volume; a suíte criada pelo runner Django foi removida
+ao terminar. O teste ponta a ponta executa o endpoint autenticado, parser,
+associação, inbox PostgreSQL, worker Celery real de teste (`start_worker`, broker
+em memória), reconciliação E3/E9, P1, outbound simulado e deduplicação. Alvo
+focado: 45 testes passaram sem skips. Suíte completa PostgreSQL: 394 passaram,
+incluindo concorrência, sem skips. Esses resultados antecedem a extensão final
+do parser para sufixo numérico de dispositivo; depois dela, quatro casos JID
+(nacional, sufixo, alternativo e LID) passaram em execução Python isolada no
+container, sem acessar banco ou enviar mensagens. `manage.py check` e
+`makemigrations --check --dry-run` passaram; `git diff --check` passou.
+Nenhuma CI do GitHub foi executada. A CI foi ajustada para instalar as
+dependências da worker E2 necessárias à regressão Celery.
+
+Branch local `fix/whatsapp-phone-normalization-recovery`, base HEAD
+`82b5af9e7139cbb991f855d4ce928927416350ae`; correções commitadas em
+`7a1ac566d5806a847af0c0bbd04d351875fd5527`. Não houve push, PR ou CI remota.
+Conceito e deploy foram revisados e atualizados; README não precisou de mudança.
+A migração/telemetria nova não foi aplicada no piloto compartilhado; a VM ainda
+executa a versão anterior com o fallback nacional já implantado.
+
+Pendência para validação real: a mensagem reportada após a correção não aparece
+nos logs do webhook nem no inbox. Só depois de o titular optar por uma nova
+mensagem, com monitoramento de ponta a ponta disponível, será possível confirmar
+o tráfego real; o convite não deve ser reenviado.
+
+#### Captura real acompanhada — 13/12/2026
+
+O titular enviou uma resposta às 22:01:20 UTC (19:01 em São Paulo). A Evolution
+publicou `MESSAGES_UPSERT`; o observador temporário, sem porta publicada, recebeu
+o evento e o encaminhou ao Django. O POST foi autenticado, mas o parser respondeu
+`ignored` por `sender_unresolved`, antes de associar o convite. Os indicadores
+sanitizados mostraram `remoteJid` e `remoteJidAlt` numéricos em
+`s.whatsapp.net`, comprimento categórico 12–13, sem sufixo de dispositivo;
+`senderPn` estava ausente. Nenhum valor do JID, telefone, código ou texto foi
+registrado. Portanto a Evolution publicou o evento; o primeiro bloqueio desta
+tentativa foi a validação do remetente no parser Django.
+
+Não houve inbox, execução Celery, reconciliação, transição P0→P1 ou pergunta de
+saída. O convite permanece `uncertain` (duas tentativas, recuperação já usada);
+a entrevista permanece `created`, revisão 0; inbox/outbox estão vazios. A
+tentativa não pode ser reproduzida, pois o corpo não foi persistido. Não foi
+alterado o parser com base em heurística: os indicadores disponíveis não
+permitem mapear aquele PN a um destinatário exato com segurança.
+
+Depois da captura, o webhook autenticado foi restaurado diretamente para o Django;
+web e worker voltaram ao nível normal de logs e o observador temporário foi
+encerrado. A Evolution permaneceu `open` no mesmo container. Serviços e volumes
+foram preservados. Não foi enviado outro convite. A correção permanece em revisão:
+o percurso sintético PostgreSQL passa, mas a forma de remetente observada no
+tráfego real ainda não é compatível com a normalização segura.
+
+#### Preparação da PR empilhada de reconciliação E4
+
+A branch `fix/whatsapp-e4-acceptance` foi criada a partir de
+`feature/aurora-functional-integration` no HEAD remoto `999b868`. Ela contém as
+correções de normalização/recuperação, a reconciliação autenticada de convite
+incerto, a migração no-op de telemetria, testes PostgreSQL/Celery e o bloqueio
+existente de convites para consultas canceladas. A publicação será um PR em rascunho
+dependente da PR #18, que permanece aberta; não houve merge. O resultado real de
+19:01 foi incluído como limitação explícita: a forma de remetente vista não foi
+normalizada, logo esse percurso ainda não está operacional para o JID observado.
+O teste sintético isolado (45 testes PostgreSQL) e os checks foram executados na
+árvore de código implantada; o código funcional dessa branch coincide com a imagem
+`preconsulta-e2-app:e92e9ca` utilizada na validação. Não houve CI remoto ainda.
+
+#### Diagnóstico e correção de identidade PN/LID — em andamento
+
+Branch de trabalho: `fix/whatsapp-e4-acceptance`, sobre a base remota
+`feature/aurora-functional-integration` (`999b868`). PR #19 permanece rascunho,
+dependente da PR #18 (e, por cadeia, #17 e #16); sem merge. A CI desta correção
+ainda depende da publicação dos novos commits.
+
+A leitura do código confirmou a hipótese de rejeição: `phone_jid()` só retornava
+PN após validação de telefone canônico. Um PN brasileiro de 12 dígitos com o nono
+dígito ausente não satisfaz o formato móvel aceito e era tratado como
+`sender_unresolved`. A validação da resposta de `sendText` também comparava o PN
+extraído ao E.164 e podia transformar um ID de mensagem válido com JID alternativo
+em `invalid_provider_response`. Isso explica a possibilidade técnica, mas o corpo
+da resposta original não foi guardado; não prova qual condição causou a tentativa
+histórica nem se aquela mensagem foi entregue.
+
+Auditoria somente de leitura na VM encontrou 0 mensagens e 0 contatos na persistência
+Evolution; a instância não conserva o corpo do `MESSAGES_UPSERT` antigo. A cache
+`IsOnWhatsapp` tinha 990 entradas. Em uma única entrada, comparada em memória com o
+telefone canônico do atendimento, `remoteJid` era PN com parte numérica de 12
+dígitos; as opções incluíam tanto a forma de 12 como a forma canônica de 13 dígitos,
+com diferença somente pelo nono dígito. A coluna LID dessa entrada não continha um
+identificador. A tabela `Session` guardava um registro com identificadores LID e PN
+de comprimentos distintos, mas não continha o telefone do atendimento, o candidato
+de 12 dígitos ou uma chave `lid-mapping` legível que associasse esses valores.
+Logo, há evidência direta da variante truncada na cache Evolution, mas não de um
+vínculo PN/LID da `signalRepository.lidMapping` para o remetente da captura. A
+captura de 19:01 não reteve o identificador exato; nenhum valor foi exposto.
+
+A issue Evolution #2687 descreve o mesmo padrão de nono dígito perdido em uma
+cache LID/PN, e o commit upstream associado reescreve variantes de número. Essa
+heurística não foi copiada: o fluxo local mantém telefone E.164, PN e LID separados,
+aceita somente PN exato ou par PN/LID verificado, e nunca deduz identidade pela
+edição de dígitos ou pelo código de convite isolado. A migração 0019 é aditiva e
+cria vínculos HMAC escopados por instância/clínica e quarentena cifrada com TTL de
+24 horas; o worker limpa a quarentena a cada cinco minutos e só um serviço interno
+com confirmação independente reprocessa evento após criar o vínculo auditado.
+Envios com ID de provedor mas identidade alternativa não confirmada permanecem
+`uncertain`; nenhum estado significa entrega.
+
+Validação local executada em Python 3.14.4 com SQLite temporário: `manage.py
+check` passou, `makemigrations --check --dry-run` não encontrou drift, 408 testes
+passaram e 22 testes que exigem recursos PostgreSQL foram ignorados pelo backend
+SQLite. Os 40 testes direcionados a telefones/E4 passaram. A CI PostgreSQL 17 da
+PR #19 passou integralmente no run
+[49183097596](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49183097596).
+A análise permite `senderPn`/`remoteJidAlt` quando o `remoteJid` direto não é
+interpretável, mas põe a mensagem em quarentena se campos PN trouxerem identidades
+canônicas conflitantes. Não há reparo de dígitos.
+
+Implantação controlada concluída em 14/12/2026: código da branch E4 no commit
+`c2521b10c2eedd90931c8421ef32def10f784968` (merge de atualização da base
+`7eb5884`), imagem `preconsulta-e2-app:e4-c2521b1` com ID
+`sha256:e70942d2f40115c6f1c55174f4b5e4be9826246c095eac7b7bf146dfd35c9663`.
+Foi criado backup PostgreSQL de modo 0600 e validado antes da migração aditiva
+`0019_whatsapp_identity_quarantine`. Apenas `web` e `worker` foram recriados; o
+checkout sujo original em `/opt/preconsulta` permaneceu em `37f2eb1`, sem limpeza
+ou alterações. A instância Evolution e o container permaneceram inalterados.
+
+Após a atualização, `check`, drift, migração aplicada, login HTTP 200 e health
+checks de web, worker, worker documental, PostgreSQL, Redis e Evolution passaram.
+Os totais permaneceram em 10 pacientes, 10 consultas, 3 entrevistas, 2 documentos
+e 4 contas. A Evolution segue `open`, e o webhook autenticado continua habilitado
+para `MESSAGES_UPSERT`. A tarefa de expiração da quarentena está agendada pelo
+Celery Beat a cada cinco minutos; os logs implantados mantêm identificadores
+apenas categóricos e não incluem JID, telefone, código ou conteúdo.
+
+Nenhuma mensagem foi enviada, nenhum ACEITO foi solicitado e não foi feito novo
+pareamento. A tentativa de 19:01 não pode ser reconstruída porque o evento e seu
+identificador não foram preservados; a variante de 12 dígitos observada na cache
+Evolution é evidência de contexto, não uma prova do remetente histórico. A PR #19
+está atualizada sobre a base corrente, `CLEAN`, aberta e sem merge. Ver o
+procedimento em [docs/deploy.md](../deploy.md).
+
+## 33. Homologação Aurora na VM compartilhada — 13/12/2026
+
+Por autorização explícita, a Aurora foi implantada diretamente para homologação sem mesclar ou alterar a base das PRs empilhadas. A cadeia permaneceu aberta e sem merge.
+
+O piloto avançou de `619d92f` para `37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e`. O ajuste bloqueia iniciar E9 em consulta cancelada, sem interromper entrevistas ativas. A CI PostgreSQL 17 passou no run [49143714316](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49143714316).
+
+Antes da migração, houve backup PostgreSQL protegido por root. As migrações 0015 e 0016 foram aplicadas; os totais permaneceram em 9 pacientes, 9 consultas, 2 entrevistas, 2 documentos e 4 contas. Apenas `web`, `worker` e `document-worker` foram atualizados; Evolution, Redis, PostgreSQL, webhook, sessão e volumes foram preservados. Health checks, Django check, drift, contratos e ping dos workers passaram; Evolution permaneceu `open`.
+
+O túnel HTTP da recepção respondeu, mas não foi possível inspecionar visualmente as telas autenticadas pelo navegador automatizado. A agenda ainda não oferece calendário mensal nem intervalo arbitrário; o acompanhamento expandido segue como painel lateral contextual. Esses limites não impedem cadastro, agendamento ou acompanhamento básico.
+
+A consulta cancelada é bloqueada antes de iniciar convite, mas entrevistas ativas não são interrompidas automaticamente. A PR #18 permanece aberta; a sequência de integração depende de E8 e E9.
+
+## 34. Prontidão de captura E4 e correlação de evento — 13/12/2026
+
+Na validação da identidade WhatsApp, a imagem da aplicação e do worker era
+`preconsulta-e2-app:e4-c2521b1`, ID
+`sha256:e70942d2f40115c6f1c55174f4b5e4be9826246c095eac7b7bf146dfd35c9663`;
+Evolution permaneceu no container/imagem já conectados. A migração 0019 estava
+aplicada, o worker e o worker documental responderam ao ping e o Beat mantinha a
+expiração da quarentena a cada cinco minutos. Quarentena usa Fernet e TTL de 24
+horas. No banco, não havia quarentena pendente, inbox ou outbox; o convite de
+validação seguia `uncertain` com duas tentativas. Nenhuma mensagem foi solicitada
+ou enviada nesta revisão.
+
+A inspeção encontrou dois bloqueios antes de uma captura acompanhada: o digest
+HMAC do provedor existia na quarentena, mas não era propagado pelo inbox e outbox,
+impedindo correlação permanente comum até Celery/P1; e a função de reprocessamento
+aceitava a string fornecida pelo chamador `independent_contact`, sem comprovação
+verificável. A migração 0020 aditiva acrescenta campos de correlação a inbox e
+outbox. Os logs passam a carregar somente um prefixo curto do HMAC, nunca JID,
+telefone, código, texto ou credencial. O reprocessamento da correção exige PN
+canônico exato ou binding `provider_pair` preexistente, com escopo de instância e
+clínica; vínculos legados `operator_confirmed` são ignorados e uma flag textual
+não é prova nem pode criar binding.
+
+Validação local: `manage.py check` passou; `manage.py makemigrations --check --dry-run`
+não encontrou drift, 409 testes SQLite passaram com 22 casos de
+PostgreSQL ignorados e 28 testes focados E4 passaram. A CI PostgreSQL 17 passou
+no run [49189686847](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49189686847).
+O commit funcional `9a9de68ebd61ea6ca622c0dfa7c0731bc9145409` está implantado na
+imagem `preconsulta-e2-app:local`, ID
+`sha256:11e3bff8381bff286ac5c581902ee4f10e4cbe7e8e1d7f30eb307d64e911c673`.
+Migração aditiva 0020 aplicada depois do backup validado em modo 0600. Somente
+`web` e `worker` foram recriados; web, worker e document-worker estão saudáveis,
+Celery respondeu `pong` e Evolution continua `open` no container e imagem
+inalterados. Contagens continuam 10 pacientes, 10 consultas, 3 entrevistas, 2
+documentos e 4 contas. Quarentena pendente, inbox e outbox estão vazios; o convite
+mantém `uncertain` (duas tentativas) e a sessão continua `created`. Nenhuma
+mensagem foi solicitada ou enviada.
+
+O digest HMAC opaco agora percorre webhook, quarentena/inbox, worker e outbox; a
+migração 0020 persiste o mesmo valor sem texto, telefone ou JID e os logs registram
+somente seu prefixo curto. Uma prova independente por flag foi removida: vínculo
+legado `operator_confirmed` não é aceito. Reprocessamento fica restrito a PN
+canônico exato no próprio evento ou mapeamento `provider_pair` comprovado. O
+produto ainda não tem fluxo próprio de prova independente; sem essas evidências,
+um evento deve continuar em quarentena.
+
+PR #19 está aberta, `CLEAN`, sem merge, no commit `9a9de68`. Próximo passo: realizar
+uma única captura real acompanhada. Se a identidade for resolvida por PN/par
+confiável, acompanhar o worker até P1 e confirmar a aceitação da pergunta pela
+Evolution e a timeline Aurora; se não, preservar e analisar o evento em quarentena
+e reportar a evidência faltante, sem associação por aproximação ou novo convite.
+
+## 35. Verificação auditada pela Aurora e modo de revisão do piloto
+
+Atualização da PR #19: aproveita a branch `fix/whatsapp-e4-acceptance` e adiciona
+à Central da Recepção a fila privada de eventos ACEITO em quarentena, o desafio
+temporário por ligação, registro da referência/hash do artefato externo e a
+revisão antes de vincular e reprocessar o evento original. O resultado permanece
+visível na Aurora como estágio da entrevista e estado do primeiro envio, sem texto
+clínico, código ou JID. Não há migration ou convite novo.
+
+A revisão por segundo operador continua padrão. A variável
+`PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF` é `false` por padrão; somente o ambiente
+isolado do piloto pode ativar explicitamente `true` para o mesmo operador conferir
+o artefato após a chamada. Desafio, referência verificável e hash continuam
+obrigatórios, e o vínculo é escopado por instância, clínica e paciente.
+
+Consulta read-only `IsOnWhatsapp` da Evolution 2.3.7 retornou resposta de cache com
+PN correspondente ao evento e indicação LID, mas o código da versão expande as
+opções brasileiras com e sem nono dígito; portanto não prova o vínculo exigido.
+Estado confirmado no PostgreSQL compartilhado em 13/12/2026: evento original
+`c50e2d8a8591bb99` pendente, válido até 14/12/2026 às 22:22 BRT; inbox/vínculo/
+prova ausentes; convite `uncertain`; entrevista `created`; sem P1. Nenhuma
+intervenção de estado ou mensagem foi feita.
+
+Validação local SQLite: `manage.py check` passou; `makemigrations --check --dry-run`
+sem drift; 415 testes passaram (22 casos PostgreSQL foram ignorados no SQLite),
+incluindo fluxo de revisão dual e opt-in single-operator, endpoint Aurora e
+reprocessamento fictício até P1 com transporte simulado. Sintaxe JS e
+`git diff --check` passaram. A CI PostgreSQL 17 passou no run
+[`49200581259`](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49200581259).
+O commit `e787261f20da6cbbac176e87d1a60ba36925f8bd` foi implantado na imagem
+versionada `preconsulta-e2-app:e4-e787261` (`sha256:8b28f9717638591ef76e930ac27d142753aedfcec6206793874a62f12379da4b`).
+Somente `web` e `worker` foram atualizados; nenhuma migração foi necessária ou
+aplicada. Django check, drift de migrações, ping Celery, saúde dos serviços e
+Evolution `open` foram confirmados. O checkout local sujo em `/opt/preconsulta`
+permaneceu intacto, e a Evolution não foi reiniciada.
+
+O evento `c50e2d8a8591bb99` continua pendente e válido até 14/12/2026 às 22:22
+BRT; ainda não há prova registrada, vínculo, inbox ou reprocessamento. O convite
+permanece `uncertain`, a entrevista `created` e nenhuma mensagem P1 foi enviada.
+O próximo passo depende da ligação independente e da confirmação da evidência na
+Aurora; nenhuma ação real de identidade ou mensagem foi feita nesta implantação.
+
+## 36. Alternativa manual de identidade somente em homologação
+
+Em desenvolvimento na branch `fix/whatsapp-e4-acceptance` para a PR #19, sem
+merge. Acrescenta uma ação administrativa na Aurora para vincular explicitamente
+um PN recebido ao paciente do convite compatível, exclusivamente quando
+`PILOT_WA_TEST_IDENTITY_LINK_ENABLED=true` e
+`PRECONSULTA_DEPLOYMENT_ENV=homologation`; a combinação é desligada por padrão e
+nega `production`. Exige superusuário ativo, confirmação explícita de registro
+fictício e justificativa. Mantém o fluxo de verificação independente por ligação.
+
+A migration aditiva 0022 registra auditoria de evento, operador, horário,
+paciente, clínica, instância, digest da identidade e justificativa. Sem heurística
+do nono dígito; conflitos e duplicações são recusados. A confirmação reprocessa o
+evento original pelo webhook/inbox existente e deixa o Celery seguir as transições
+normais, inclusive eventual pergunta P1 pela Evolution. Nenhuma sessão é alterada
+diretamente.
+
+Validação local em SQLite temporário: `manage.py check`,
+`makemigrations --check --dry-run`, `git diff --check` e 421 testes passaram; 22 testes que exigem
+PostgreSQL foram ignorados. Os testes focados cobrem ambiente fechado, produção,
+autorização, CSRF, confirmação de cadastro fictício, conflito, idempotência,
+auditoria, inbox e P0→P1 com transporte simulado. CI PostgreSQL e implantação da
+0022 continuam pendentes; o evento real não foi associado nem reprocessado.
+`docs/planning/README.md` foi atualizado como referência conceitual; `docs/deploy.md`
+documenta os gates e o procedimento de implantação. Nenhuma mudança ao README
+principal é necessária nesta etapa.
+
+#### Implantação controlada em homologação — 14/12/2026
+
+O commit funcional `b739f7128502fce97d3c8ae8fa35c878bada2ed9` foi enviado à PR #19
+e a CI PostgreSQL passou no run
+[49204490340](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49204490340).
+A PR segue aberta, sem merge, com base `feature/aurora-functional-integration`.
+A implantação foi construída de um arquivo do commit em release isolado; o checkout
+preexistente em `/opt/preconsulta`, que tinha alterações locais, permaneceu intacto.
+A imagem de `web` e `worker` é `preconsulta-e2-app:e4-b739f71`, ID
+`sha256:1c1dc06cbb333b50c46c543a453e35d51f15b4d51e000ecccfc522548a35cc2f`.
+
+O plano listou somente a migration aditiva
+`0022_alter_pilotwhatsappidentitybinding_provenance_and_more`. Antes dela, foi
+validado o backup `/var/backups/preconsulta/pre-0022-20261214.dump` (modo 0600).
+A migration foi aplicada. Apenas `web` e `worker` foram atualizados; ambos estão
+saudáveis e o worker respondeu `pong`. Django `check`, verificação de drift de
+migrations, `showmigrations` até 0022 e resposta HTTP do cartão/asset pelo túnel
+foram confirmados. O container e a imagem da Evolution, o webhook, a sessão, os
+bancos e os volumes não foram recriados nem alterados.
+
+A configuração efetiva do container `web` foi conferida como
+`PRECONSULTA_DEPLOYMENT_ENV=homologation` e
+`PILOT_WA_TEST_IDENTITY_LINK_ENABLED=true`. A função de vinculação de teste só
+pode ser concluída por superusuário ativo, com seleção do paciente apresentado,
+confirmação explícita de que é um cadastro fictício controlado pelo operador e
+justificativa. Não foi feita essa confirmação pelo assistente nem criada auditoria
+de vínculo.
+
+Após a implantação, a consulta sanitizada encontrou o evento original
+`c50e2d8a8591bb99` ainda pendente e dentro do prazo, sem inbox ou auditoria de
+vínculo. O convite permanece `uncertain`, a entrevista permanece `created`, e não
+há pergunta P1 enviada. Os totais permanecem 10 pacientes, 10 consultas,
+3 entrevistas, 2 documentos e 4 usuários. Portanto, a implantação preparou o
+caminho, mas não aplicou consentimento nem iniciou a entrevista. A etapa pendente
+é a ação explícita do operador na Aurora, somente se puder confirmar honestamente
+que o cadastro selecionado é fictício e controlado; o serviço então reprocessa o
+evento original e Celery executa as transições normais.

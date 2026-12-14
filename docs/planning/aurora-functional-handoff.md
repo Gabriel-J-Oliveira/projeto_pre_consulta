@@ -95,3 +95,26 @@ vigente antes da atualização.
   antes de ampliar acesso a outras áreas.
 - Horários não têm política de feriados, fuso por unidade ou bloqueios de agenda;
   apenas intervalos sobrepostos para mesmo médico/paciente são rejeitados.
+
+## Telefones e recuperação de convite — 13/12/2026
+
+O campo reutilizável da Aurora mostra seletor de DDI (Brasil `+55` inicialmente),
+máscara de celular BR e estado de validação. Novo paciente, edição e criação de
+paciente dentro do agendamento enviam o número com DDI explícito; a persistência
+e a Evolution usam dígitos E.164. `phonenumbers` é a fonte de validação do
+servidor. Registros legados são comparados por identidade canônica sem alteração
+em massa.
+
+O atendimento com convite `uncertain` expõe ação única de recuperação. A rota
+`POST /recepcao/consultas/<id>/pre-consulta/whatsapp/recuperar/` exige sessão,
+CSRF e `{"confirm_send":true}`. O destinatário é obtido do cadastro autorizado,
+não do payload; o serviço reutiliza convite/sessão e recusa segunda recuperação,
+clínica incompatível, consulta cancelada ou entrevista já avançada. Nenhuma tela
+operacional expõe conteúdo clínico. O botão apenas aparece para convite incerto
+e precisa de confirmação explícita, pois autorizará uma chamada real ao worker.
+
+A tabela `PilotWhatsAppDeliveryAttempt` registra metadados sanitizados de tentativas
+de convite e mensagens E9. O backfill da migração 0017 marca as tentativas
+anteriores como `legacy_unclassified`; o status HTTP histórico descartado pela
+versão anterior não pode ser recuperado. Ver [deploy](../deploy.md) para a
+operação e [ROADMAP](ROADMAP.md) para o resultado do ensaio/deploy.

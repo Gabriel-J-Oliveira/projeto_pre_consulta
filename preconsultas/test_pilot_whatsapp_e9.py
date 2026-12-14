@@ -1,7 +1,7 @@
 """E9 transport tests use fictitious content and never call the provider."""
 import json
 from datetime import timedelta
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
@@ -9,9 +9,10 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from . import interview, whatsapp
+from . import aurora_services, interview, whatsapp
 from .models import (Clinic, Consultation, InterviewEvent, InterviewSession, Patient, ReceptionProfile,
-                     PilotWhatsAppIncoming, PilotWhatsAppInvite, PilotWhatsAppOperationalEvent,
+                     PilotWhatsAppDeliveryAttempt, PilotWhatsAppIncoming, PilotWhatsAppInvite,
+                     PilotWhatsAppOperationalEvent,
                      PilotWhatsAppOutbound)
 from .test_interview import DemoActors, FIXTURE_ANSWERS
 from .test_pilot_whatsapp import CONFIG, RECIPIENT
@@ -114,6 +115,12 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         self.assertNotIn("source_text", encoded)
         self.assertNotIn("answers", encoded)
         self.assertNotIn("recipient", encoded)
+        timeline = aurora_services.operational_timeline(
+            self.case, clinics=self.reception_user.reception_profile.clinics.all(),
+        )
+        labels = {item["label"] for item in timeline}
+        self.assertTrue({"Resposta recebida", "Resposta processada", "Próxima pergunta preparada",
+                         "Mensagem aceita pelo provedor"} <= labels)
         self.client.force_login(self.admin_user)
         self.assertEqual(self.client.get(reverse("recepcao:whatsapp_status", args=[self.case.pk])).status_code, 404)
 
@@ -126,6 +133,83 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         ), (self.session_id, self.invite_id))
         self.assertEqual(PilotWhatsAppInvite.objects.count(), 1)
         self.assertEqual(PilotWhatsAppOutbound.objects.count(), 0)
+
+    def test_uncertain_invite_requires_one_explicit_audited_recovery(self):
+        from .whatsapp_evolution import TransportError
+        self.fake.send_invite.side_effect = [
+            TransportError("provider_http_error", 400, category="provider_http_error", stage="send"),
+            "OUT-RECOVERY",
+        ]
+        whatsapp.drain(self.fake)
+        invite = self.invite
+        self.assertEqual(invite.state, "uncertain")
+        first = PilotWhatsAppDeliveryAttempt.objects.get(invite=invite)
+        self.assertEqual((first.attempt_number, first.status_code, first.stage, first.state),
+                         (1, 400, "send", "uncertain"))
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.fake.send_invite.call_count, 1)
+
+        original_counts = (Consultation.objects.count(), Patient.objects.count(), InterviewSession.objects.count())
+        self.client.force_login(self.reception_user)
+        url = reverse("recepcao:whatsapp_recover", args=[self.case.pk])
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            refused = self.client.post(url, json.dumps({"confirm_send": False}), content_type="application/json")
+            self.assertEqual(refused.status_code, 400)
+            queued = self.client.post(url, json.dumps({"confirm_send": True}), content_type="application/json")
+        self.assertEqual(queued.status_code, 202, queued.content)
+        invite.refresh_from_db()
+        self.assertEqual((invite.pk, invite.session_id), (self.invite_id, self.session_id))
+        self.assertEqual(invite.recipient, RECIPIENT)
+        self.assertTrue(invite.recovery_used)
+        self.assertEqual(invite.recovery_authorized_by_id, self.reception_user.pk)
+        self.assertEqual((Consultation.objects.count(), Patient.objects.count(), InterviewSession.objects.count()),
+                         original_counts)
+
+        whatsapp.drain(self.fake)
+        invite.refresh_from_db()
+        attempts = list(PilotWhatsAppDeliveryAttempt.objects.filter(invite=invite).order_by("attempt_number"))
+        self.assertEqual(invite.state, "accepted")
+        self.assertEqual([item.state for item in attempts], ["uncertain", "accepted"])
+        self.assertEqual(attempts[0].status_code, 400)
+        self.assertTrue(attempts[1].is_recovery)
+        self.assertEqual(attempts[1].authorized_by_id, self.reception_user.pk)
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            repeated = self.client.post(url, json.dumps({"confirm_send": True}), content_type="application/json")
+        self.assertEqual(repeated.status_code, 409)
+        self.assertEqual(PilotWhatsAppDeliveryAttempt.objects.filter(invite=invite).count(), 2)
+
+    def test_late_acceptance_for_uncertain_invite_is_applied_without_recovery_send(self):
+        from .whatsapp_evolution import TransportError
+        self.fake.send_invite.side_effect = TransportError(
+            "provider_http_error", 400, category="provider_http_error", stage="send",
+        )
+        whatsapp.drain(self.fake)
+        self.assertEqual(self.invite.state, "uncertain")
+        self.assertEqual(self.post(self.event(f"ACEITO {self.invite.reply_code}", "IN-LATE-UNCERTAIN")).status_code, 202)
+        whatsapp.drain(self.fake)
+        self.invite.refresh_from_db()
+        self.assertEqual(self.invite.state, "accepted")
+        self.assertEqual(interview.progress(self.session_id, actor=self.reception_user).question_id, "P1")
+        self.assertFalse(self.invite.recovery_used)
+        self.fake.send_invite.assert_called_once()
+
+    def test_late_acceptance_waiting_before_recovery_dispatch_suppresses_new_send(self):
+        from .whatsapp_evolution import TransportError
+        self.fake.send_invite.side_effect = TransportError(
+            "provider_http_error", 400, category="provider_http_error", stage="send",
+        )
+        whatsapp.drain(self.fake)
+        self.client.force_login(self.reception_user)
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
+            response = self.client.post(reverse("recepcao:whatsapp_recover", args=[self.case.pk]),
+                                        json.dumps({"confirm_send": True}), content_type="application/json")
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(self.post(self.event(f"ACEITO {self.invite.reply_code}", "IN-LATE-RECOVERY")).status_code, 202)
+        whatsapp.drain(self.fake)
+        self.invite.refresh_from_db()
+        self.assertEqual(self.invite.state, "accepted")
+        self.assertEqual(interview.progress(self.session_id, actor=self.reception_user).question_id, "P1")
+        self.fake.send_invite.assert_called_once()
 
     def test_start_rejects_number_that_does_not_match_existing_patient_contact(self):
         from .whatsapp import ChannelError

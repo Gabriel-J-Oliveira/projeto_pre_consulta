@@ -47,7 +47,14 @@ def _safe_response(view):
 @require_GET
 @_safe_response
 def aurora_reception(request):
-    service.allowed_clinics(request.user)
+    # In the explicitly enabled homologation-only test mode, a Django
+    # superuser may open the shell for the isolated identity task card. The
+    # reception data APIs remain clinic-scoped and do not grant clinical access.
+    from .whatsapp import test_identity_link_enabled
+    test_admin = (request.user.is_active and request.user.is_staff
+                  and request.user.is_superuser and test_identity_link_enabled())
+    if not test_admin:
+        service.allowed_clinics(request.user)
     return render(request, "preconsultas/aurora_reception.html")
 
 
@@ -102,6 +109,7 @@ def api_appointments(request):
         item = service.serialize_appointment(consultation)
         item["timeline"] = service.operational_timeline(consultation, clinics=clinics)
         item["whatsapp_start_url"] = reverse("recepcao:whatsapp_start", args=[consultation.pk])
+        item["whatsapp_recovery_url"] = reverse("recepcao:whatsapp_recover", args=[consultation.pk])
         item["whatsapp_status_url"] = reverse("recepcao:whatsapp_status", args=[consultation.pk])
         result.append(item)
     return JsonResponse({"appointments": result, "start": start.isoformat(), "end": end.isoformat()})
@@ -205,6 +213,7 @@ def api_appointment_save(request):
     item = service.serialize_appointment(appointment)
     item["timeline"] = service.operational_timeline(appointment, clinics=service.allowed_clinics(request.user))
     item["whatsapp_start_url"] = reverse("recepcao:whatsapp_start", args=[appointment.pk])
+    item["whatsapp_recovery_url"] = reverse("recepcao:whatsapp_recover", args=[appointment.pk])
     item["whatsapp_status_url"] = reverse("recepcao:whatsapp_status", args=[appointment.pk])
     return JsonResponse({"appointment": item, "patient_action": patient_action}, status=201)
 

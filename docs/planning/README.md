@@ -173,7 +173,9 @@ candidatos somente quando **nome completo normalizado e telefone normalizado**
 coincidem, dentro dos pacientes que já têm consultas em clínicas autorizadas.
 
 Nome: Unicode NFKC, espaços normalizados e casefold, sem remoção de acentos.
-Telefone: somente dígitos, com 10 ou 11 dígitos conforme a validação atual.
+Telefone atual: novos cadastros usam identidade internacional E.164 em dígitos,
+validada por `phonenumbers` (ex.: celular brasileiro `55` + DDD + nove dígitos).
+Leituras e comparações normalizam registros legados sem reescrevê-los.
 
 Havendo correspondências, o formulário exige escolher explicitamente um registro
 ou criar novo. Sem correspondência, cria novo. A escolha é validada no servidor e
@@ -307,6 +309,30 @@ documento é um snapshot, não sincronização automática do código ou do Noti
 Não envie `.env`, SQLite, senhas, tokens, documentos privados ou dados de pacientes
 ao chat. Mais contexto técnico pode ser obtido no README da raiz,
 `docs/state-engine.md`, testes e arquivos do domínio — sempre sem segredos.
+
+## 13. Identidade de telefone e tentativas de WhatsApp — 13/12/2026
+
+Aurora apresenta telefone brasileiro com DDI `+55` e máscara nacional; o backend
+centraliza parsing/validação em `preconsultas.phone_numbers` e persiste novos
+cadastros sem pontuação, em dígitos E.164. Entradas nacionais brasileiras são
+interpretadas como BR; entradas internacionais precisam indicar o país por `+`,
+`00` ou pelo seletor. Não se acrescenta `55` por suposição a números estrangeiros.
+Convites, destinatários e remetentes dos webhooks usam essa mesma identidade; as
+comparações aceitam valores legados formatados ou nacionais, sem migração em massa
+nem deduplicação baseada somente no telefone.
+
+O E4/E9 mantém um registro de tentativa com ID interno, estado, etapa, timestamp,
+status HTTP opcional e categoria genérica. Corpo de resposta do provedor, telefone,
+token e mensagem não são copiados para esse registro. Erros HTTP em POST de envio
+permanecem incertos, salvo rejeição de autenticação ou endpoint comprovada; status
+400 isolado não comprova que nada foi entregue. Convite incerto não é reenviado pelo
+worker: a recuperação é uma ação única, autenticada e confirmada pela recepção,
+reutilizando o mesmo atendimento e a mesma sessão. Respostas tardias continuam
+idempotentes. O procedimento operacional está em [docs/deploy.md](../deploy.md).
+
+O telefone é dado pessoal e o canal permanece restrito ao piloto. A validação da
+biblioteca não verifica titularidade, elegibilidade de uso do WhatsApp ou consentimento
+para contato; esses controles continuam fora do escopo desta mudança.
 
 ## 12. Divisão de responsabilidades e limites da trilha Pré-IA
 
@@ -898,6 +924,14 @@ E9 conecta uma consulta já criada pela recepção ao transporte E4, reutilizand
 o motor P0–P9 de E3 e o avaliador determinístico E5. Não cria Patient/Consultation,
 não chama LLM/Ollama e não implementa as telas Aurora. O detalhe de serviços,
 rotas, segurança, fila e limitações está no [handoff E9](../contracts/pilot/E9-WHATSAPP.md).
+O aceite autenticado pode reconciliar uma resposta tardia de convite `uncertain`
+quando instância, código e remetente coincidem exatamente. O worker mantém o
+inbox idempotente e usa `interview.operate(action="invite")` e
+`interview.record_whatsapp_agreement` para registrar os eventos E3 e avançar P0;
+`InterviewSession.state` não é promovido diretamente pelo transporte. Antes da
+resposta autenticada, `created`/revisão 0 é o estado esperado para um envio de
+resultado incerto. Logs e eventos operacionais allowlist registram etapas sem
+telefone, JID, código ou conteúdo clínico.
 O estado desta entrega, SHA, testes e pendências será registrado no
 [ROADMAP](ROADMAP.md) sem concluir E10 ou implantar migração no banco compartilhado.
 
@@ -928,3 +962,62 @@ Detalhes dos endpoints, migração, limites de privacidade e operação estão n
 [deploy §20](../deploy.md#20-central-da-recepção-aurora-funcional). O estado e os
 resultados verificados ficam em [ROADMAP](ROADMAP.md). Implementação em branch
 dependente E9 não significa integração/implantação na VM compartilhada.
+
+## 32. Identidade WhatsApp PN/LID e quarentena
+
+Telefone E.164, PN JID (`@s.whatsapp.net`) e LID (`@lid`) são identidades
+distintas. Um PN de 12 dígitos que não passe na validação do contato não é
+convertido ao telefone canônico por inserção/remoção do nono dígito. A associação
+normal exige PN canônico exato; a alternativa LID exige par PN/LID do provedor que
+coincida exatamente com o paciente e o convite, ou um vínculo verificado por
+confirmação independente. O código de convite, sozinho, nunca identifica o
+remetente. Vínculos incluem instância e clínica.
+
+Eventos autenticados sem remetente resolvido entram em quarentena privada. O
+payload mínimo fica cifrado por até 24 horas; deduplicação usa HMAC e o worker
+limpa eventos expirados a cada cinco minutos. Só após verificação explícita por
+usuário autorizado o serviço associa o vínculo e reprocessa o evento. A quarentena
+não é exposta à recepção nem ao Admin. Detalhes e limitações operacionais estão em
+[deploy §19](../deploy.md#19-entrevista-pelo-whatsapp--e9) e no [ROADMAP](ROADMAP.md).
+
+## 33. Verificação auditada de identidade WhatsApp no piloto
+
+Quando um evento autenticado contém ACEITO, mas o PN não corresponde exatamente
+ao telefone canônico, o evento permanece cifrado em quarentena. A consulta
+Evolution `IsOnWhatsapp` não é prova de identidade: a versão 2.3.7 consulta uma
+cache cujas opções brasileiras incluem formas com e sem o nono dígito. A recepção
+pode usar o painel de verificação na Aurora para iniciar uma ligação ao contato
+cadastrado, confirmar um desafio temporário falado durante a ligação e registrar
+referência verificável e hash de evidência externa. O serviço cria o vínculo por
+instância, clínica e paciente e reprocessa somente o evento preservado após a
+revisão autorizada; não altera diretamente os estados da entrevista.
+
+A revisão por pessoa diferente é o padrão seguro. Somente o piloto isolado pode
+habilitar `PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF=true` explicitamente para
+permitir que o mesmo operador confira o artefato e conclua. `false` é o padrão no
+Compose. Antes de uso com pacientes reais, manter/repor `false` e recriar os
+containers Django que executam o serviço. Nenhum fluxo automatiza ligações ou
+envia convite novo. Consulte o procedimento operacional em
+[docs/deploy.md](../deploy.md).
+
+### 34. Vínculo manual de identidade exclusivo para homologação
+
+O fluxo independente por ligação, desafio e evidência permanece disponível e
+inalterado. Para um piloto controlado com cadastro fictício, há uma alternativa
+manual separada, desativada por padrão. Ela exige simultaneamente a configuração
+`PILOT_WA_TEST_IDENTITY_LINK_ENABLED=true` e
+`PRECONSULTA_DEPLOYMENT_ENV=homologation`, além de um superusuário ativo do Django.
+Qualquer outro ambiente — especialmente `production` — não expõe a opção nem
+aceita o endpoint.
+
+O operador vê o evento cifrado pendente e o cadastro associado ao único convite
+compatível, seleciona explicitamente esse paciente, confirma que é um registro
+fictício controlado e informa uma justificativa. A auditoria guarda operador,
+horário, paciente, clínica, instância, evento, digest da identidade e justificativa.
+O PN é usado exatamente como recebido; não se adiciona nem remove dígitos. Vínculos
+conflitantes ou repetidos são rejeitados. O serviço reprocessa o evento original
+através da inbox e do Celery, sem alterar a sessão diretamente. Como o evento é
+ACEITO, sua aplicação pode avançar P0→P1 e colocar a pergunta real na outbox; use
+somente com dados de teste e transporte autorizado no piloto. Desative a opção ao
+concluir o ensaio. Consulte [docs/deploy.md](../deploy.md) para configuração e
+operação.

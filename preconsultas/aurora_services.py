@@ -15,6 +15,7 @@ from .models import (
     ReceptionActivity,
 )
 from .permissions import reception_clinics
+from .phone_numbers import PhoneNumberError, normalize_phone as canonical_phone, phone_identity
 
 
 class ReceptionInputError(ValueError):
@@ -30,12 +31,10 @@ def normalize_name(value):
 
 
 def normalize_phone(value):
-    if not isinstance(value, str) or not re.fullmatch(r"\+?[0-9() .-]+", value.strip()):
-        raise ReceptionInputError("Informe um telefone válido.")
-    digits = re.sub(r"\D", "", value)
-    if not 8 <= len(digits) <= 15 or digits.startswith("0"):
-        raise ReceptionInputError("Informe um telefone com código do país e DDD, se aplicável.")
-    return digits
+    try:
+        return canonical_phone(value)
+    except PhoneNumberError:
+        raise ReceptionInputError("Informe um WhatsApp válido, com DDD e número completo.") from None
 
 
 def patient_scope(clinics):
@@ -59,7 +58,7 @@ def find_patient_candidates(*, name, phone, clinics, exclude_id=None):
     base = base.filter(phone__icontains=digits[-4:])
     return [patient for patient in base.iterator()
             if normalize_name(patient.name) == normalized
-            and re.sub(r"\D", "", patient.phone) == digits]
+            and phone_identity(patient.phone) == digits]
 
 
 def patient_search_ids(query, clinics):
@@ -68,7 +67,8 @@ def patient_search_ids(query, clinics):
     if len(digits) < 4:
         return []
     return [patient.pk for patient in patient_scope(clinics).only("id", "phone").iterator()
-            if digits in re.sub(r"\D", "", patient.phone)]
+            if digits in re.sub(r"\D", "", patient.phone)
+            or (phone_identity(patient.phone) and digits in phone_identity(patient.phone))]
 
 
 def _patient_in_clinic(patient, clinic, clinics):
@@ -178,6 +178,8 @@ def serialize_appointment(consultation, *, include_phone=True):
             "uncertain": "Conferir resultado do envio", "accepted": "Aguardando aceite",
         }.get(invite.state, "Não enviado") if invite else "Não enviado",
         "has_interview": bool(session),
+        "invite_recovery_available": bool(invite and invite.state == "uncertain" and not invite.recovery_used
+                                           and session.state == "created"),
         "contact_lead_hours": consultation.contact_lead_hours,
     }
 
