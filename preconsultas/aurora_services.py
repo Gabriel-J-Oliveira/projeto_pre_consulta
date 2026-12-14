@@ -587,7 +587,15 @@ def operational_timeline(consultation, *, clinics):
                 "callback": "Retorno combinado", "wrong_number": "Número incorreto",
             }.get(activity.data.get("result"), "Contato registrado")
         result.append({"label": label, "occurred_at": _json_time(activity.occurred_at)})
-    for event in consultation.pilot_wa_events.all():
+    events = consultation.pilot_wa_events.all()
+    interaction_outbounds = set(events.filter(kind="outbound_response_observed", outbound__isnull=False)
+                                 .values_list("outbound_id", flat=True))
+    for event in events:
+        # A later authenticated answer proves interaction with this exact prompt.
+        # Keep the original uncertain receipt in its audit records, while removing
+        # the now-resolved attention badge from the reception timeline.
+        if event.kind == "delivery_attention" and event.outbound_id in interaction_outbounds:
+            continue
         label = dict(PilotWhatsAppOperationalEvent.KIND_CHOICES).get(event.kind, "Atualização da pré-consulta")
         result.append({"label": label, "occurred_at": _json_time(event.occurred_at)})
     result.sort(key=lambda item: item["occurred_at"] or "", reverse=True)

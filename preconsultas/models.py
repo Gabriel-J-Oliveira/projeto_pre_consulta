@@ -1046,6 +1046,10 @@ class PilotWhatsAppOperationalEvent(models.Model):
         ("outbound_response_observed", "Resposta posterior observada"),
     ]
     consultation = models.ForeignKey(Consultation, on_delete=models.PROTECT, related_name="pilot_wa_events")
+    outbound = models.ForeignKey(
+        PilotWhatsAppOutbound, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="operational_events",
+    )
     kind = models.CharField(max_length=32, choices=KIND_CHOICES)
     occurred_at = models.DateTimeField(default=timezone.now)
 

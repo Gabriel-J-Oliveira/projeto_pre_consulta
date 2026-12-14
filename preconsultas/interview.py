@@ -1,6 +1,7 @@
 """Internal rehearsal of the pilot interview. Transport and AI are separate stages."""
 from copy import deepcopy
 from dataclasses import dataclass
+import hashlib
 import re
 import unicodedata
 
@@ -302,7 +303,8 @@ def _resolved_answer(session, outcome, text, event, reason=None, *, previous_eve
 
 
 def _answer_regular(session, actor, source_text, outcome, fields, routine_visit, *,
-                    classification=None, previous_event=None, origin="internal", channel_incoming=None):
+                    classification=None, previous_event=None, origin="internal", channel_incoming=None,
+                    interpreter=None):
     key = session.current_question
     definition = session.script["questions"][int(key[1:])]
     _require(type(fields) is dict and set(fields) <= set(definition["allowed_fields"]), "invalid_input")
@@ -332,6 +334,8 @@ def _answer_regular(session, actor, source_text, outcome, fields, routine_visit,
         details["classification"] = classification
     if previous_event is not None:
         details["previous_reference"] = _reference(previous_event)
+    if interpreter is not None:
+        details["interpreter"] = interpreter
     event = _event(session, actor, "response", question_id=key, data=details,
                    origin=origin, channel_incoming=channel_incoming)
     _resolved_answer(session, outcome, source_text if outcome in {"answered", "partial"} else None, event,
@@ -437,9 +441,39 @@ def _partial_evidence(session):
     ).order_by("-pk").first()
 
 
+def _distinct_clarification(session, definition, result, previous, fields):
+    """Avoid repeating the same prompt; ask about only the still-missing facts."""
+    prior = [item.get("prompt", "").strip().casefold() for item in session.events.filter(
+        kind="response_evaluated", question_id=session.current_question,
+    ).values_list("data", flat=True) if item.get("prompt")]
+    prior.append(definition["prompt"].strip().casefold())
+    current = (result.clarification or "").strip()
+    if current and current.casefold() not in prior:
+        return result
+    required = set(definition["required_fields"])
+    missing = required - set(previous | fields)
+    if session.current_question == "P2":
+        if {"onset", "evolution"} <= missing:
+            prompt = "Pode contar quando percebeu isso pela primeira vez e o que mudou desde então?"
+        elif "onset" in missing:
+            prompt = "Em que momento você percebeu isso pela primeira vez?"
+        else:
+            prompt = "Desde que começou, o que mudou na situação?"
+    else:
+        labels = {"reason": "o motivo da consulta", "impact": "o impacto na rotina", "history": "o histórico mencionado",
+                  "medication_use": "o uso de medicamentos", "medication_name": "o nome do medicamento, se souber",
+                  "allergies": "a informação sobre alergias", "documents_decision": "se pretende enviar documentos",
+                  "additional_information": "outra informação que queira registrar"}
+        detail = ", ".join(labels.get(name, "a informação solicitada") for name in sorted(missing))
+        prompt = f"Não consegui identificar {detail}. Pode explicar com outras palavras?"
+    if prompt.casefold() in prior:
+        prompt = "Para eu registrar sua resposta com clareza, pode explicar esse ponto de outra forma?"
+    return type(result)(result.classification, result.intent, result.fields, result.routine_visit, prompt)
+
+
 @transaction.atomic
 def evaluate_response(session_id, *, actor, expected_revision, question_id, source_text, recap_version=None,
-                      channel_incoming=None):
+                      channel_incoming=None, semantic_result=None):
     """Apply a free-text answer in the fictitious pilot using the local evaluator."""
     session, actor = _locked(session_id, actor, expected_revision, doctor_only=channel_incoming is None)
     source_text = _text(source_text)
@@ -464,6 +498,48 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
     previous_event = _partial_evidence(session)
     previous = previous_event.data["fields"] if previous_event is not None else {}
     result = assess(definition, source_text, command, previous, has_documents=bool(session.documents))
+    interpreter = None
+    if semantic_result is not None:
+        try:
+            fields = semantic_result["fields"]
+            classification = semantic_result["classification"]
+            if (set(semantic_result) != {"session_id", "revision", "question_id", "answer_digest", "classification",
+                                        "fields", "clarification", "provider", "model", "latency_ms"}
+                    or semantic_result["session_id"] != session.pk or semantic_result["revision"] != session.revision
+                    or semantic_result["question_id"] != question_id
+                    or semantic_result["answer_digest"] != hashlib.sha256(source_text.encode("utf-8")).hexdigest()
+                    or classification not in {"sufficient", "partial", "ambiguous", "contradictory", "off_topic"}
+                    or type(fields) is not dict or set(fields) - set(definition["allowed_fields"])
+                    or type(semantic_result["latency_ms"]) is not int or not 0 <= semantic_result["latency_ms"] <= 20000
+                    or any(not isinstance(semantic_result[name], str) or not semantic_result[name]
+                           or len(semantic_result[name]) > 120
+                           for name in ("provider", "model"))
+                    or any(type(value) is not str or not value or len(value) > 500 or value not in source_text
+                           for value in fields.values())):
+                raise ValueError("invalid semantic proposal")
+            conflicts = {key for key, value in fields.items()
+                         if key in previous and previous[key].casefold() != value.casefold()}
+            if conflicts or classification == "contradictory":
+                result = type(result)("contradictory", clarification=
+                                      "Essa informação parece diferente do que você já informou. Qual resposta devo considerar?")
+            elif classification == "off_topic":
+                result = type(result)("off_topic", clarification=semantic_result.get("clarification") or definition["prompt"])
+            else:
+                combined = previous | fields
+                if set(definition["required_fields"]) <= combined.keys():
+                    result = type(result)("sufficient", fields=fields)
+                elif fields:
+                    result = type(result)("partial", fields=fields,
+                                          clarification=semantic_result.get("clarification"))
+                else:
+                    result = type(result)("ambiguous", clarification=semantic_result.get("clarification") or definition["prompt"])
+            interpreter = {"provider": semantic_result["provider"], "model": semantic_result["model"],
+                           "latency_ms": semantic_result["latency_ms"], "evidence": "literal_excerpt"}
+        except (KeyError, TypeError, ValueError):
+            # A malformed or stale model proposal never changes the deterministic E5 result.
+            interpreter = {"provider": "rejected", "evidence": "fallback_e5"}
+    if result.classification != "sufficient" and result.intent == "answer":
+        result = _distinct_clarification(session, definition, result, previous, result.fields)
     prompt = prompt_kind = None
 
     if result.intent in {"unknown", "decline"} or result.classification == "sufficient":
@@ -476,7 +552,7 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
             session, None if channel_incoming else actor, source_text, outcome, fields, result.routine_visit,
             classification=result.classification, previous_event=previous_event if carried else None,
             origin="whatsapp_evolution" if channel_incoming else "internal",
-            channel_incoming=channel_incoming,
+            channel_incoming=channel_incoming, interpreter=interpreter,
         )
     else:
         if _count(session) < definition["clarification_limit"]:
@@ -492,6 +568,7 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
         _event(session, None if channel_incoming else actor, "response_evaluated", question_id=question_id, data={
             "source_text": source_text, "classification": result.classification, "fields": result.fields,
             "prompt": prompt, "prompt_kind": prompt_kind,
+            **({"interpreter": interpreter} if interpreter else {}),
         }, origin="whatsapp_evolution" if channel_incoming else "internal",
             channel_incoming=channel_incoming)
     return EvaluatedReply(_finish(session), result.classification, result.intent, prompt, prompt_kind)

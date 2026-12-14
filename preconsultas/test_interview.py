@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from threading import Barrier
 
+import hashlib
+
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 from django.db import close_old_connections
@@ -241,6 +243,89 @@ class InterviewEngineTests(DemoActors, TestCase):
         self.assertEqual((event.actor, event.data["reason"]), (self.reception_user, "Cancelamento autorizado do ensaio."))
         self.case.refresh_from_db()
         self.assertEqual(self.case.status, Consultation.STATUS_NOT_STARTED)
+
+
+class SemanticInterviewTests(DemoActors, TestCase):
+    def _start_at_p2(self):
+        self.operate("invite")
+        self.respond("Aceito!")
+        self.operate("present")
+        self.current = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P1", source_text=FIXTURE_ANSWERS["P1"][0],
+        ).progress
+        self.assertEqual(self.current.question_id, "P2")
+        self.operate("present")
+
+    def _candidate(self, text, fields, *, classification="partial", clarification="Como evoluiu?"):
+        return {
+            "session_id": self.current.session_id, "revision": self.current.revision, "question_id": "P2",
+            "answer_digest": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "classification": classification, "fields": fields,
+            "clarification": clarification, "provider": "fake", "model": "fake-model", "latency_ms": 1,
+        }
+
+    def test_natural_p2_answer_resolves_both_requirements_without_repeating_question(self):
+        self._start_at_p2()
+        text = "Ha 3 dias, era uma dor fraca e agora estou muita dificuldade de engolir."
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=text,
+            semantic_result=self._candidate(text, {
+                "onset": "Ha 3 dias",
+                "evolution": "era uma dor fraca e agora estou muita dificuldade de engolir",
+            }),
+        )
+        self.current = result.progress
+        self.assertEqual((self.current.question_id, self.current.question_state), ("P3", "not_presented"))
+        event = InterviewEvent.objects.filter(session_id=self.current.session_id, kind="response",
+                                              question_id="P2").get()
+        self.assertEqual(event.data["fields"]["onset"], "Ha 3 dias")
+        self.assertEqual(event.data["fields"]["evolution"], "era uma dor fraca e agora estou muita dificuldade de engolir")
+        self.assertEqual(event.data["interpreter"]["evidence"], "literal_excerpt")
+
+    def test_partial_evidence_is_carried_forward_on_a_distinct_clarification(self):
+        self._start_at_p2()
+        first = "Ha 3 dias"
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=first,
+            semantic_result=self._candidate(first, {"onset": first}, clarification="Como evoluiu desde então?"),
+        )
+        self.current = result.progress
+        session = InterviewSession.objects.get(pk=self.current.session_id)
+        self.assertEqual(session.clarification_reservation, "reserved")
+        self.current = interview.clarify(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision, action="accepted",
+        )
+        self.assertEqual(self.current.question_state, "awaiting_clarification")
+        second = "A dor ficou mais forte."
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=second,
+            semantic_result=self._candidate(second, {"evolution": "ficou mais forte"}),
+        )
+        self.current = result.progress
+        self.assertEqual(self.current.question_id, "P3")
+        response = InterviewEvent.objects.filter(session_id=self.current.session_id, kind="response",
+                                                 question_id="P2").get()
+        self.assertTrue(response.data.get("previous_reference"))
+        self.assertEqual(response.data["fields"], {"onset": first, "evolution": "ficou mais forte"})
+
+    def test_identical_model_clarification_is_replaced_with_a_specific_question(self):
+        self._start_at_p2()
+        original = InterviewSession.objects.get(pk=self.current.session_id).script["questions"][2]["prompt"]
+        answer = "Não sei explicar."
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=answer,
+            semantic_result=self._candidate(answer, {}, classification="ambiguous", clarification=original),
+        )
+        event = InterviewEvent.objects.get(session_id=self.current.session_id, kind="response_evaluated",
+                                           question_id="P2")
+        self.assertNotEqual(event.data["prompt"], original)
+        self.assertIn("quando percebeu", event.data["prompt"])
+        self.assertEqual(result.progress.question_id, "P2")
 
     def test_corrected_recap_reopens_only_affected_question_and_invalidates_old_confirmation(self):
         self.start()
