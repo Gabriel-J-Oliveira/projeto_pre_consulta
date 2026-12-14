@@ -909,3 +909,15 @@ Por autorização explícita, o piloto compartilhado recebeu o HEAD `37f2eb1e7ae
 Somente `web`, `worker` e `document-worker` foram recriados. PostgreSQL, Redis, Evolution, a instância E4, o webhook, o número conectado e os volumes foram preservados. Checks, drift, contratos e health checks passaram; Evolution permaneceu `open`.
 
 A URL de homologação no Windows é `http://127.0.0.1:18000/recepcao/`, acessada por túnel SSH para `preconsulta-app`. O perfil `recepcao.demo` está ativo e vinculado à clínica de demonstração; a senha existente não foi modificada nem documentada. Cadastro e agendamento não enviam convite; o envio exige ação explícita.
+
+### Correção de identidade E4 implantada — 14/12/2026
+
+A branch `fix/whatsapp-e4-acceptance`, commit `c2521b10c2eedd90931c8421ef32def10f784968`, foi implantada após CI PostgreSQL 17 aprovada. A imagem compartilhada é `preconsulta-e2-app:e4-c2521b1` (ID `sha256:e70942d2f40115c6f1c55174f4b5e4be9826246c095eac7b7bf146dfd35c9663`). O checkout de trabalho em `/opt/preconsulta` tinha alterações locais e ficou intocado; o build foi feito de um `git archive` extraído em `/opt/preconsulta/releases/e4-c2521b1`.
+
+Antes de aplicar a migração aditiva `0019_whatsapp_identity_quarantine`, foi feito e validado backup PostgreSQL sob `/var/backups/preconsulta/`, root-only e modo 0600. A migração acrescenta o resultado categórico do JID de envio e cria tabelas para vínculos verificados por instância/clínica e eventos cifrados de quarentena; não reescreve pacientes, consultas, sessões, convites ou mensagens. Foram atualizados somente `web` e `worker`. Não reinicie nem recrie Evolution para esta alteração.
+
+Validação pós-implantação: Django `check`, drift de migrações, login HTTP 200, web/worker/document-worker/PostgreSQL/Redis/Evolution saudáveis, migração 0019 marcada aplicada, Evolution `open`, webhook `MESSAGES_UPSERT` habilitado e contagens preservadas (10 pacientes, 10 consultas, 3 entrevistas, 2 documentos, 4 usuários). O worker E4 tem `PILOT_WA_ENABLED` ativo e Celery Beat agenda remoção de eventos cifrados expirados a cada 5 minutos. Não execute testes Django no banco compartilhado; a validação automatizada PostgreSQL está no run CI 49183097596.
+
+Os logs novos descrevem apenas etapas, resultado, status e categorias allowlist; não registrar telefones, JIDs, código de aceite, QR, credenciais ou texto. Eventos sem identidade ficam cifrados por até 24 horas e deduplicados por HMAC. Reprocessamento só ocorre no serviço interno após associação escopada e confirmação independente por ator autorizado; código do convite não identifica remetente sozinho. Se `DJANGO_SECRET_KEY` mudar antes do TTL, o payload pendente deixa de ser decifrável e expira sem reprocessamento.
+
+O estado `open` confirma a conexão do transporte, não valida a entrega de uma mensagem nem o percurso E4. A mensagem recebida às 19:01 não está persistida pela Evolution e não foi possível recuperar seu identificador; não solicite outro ACEITO até uma nova captura autorizada. Nenhuma mensagem real foi enviada durante esta atualização.

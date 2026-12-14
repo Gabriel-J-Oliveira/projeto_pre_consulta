@@ -1795,20 +1795,36 @@ Envios com ID de provedor mas identidade alternativa não confirmada permanecem
 Validação local executada em Python 3.14.4 com SQLite temporário: `manage.py
 check` passou, `makemigrations --check --dry-run` não encontrou drift, 408 testes
 passaram e 22 testes que exigem recursos PostgreSQL foram ignorados pelo backend
-SQLite. Os 40 testes direcionados a telefones/E4 passaram. A suíte PostgreSQL 17
-e os casos de concorrência ainda dependem de execução real da CI da PR #19; não
-serão descritos como aprovados antes do resultado do GitHub. A análise adicional
-permite `senderPn`/`remoteJidAlt` quando o `remoteJid` direto não é interpretável,
-mas põe a mensagem em quarentena se campos PN trouxerem identidades canônicas
-conflitantes. Não há reparo de dígitos.
+SQLite. Os 40 testes direcionados a telefones/E4 passaram. A CI PostgreSQL 17 da
+PR #19 passou integralmente no run
+[49183097596](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49183097596).
+A análise permite `senderPn`/`remoteJidAlt` quando o `remoteJid` direto não é
+interpretável, mas põe a mensagem em quarentena se campos PN trouxerem identidades
+canônicas conflitantes. Não há reparo de dígitos.
 
-Ainda não houve implantação desta migração nem do código novo na VM. Não houve
-envio, reinício da Evolution, alteração do banco compartilhado ou criação de nova
-sessão WhatsApp. A validação real segue limitada porque o evento anterior não foi
-preservado; nenhum novo ACEITO foi solicitado. Próximos gates: CI PostgreSQL 17,
-revisão do diff/PR e implantação controlada apenas de web/worker com backup e
-migração aditiva, sem tocar na Evolution. Só então telemetria ficará ativa no
-ambiente compartilhado.
+Implantação controlada concluída em 14/12/2026: código da branch E4 no commit
+`c2521b10c2eedd90931c8421ef32def10f784968` (merge de atualização da base
+`7eb5884`), imagem `preconsulta-e2-app:e4-c2521b1` com ID
+`sha256:e70942d2f40115c6f1c55174f4b5e4be9826246c095eac7b7bf146dfd35c9663`.
+Foi criado backup PostgreSQL de modo 0600 e validado antes da migração aditiva
+`0019_whatsapp_identity_quarantine`. Apenas `web` e `worker` foram recriados; o
+checkout sujo original em `/opt/preconsulta` permaneceu em `37f2eb1`, sem limpeza
+ou alterações. A instância Evolution e o container permaneceram inalterados.
+
+Após a atualização, `check`, drift, migração aplicada, login HTTP 200 e health
+checks de web, worker, worker documental, PostgreSQL, Redis e Evolution passaram.
+Os totais permaneceram em 10 pacientes, 10 consultas, 3 entrevistas, 2 documentos
+e 4 contas. A Evolution segue `open`, e o webhook autenticado continua habilitado
+para `MESSAGES_UPSERT`. A tarefa de expiração da quarentena está agendada pelo
+Celery Beat a cada cinco minutos; os logs implantados mantêm identificadores
+apenas categóricos e não incluem JID, telefone, código ou conteúdo.
+
+Nenhuma mensagem foi enviada, nenhum ACEITO foi solicitado e não foi feito novo
+pareamento. A tentativa de 19:01 não pode ser reconstruída porque o evento e seu
+identificador não foram preservados; a variante de 12 dígitos observada na cache
+Evolution é evidência de contexto, não uma prova do remetente histórico. A PR #19
+está atualizada sobre a base corrente, `CLEAN`, aberta e sem merge. Ver o
+procedimento em [docs/deploy.md](../deploy.md).
 
 ## 33. Homologação Aurora na VM compartilhada — 13/12/2026
 
