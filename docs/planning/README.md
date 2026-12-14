@@ -999,3 +999,25 @@ Compose. Antes de uso com pacientes reais, manter/repor `false` e recriar os
 containers Django que executam o serviço. Nenhum fluxo automatiza ligações ou
 envia convite novo. Consulte o procedimento operacional em
 [docs/deploy.md](../deploy.md).
+
+### 34. Vínculo manual de identidade exclusivo para homologação
+
+O fluxo independente por ligação, desafio e evidência permanece disponível e
+inalterado. Para um piloto controlado com cadastro fictício, há uma alternativa
+manual separada, desativada por padrão. Ela exige simultaneamente a configuração
+`PILOT_WA_TEST_IDENTITY_LINK_ENABLED=true` e
+`PRECONSULTA_DEPLOYMENT_ENV=homologation`, além de um superusuário ativo do Django.
+Qualquer outro ambiente — especialmente `production` — não expõe a opção nem
+aceita o endpoint.
+
+O operador vê o evento cifrado pendente e o cadastro associado ao único convite
+compatível, seleciona explicitamente esse paciente, confirma que é um registro
+fictício controlado e informa uma justificativa. A auditoria guarda operador,
+horário, paciente, clínica, instância, evento, digest da identidade e justificativa.
+O PN é usado exatamente como recebido; não se adiciona nem remove dígitos. Vínculos
+conflitantes ou repetidos são rejeitados. O serviço reprocessa o evento original
+através da inbox e do Celery, sem alterar a sessão diretamente. Como o evento é
+ACEITO, sua aplicação pode avançar P0→P1 e colocar a pergunta real na outbox; use
+somente com dados de teste e transporte autorizado no piloto. Desative a opção ao
+concluir o ensaio. Consulte [docs/deploy.md](../deploy.md) para configuração e
+operação.

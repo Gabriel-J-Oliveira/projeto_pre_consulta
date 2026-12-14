@@ -17,7 +17,8 @@ from .whatsapp import ChannelError, MAX_WEBHOOK_BYTES, receive_webhook
 from .whatsapp_evolution import EvolutionClient, EvolutionConfig
 from .models import (Consultation, InterviewSession, PilotWhatsAppInvite,
                      PilotWhatsAppOperationalEvent, PilotWhatsAppIdentityProof,
-                     PilotWhatsAppQuarantinedEvent, PilotWhatsAppOutbound)
+                     PilotWhatsAppQuarantinedEvent, PilotWhatsAppOutbound,
+                     PilotWhatsAppIncoming)
 from .state_engine import authorized_roles
 from . import whatsapp
 
@@ -287,3 +288,102 @@ def whatsapp_identity_operations(request):
             "first_question_delivery": first_question.state if first_question else None,
         })
     return JsonResponse({"events": items})
+
+
+def _test_identity_admin(user):
+    return bool(user.is_authenticated and user.is_active and user.is_staff and user.is_superuser)
+
+
+@login_required
+@require_GET
+def whatsapp_test_identity_operations(request):
+    """Expose a sanitized test-only queue to Django administrators."""
+    if not _test_identity_admin(request.user) or not whatsapp.test_identity_link_enabled():
+        return JsonResponse({"status": "not_found"}, status=404)
+    config = EvolutionConfig.load()
+    if config is None:
+        return JsonResponse({"status": "disabled"}, status=404)
+    now = timezone.now()
+    events = PilotWhatsAppQuarantinedEvent.objects.filter(
+        instance=config.instance, state="pending", expires_at__gt=now,
+    ).order_by("received_at", "pk")[:50]
+    recent = PilotWhatsAppQuarantinedEvent.objects.filter(
+        instance=config.instance, state="reprocessed", processed_at__gte=now - timedelta(hours=24),
+    ).order_by("-processed_at", "pk")[:20]
+    items = []
+    for event in list(events) + list(recent):
+        try:
+            payload = whatsapp.decrypt_payload(event.encrypted_payload)
+            match = whatsapp.REPLY.fullmatch(payload.get("text") or "")
+            if not match or match.group(1).upper() != "ACEITO":
+                continue
+            pns = {whatsapp.identity_digest(event.instance, identity): identity
+                   for identity in whatsapp.identities_from_key(payload.get("key", {}))
+                   if identity.kind == "pn"}
+            if len(pns) != 1:
+                continue
+            invites = list(PilotWhatsAppInvite.objects.select_related(
+                "session__consultation__patient", "session__consultation__clinic",
+            ).filter(
+                instance=event.instance, reply_code=match.group(2).upper(),
+                state__in=("sending", "accepted", "uncertain"),
+            )[:2])
+            if len(invites) != 1:
+                continue
+            consultation = invites[0].session.consultation
+            incoming = PilotWhatsAppIncoming.objects.filter(
+                correlation_digest=event.event_digest,
+            ).select_related("invite__session").first() if event.state == "reprocessed" else None
+            outbound = PilotWhatsAppOutbound.objects.filter(
+                invite=invites[0], question_id="P1", kind="question",
+            ).order_by("-pk").first() if event.state == "reprocessed" else None
+            items.append({
+                "event": event.pk,
+                "correlation": event.event_digest[:16],
+                "received_at": event.received_at.isoformat(),
+                "expires_at": event.expires_at.isoformat(),
+                "pn_digits": len(next(iter(pns.values())).value.split("@", 1)[0].split(":", 1)[0]),
+                "patient": consultation.patient_id,
+                "patient_name": consultation.patient.name,
+                "masked_phone": consultation.patient.masked_phone,
+                "clinic": consultation.clinic_id,
+                "clinic_name": consultation.clinic.name,
+                "consultation": consultation.pk,
+                "result": "reprocessed" if event.state == "reprocessed" else None,
+                "inbox_state": incoming.state if incoming else None,
+                "interview_state": invites[0].session.state if incoming else None,
+                "current_stage": invites[0].session.current_question if incoming else None,
+                "first_question_delivery": outbound.state if outbound else None,
+            })
+        except (ValueError, TypeError, ChannelError):
+            continue
+    return JsonResponse({"events": items})
+
+
+@login_required
+@require_POST
+def link_test_whatsapp_identity(request):
+    """Manually link an unresolved PN only in explicit pilot homologation mode."""
+    if not _test_identity_admin(request.user) or not whatsapp.test_identity_link_enabled():
+        return JsonResponse({"status": "not_found"}, status=404)
+    config = EvolutionConfig.load()
+    if config is None:
+        return JsonResponse({"status": "disabled"}, status=404)
+    try:
+        if request.content_type != "application/json" or len(request.body) > 2048:
+            return JsonResponse({"status": "invalid_request"}, status=400)
+        payload = json.loads(request.body)
+        if not isinstance(payload, dict) or set(payload) != {
+                "event", "patient", "clinic", "confirm_fictitious_record", "justification"}:
+            return JsonResponse({"status": "invalid_request"}, status=400)
+        result = whatsapp.link_test_identity_and_reprocess(
+            int(payload["event"]), actor=request.user, patient_id=int(payload["patient"]),
+            clinic_id=int(payload["clinic"]),
+            confirm_fictitious_record=payload["confirm_fictitious_record"],
+            justification=payload["justification"], config=config,
+        )
+    except PermissionDenied:
+        return JsonResponse({"status": "forbidden"}, status=403)
+    except (ChannelError, TypeError, ValueError, ValidationError, KeyError):
+        return JsonResponse({"status": "test_link_not_available"}, status=409)
+    return JsonResponse({"status": result, "event": int(payload["event"])}, status=202)

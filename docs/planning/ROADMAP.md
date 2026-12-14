@@ -1931,3 +1931,30 @@ BRT; ainda não há prova registrada, vínculo, inbox ou reprocessamento. O conv
 permanece `uncertain`, a entrevista `created` e nenhuma mensagem P1 foi enviada.
 O próximo passo depende da ligação independente e da confirmação da evidência na
 Aurora; nenhuma ação real de identidade ou mensagem foi feita nesta implantação.
+
+## 36. Alternativa manual de identidade somente em homologação
+
+Em desenvolvimento na branch `fix/whatsapp-e4-acceptance` para a PR #19, sem
+merge. Acrescenta uma ação administrativa na Aurora para vincular explicitamente
+um PN recebido ao paciente do convite compatível, exclusivamente quando
+`PILOT_WA_TEST_IDENTITY_LINK_ENABLED=true` e
+`PRECONSULTA_DEPLOYMENT_ENV=homologation`; a combinação é desligada por padrão e
+nega `production`. Exige superusuário ativo, confirmação explícita de registro
+fictício e justificativa. Mantém o fluxo de verificação independente por ligação.
+
+A migration aditiva 0022 registra auditoria de evento, operador, horário,
+paciente, clínica, instância, digest da identidade e justificativa. Sem heurística
+do nono dígito; conflitos e duplicações são recusados. A confirmação reprocessa o
+evento original pelo webhook/inbox existente e deixa o Celery seguir as transições
+normais, inclusive eventual pergunta P1 pela Evolution. Nenhuma sessão é alterada
+diretamente.
+
+Validação local em SQLite temporário: `manage.py check`,
+`makemigrations --check --dry-run`, `git diff --check` e 421 testes passaram; 22 testes que exigem
+PostgreSQL foram ignorados. Os testes focados cobrem ambiente fechado, produção,
+autorização, CSRF, confirmação de cadastro fictício, conflito, idempotência,
+auditoria, inbox e P0→P1 com transporte simulado. CI PostgreSQL e implantação da
+0022 continuam pendentes; o evento real não foi associado nem reprocessado.
+`docs/planning/README.md` foi atualizado como referência conceitual; `docs/deploy.md`
+documenta os gates e o procedimento de implantação. Nenhuma mudança ao README
+principal é necessária nesta etapa.

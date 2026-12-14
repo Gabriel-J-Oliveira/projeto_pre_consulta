@@ -795,7 +795,8 @@ class PilotWhatsAppIdentityBinding(models.Model):
     KIND_CHOICES = [("pn", "Phone JID"), ("lid", "Linked ID")]
     PROVENANCE_CHOICES = [("provider_pair", "Provider supplied PN/LID pair"),
                           ("operator_confirmed", "Legacy unverified operator assertion"),
-                          ("independent_voice_call", "Independent voice challenge")]
+                          ("independent_voice_call", "Independent voice challenge"),
+                          ("pilot_test_manual", "Manual test-only pilot link")]
 
     instance = models.CharField(max_length=64)
     clinic = models.ForeignKey(Clinic, on_delete=models.PROTECT, related_name="whatsapp_identity_bindings")
@@ -881,6 +882,29 @@ class PilotWhatsAppIdentityProof(models.Model):
         )]
         indexes = [models.Index(fields=["state", "expires_at"],
                                 name="pilot_wa_identity_proof_ttl")]
+
+
+class PilotWhatsAppTestIdentityLink(models.Model):
+    """Auditable, explicitly test-only manual PN association for a pilot event."""
+    event = models.OneToOneField(PilotWhatsAppQuarantinedEvent, on_delete=models.PROTECT,
+                                 related_name="test_identity_link")
+    binding = models.ForeignKey(PilotWhatsAppIdentityBinding, on_delete=models.PROTECT,
+                                related_name="test_link_audits")
+    instance = models.CharField(max_length=64)
+    clinic = models.ForeignKey(Clinic, on_delete=models.PROTECT,
+                               related_name="whatsapp_test_identity_links")
+    patient = models.ForeignKey(Patient, on_delete=models.PROTECT,
+                                related_name="whatsapp_test_identity_links")
+    identity_digest = models.CharField(max_length=64)
+    operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                 related_name="whatsapp_test_identity_links")
+    justification = models.CharField(max_length=500)
+    fictitious_record_confirmed = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["instance", "clinic", "created_at"],
+                                name="pilot_wa_test_link_scope")]
 
 
 class PilotWhatsAppOutbound(models.Model):

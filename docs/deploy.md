@@ -1031,3 +1031,44 @@ marcação. Após confirmação, o serviço cria o vínculo escopado e reprocess
 evento original. A tela mostra o resultado operacional de P1 sem expor conteúdo
 clínico. Nenhuma pergunta P1 foi enviada até que essa comprovação seja realmente
 registrada e validada.
+
+### Vínculo manual de identidade para homologação isolada
+
+Esta alternativa não substitui nem remove a verificação por ligação. É um atalho
+de ensaio, desativado por padrão e bloqueado salvo quando as duas variáveis
+chegam explicitamente ao processo Django:
+
+```dotenv
+E2_DEPLOYMENT_ENV=homologation
+E2_WA_TEST_IDENTITY_LINK_ENABLED=true
+```
+
+O Compose passa esses valores como `PRECONSULTA_DEPLOYMENT_ENV` e
+`PILOT_WA_TEST_IDENTITY_LINK_ENABLED`. Seus padrões são `production` e `false`;
+qualquer ambiente diferente de `homologation` bloqueia o recurso mesmo se o
+booleano for ligado. Mantenha o opt-in somente em uma implantação segregada de
+homologação, sem pacientes reais. A operação exige usuário Django ativo com
+`is_staff` e `is_superuser`; a recepção comum não vê nem pode chamar a API.
+
+A migration aditiva `0022_alter_pilotwhatsappidentitybinding_provenance_and_more`
+acrescenta a tabela de auditoria do vínculo de teste e a proveniência
+`pilot_test_manual`. Não reescreve pacientes, sessões, eventos ou convites. Faça o
+backup descrito nas etapas gerais de deploy, confira `showmigrations`, aplique
+`migrate` e atualize apenas `web` e `worker` usando uma imagem versionada extraída
+de `git archive`; nunca reconstrua do checkout sujo compartilhado.
+
+Com as variáveis ligadas apenas na homologação, o superusuário abre
+`/recepcao/` pelo túnel já estabelecido. O cartão **Vincular identidade — Ambiente
+de Testes** exibe o evento ACEITO pendente e somente o paciente do convite único
+compatível. A ação exige seleção explícita, confirmação de cadastro fictício e
+justificativa. Registra usuário, horário, paciente, clínica, instância, evento e
+digest do PN; o valor recebido não é normalizado por heurística. Conflitos e
+repetições são recusados. A confirmação reprocessa o evento original para o inbox;
+Celery segue as transições normais, reconcilia o convite incerto e pode enviar a
+pergunta P1. O estado `accepted` significa que o provedor aceitou a mensagem, não
+que o telefone a recebeu ou leu.
+
+Depois do ensaio, remova as duas atribuições de `pilot.env.release` ou defina
+`E2_WA_TEST_IDENTITY_LINK_ENABLED=false` e `E2_DEPLOYMENT_ENV=production`; recrie
+somente `web` e `worker` com `--no-deps`. Não apague a auditoria. O recurso volta a
+ficar inacessível; o fluxo independente por ligação continua disponível.

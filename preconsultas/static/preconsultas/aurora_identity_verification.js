@@ -1,13 +1,16 @@
 (() => {
   'use strict';
   const card = document.querySelector('#wa-identity-operations');
+  const testCard = document.querySelector('#wa-test-identity-operations');
   if (!card) return;
   const $ = (selector, scope = card) => scope.querySelector(selector);
   const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const csrf = document.querySelector('input[name=csrfmiddlewaretoken]')?.value || '';
   const challengeInMemory = new Map();
   const listUrl = '/recepcao/api/whatsapp/verificacoes-identidade/';
+  const testListUrl = '/recepcao/api/whatsapp/vinculos-identidade-teste/';
   let refreshTimer;
+  let testRefreshTimer;
 
   async function request(url, options = {}) {
     const headers = {'Accept':'application/json', ...(options.body ? {'Content-Type':'application/json','X-CSRFToken':csrf} : {})};
@@ -59,6 +62,31 @@
       card.hidden = true;
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(load, 30000);
+    }
+  }
+
+  function testEventCard(item) {
+    const time = new Date(item.received_at).toLocaleString('pt-BR', {dateStyle:'short', timeStyle:'short'});
+    if (item.result === 'reprocessed') {
+      const stage = item.current_stage === 'P1' ? 'P1 iniciada' : (item.interview_state || 'aguardando worker');
+      const delivery = ({pending:'na fila', sending:'sendo enviada', accepted:'aceita pelo provedor', uncertain:'resultado incerto', failed:'falhou'})[item.first_question_delivery] || 'ainda não enfileirada';
+      return `<article class="identity-item"><div class="identity-person"><div><h3>Evento ${esc(item.correlation)}</h3><p>${esc(item.patient_name)} · ${esc(item.clinic_name)}</p><small>Inbox: ${esc(item.inbox_state || 'registrado')}</small></div></div><div class="identity-content"><div class="identity-outcome"><strong>Evento original reprocessado</strong><p>Entrevista: ${esc(stage)} · primeira pergunta: ${esc(delivery)}.</p></div></div></article>`;
+    }
+    return `<article class="identity-item"><div class="identity-person"><div><h3>Evento ${esc(item.correlation)}</h3><p>${esc(item.clinic_name)} · recebido ${esc(time)}</p><small>PN recebido: ${esc(item.pn_digits)} dígitos; nenhuma alteração automática será feita.</small></div></div><div class="identity-content"><form class="test-identity-link-form" data-event="${Number(item.event)}" data-clinic="${Number(item.clinic)}"><div class="identity-step"><strong>Paciente fictício para associação</strong><label>Selecione o cadastro controlado<select name="patient_id" required><option value="${Number(item.patient)}">${esc(item.patient_name)} · ${esc(item.masked_phone)} · consulta demonstrativa</option></select></label><p>A associação ficará restrita a esta instância e clínica.</p><label class="identity-confirm"><input type="checkbox" name="confirm_fictitious_record" required> Confirmo que este cadastro é fictício e está sob meu controle para o piloto de testes.</label><label>Justificativa do vínculo de teste<textarea name="justification" required minlength="12" maxlength="500" rows="3" placeholder="Descreva por que este vínculo pertence ao cenário fictício controlado"></textarea></label><p class="identity-hint">A operação registra seu usuário e horário, vincula exatamente o PN preservado e reprocessa o evento. Isso pode registrar ACEITO e enfileirar a pergunta P1 para o número cadastrado.</p><button class="primary" type="submit">Vincular identidade e reprocessar</button><span class="identity-error" role="alert"></span></div></form></div></article>`;
+  }
+
+  async function loadTest() {
+    if (!testCard) return;
+    try {
+      const data = await request(testListUrl);
+      $('#wa-test-identity-items', testCard).innerHTML = (data.events || []).map(testEventCard).join('');
+      testCard.hidden = !data.events?.length && !$('#wa-test-identity-result', testCard).textContent;
+      if (data.events?.some(item => item.result !== 'reprocessed')) clearTimeout(testRefreshTimer);
+      else testRefreshTimer = setTimeout(loadTest, 8000);
+    } catch {
+      testCard.hidden = true;
+      clearTimeout(testRefreshTimer);
+      testRefreshTimer = setTimeout(loadTest, 30000);
     }
   }
 
@@ -127,6 +155,36 @@
       button.disabled = false;
     }
   });
+
+  if (testCard) {
+    testCard.addEventListener('submit', async event => {
+      const form = event.target.closest('.test-identity-link-form');
+      if (!form) return;
+      event.preventDefault();
+      const button = form.querySelector('button[type=submit]');
+      const errorNode = form.querySelector('.identity-error');
+      button.disabled = true;
+      errorNode.textContent = '';
+      try {
+        const result = await request('/recepcao/api/whatsapp/vinculos-identidade-teste/salvar/', {
+          method:'POST', body:JSON.stringify({
+            event:Number(form.dataset.event), patient:Number(form.elements.patient_id.value), clinic:Number(form.dataset.clinic),
+            confirm_fictitious_record:form.elements.confirm_fictitious_record.checked,
+            justification:form.elements.justification.value.trim(),
+          }),
+        });
+        $('#wa-test-identity-result', testCard).textContent = result.status === 'recorded'
+          ? 'Vínculo de teste auditado. O evento original entrou no inbox e será processado pelo Celery; acompanhe a atualização abaixo.'
+          : 'O evento já estava registrado no inbox. Acompanhe o estado da entrevista abaixo.';
+        await loadTest();
+      } catch (error) {
+        errorNode.textContent = `Não foi possível vincular: ${error.message}`;
+        button.disabled = false;
+      }
+    });
+    $('#wa-test-identity-refresh', testCard)?.addEventListener('click', loadTest);
+    loadTest();
+  }
 
   $('#wa-identity-refresh').addEventListener('click', load);
   load();

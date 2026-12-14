@@ -16,7 +16,8 @@ from . import interview
 from .models import (Consultation, InterviewSession, PilotWhatsAppDeliveryAttempt,
                      Patient, PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOperationalEvent, PilotWhatsAppOutbound,
-                     PilotWhatsAppQuarantinedEvent, PilotWhatsAppIdentityProof)
+                     PilotWhatsAppQuarantinedEvent, PilotWhatsAppIdentityProof,
+                     PilotWhatsAppTestIdentityLink)
 from .pilot_contracts import fingerprint, validate
 from .pilot_contracts.validation import event_identity
 from .phone_numbers import PhoneNumberError, normalize_phone
@@ -38,6 +39,20 @@ def single_operator_identity_proof_enabled():
     return os.getenv("PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF", "false").strip().lower() in {
         "1", "true", "yes", "on",
     }
+
+
+def test_identity_link_enabled():
+    """Two explicit settings are required; every other environment is closed."""
+    enabled = os.getenv("PILOT_WA_TEST_IDENTITY_LINK_ENABLED", "false").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    environment = os.getenv("PRECONSULTA_DEPLOYMENT_ENV", "production").strip().lower()
+    return enabled and environment == "homologation"
+
+
+def _is_test_identity_operator(actor):
+    return bool(actor and actor.is_authenticated and actor.is_active
+                and actor.is_staff and actor.is_superuser and test_identity_link_enabled())
 
 
 def _safe_jid_indicators(key):
@@ -319,11 +334,14 @@ def receive_webhook(raw, config):
         return _quarantine_unresolved(parsed, config)
     bindings = []
     if recipient is None:
+        accepted_provenances = ["provider_pair", "independent_voice_call"]
+        if test_identity_link_enabled():
+            accepted_provenances.append("pilot_test_manual")
         for identity in parsed["identities"]:
             bindings.extend(PilotWhatsAppIdentityBinding.objects.select_related("patient", "clinic").filter(
                 instance=config.instance,
                 identity_digest=identity_digest(config.instance, identity),
-                provenance__in=("provider_pair", "independent_voice_call"),
+                provenance__in=accepted_provenances,
             ))
         bindings = list({item.pk: item for item in bindings}.values())
         patients = {item.patient_id for item in bindings}
@@ -483,7 +501,7 @@ def _quarantine_unresolved(parsed, config):
 
 @transaction.atomic
 def verify_and_reprocess_quarantined_event(event_id, *, actor, patient_id, clinic_id,
-                                           identity_proof=None):
+                                           identity_proof=None, test_identity_link=None):
     """Reprocess with exact PN, provider mapping, or a completed voice proof.
 
     A caller-supplied confirmation flag is not identity evidence. An independent
@@ -522,6 +540,8 @@ def verify_and_reprocess_quarantined_event(event_id, *, actor, patient_id, clini
     if any(item.patient_id != patient_id for item in bindings):
         raise ChannelError("identity_already_bound")
     trusted_provenances = {"provider_pair", "independent_voice_call"}
+    if test_identity_link_enabled():
+        trusted_provenances.add("pilot_test_manual")
     provider_bound = {item.identity_digest for item in bindings if item.provenance in trusted_provenances}
     proof_bound = bool(
         identity_proof
@@ -535,11 +555,26 @@ def verify_and_reprocess_quarantined_event(event_id, *, actor, patient_id, clini
         and identity_proof.call_reference
         and identity_proof.evidence_sha256
     )
-    has_provider_identity = exact_pn or any(digest in provider_bound for digest in digests) or proof_bound
+    test_link_bound = bool(
+        test_identity_link
+        and _is_test_identity_operator(actor)
+        and test_identity_link.event_id == event.pk
+        and test_identity_link.operator_id == actor.pk
+        and test_identity_link.patient_id == patient_id
+        and test_identity_link.clinic_id == clinic_id
+        and test_identity_link.instance == event.instance
+        and test_identity_link.fictitious_record_confirmed
+        and test_identity_link.identity_digest in digests
+        and test_identity_link.binding.provenance == "pilot_test_manual"
+        and test_identity_link.binding.patient_id == patient_id
+        and test_identity_link.justification
+    )
+    has_provider_identity = (exact_pn or any(digest in provider_bound for digest in digests)
+                             or proof_bound or test_link_bound)
     if not has_provider_identity:
         raise ChannelError("independent_identity_proof_required")
     provider_pair = exact_pn and any(identity.kind == "lid" for identity in identities)
-    if (not exact_pn and any(identity.kind == "lid"
+    if (not exact_pn and not test_link_bound and any(identity.kind == "lid"
                              and identity_digest(event.instance, identity) not in provider_bound
                              for identity in identities)):
         raise ChannelError("independent_identity_proof_required")
@@ -555,7 +590,8 @@ def verify_and_reprocess_quarantined_event(event_id, *, actor, patient_id, clini
     if invite is None:
         raise ChannelError("verified_identity_invite_mismatch")
     consultation = invite.session.consultation
-    if not authorized_roles(actor, consultation):
+    if not (test_link_bound and _is_test_identity_operator(actor)) and (
+            not authorized_roles(actor, consultation)):
         raise PermissionDenied
     try:
         consultation_recipient = normalize_phone(consultation.patient.phone)
@@ -753,6 +789,88 @@ def review_voice_identity_verification(proof_id, *, actor, evidence_sha256):
     proof.refresh_from_db()
     logger.info("pilot_wa stage=identity_proof outcome=reprocessed correlation=%s",
                 proof.event.event_digest[:16])
+    return result
+
+
+@transaction.atomic
+def link_test_identity_and_reprocess(event_id, *, actor, patient_id, clinic_id,
+                                     confirm_fictitious_record, justification, config):
+    """Explicitly associate one unresolved PN in isolated homologation only.
+
+    This is an operational test override, not identity proof or a patient-facing
+    consent mechanism. The operator must explicitly attest that the selected
+    patient record is fictitious and controlled for the pilot.
+    """
+    if not _is_test_identity_operator(actor):
+        raise PermissionDenied
+    if confirm_fictitious_record is not True:
+        raise ChannelError("fictitious_record_confirmation_required")
+    if (not isinstance(justification, str) or len(justification.strip()) < 12
+            or len(justification.strip()) > 500):
+        raise ChannelError("test_link_justification_required")
+    event = PilotWhatsAppQuarantinedEvent.objects.select_for_update().filter(
+        pk=event_id, state="pending", expires_at__gt=timezone.now(),
+    ).first()
+    if event is None or config is None or event.instance != config.instance:
+        raise ChannelError("quarantine_not_reprocessable")
+    payload = decrypt_payload(event.encrypted_payload)
+    match = REPLY.fullmatch(payload.get("text") or "")
+    if not match or match.group(1).upper() != "ACEITO":
+        raise ChannelError("verified_acceptance_required")
+    identities = identities_from_key(payload.get("key", {}))
+    pns = {identity_digest(event.instance, identity): identity
+           for identity in identities if identity.kind == "pn"}
+    if len(pns) != 1:
+        raise ChannelError("test_link_requires_one_unambiguous_pn")
+    digest, identity = next(iter(pns.items()))
+    if PilotWhatsAppTestIdentityLink.objects.filter(event=event).exists():
+        raise ChannelError("test_link_already_recorded")
+    patient = Patient.objects.filter(pk=patient_id).first()
+    if patient is None:
+        raise ChannelError("test_patient_unavailable")
+    invites = list(PilotWhatsAppInvite.objects.select_for_update().select_related(
+        "session__consultation__patient",
+    ).filter(
+        instance=event.instance, reply_code=match.group(2).upper(),
+        session__consultation__patient_id=patient_id,
+        session__consultation__clinic_id=clinic_id,
+        state__in=("sending", "accepted", "uncertain"),
+    )[:2])
+    if len(invites) != 1:
+        raise ChannelError("test_patient_does_not_match_unique_invite")
+    invite = invites[0]
+    consultation = invite.session.consultation
+    try:
+        recipient = normalize_phone(patient.phone)
+        consultation_recipient = normalize_phone(consultation.patient.phone)
+    except PhoneNumberError:
+        raise ChannelError("test_patient_contact_unavailable") from None
+    if recipient != consultation_recipient or not _recipient_matches(invite, recipient):
+        raise ChannelError("test_patient_does_not_match_unique_invite")
+    existing = PilotWhatsAppIdentityBinding.objects.filter(
+        instance=event.instance, identity_digest=digest,
+    )
+    if existing.exists():
+        raise ChannelError("test_identity_already_bound")
+    binding, created = PilotWhatsAppIdentityBinding.objects.get_or_create(
+        instance=event.instance, clinic_id=clinic_id, identity_digest=digest,
+        defaults={"patient": patient, "identity_kind": identity.kind,
+                  "provenance": "pilot_test_manual", "verified_by": actor},
+    )
+    if not created:
+        raise ChannelError("test_identity_already_bound")
+    audit = PilotWhatsAppTestIdentityLink.objects.create(
+        event=event, binding=binding, instance=event.instance,
+        clinic_id=clinic_id, patient=patient, identity_digest=digest,
+        operator=actor, justification=justification.strip(),
+        fictitious_record_confirmed=True,
+    )
+    result = verify_and_reprocess_quarantined_event(
+        event.pk, actor=actor, patient_id=patient.pk, clinic_id=clinic_id,
+        test_identity_link=audit,
+    )
+    logger.warning("pilot_wa stage=test_identity_link outcome=reprocessed correlation=%s",
+                   event.event_digest[:16])
     return result
 
 

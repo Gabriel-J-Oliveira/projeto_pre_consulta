@@ -30,4 +30,10 @@ urlpatterns = [
          whatsapp_views.whatsapp_operational_status, name="whatsapp_status"),
     path("api/whatsapp/verificacoes-identidade/", whatsapp_views.whatsapp_identity_operations,
          name="whatsapp_identity_operations"),
+    path("api/whatsapp/vinculos-identidade-teste/",
+         whatsapp_views.whatsapp_test_identity_operations,
+         name="whatsapp_test_identity_operations"),
+    path("api/whatsapp/vinculos-identidade-teste/salvar/",
+         whatsapp_views.link_test_whatsapp_identity,
+         name="whatsapp_test_identity_link"),
 ]
