@@ -1142,3 +1142,36 @@ execute a suíte contra o banco compartilhado. Nenhuma configuração da Evoluti
 sessão WhatsApp, banco de dados ou volume precisa ser recriada para esta mudança.
 Após o piloto, defina `E2_WA_TEST_AUTOMATION_ENABLED=false` e recrie somente
 `web`/`worker` para remover a opção da Aurora.
+
+#### Incremento 1 implantado em homologação — 14/12/2026
+
+O PR #20 está aberto, em rascunho e sem merge, na branch
+`feature/whatsapp-automation-i1`, baseada em `fix/whatsapp-e4-acceptance`.
+O commit `9ed0898add7ae2dd696c01fef8a112b61f432c3e` passou pela CI com PostgreSQL
+17 no run
+[49292694768](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49292694768).
+A imagem versionada `preconsulta-e2-app:i1-9ed0898` tem ID
+`sha256:1dcc603c419d34341ef7cf89e891cd7653fdf90b0769c6701a986747adcb756f` e foi
+construída de `git archive` em `/opt/preconsulta/releases/i1-9ed0898`. O checkout
+local em `/opt/preconsulta` permaneceu intacto, inclusive suas alterações não
+commitadas.
+
+Antes da atualização, o dump `/var/backups/preconsulta/pre-i1-9ed0898-20261214.dump`
+foi criado com modo 0600 e sua lista de conteúdo validada por `pg_restore` dentro
+do container PostgreSQL. O plano de migração continha somente
+`0023_alter_pilotwhatsappidentitybinding_provenance_and_more`, aditiva; ela foi
+aplicada. Foram recriados apenas `web` e `worker` com `--no-deps`. Django `check`,
+`makemigrations --check --dry-run`, health checks, login HTTP 200 e Celery `ping`
+passaram. Depois do deploy havia 4 usuários, 10 consultas, 3 entrevistas e 2
+documentos, iguais às contagens imediatamente anteriores. Evolution permaneceu
+saudável e sem reinício; PostgreSQL, Redis, worker documental e volumes também
+foram preservados. SHA-256 do módulo `aurora_services.py` no release e no
+container coincide.
+
+Este release usa `E2_DEPLOYMENT_ENV=homologation` e
+`E2_WA_TEST_AUTOMATION_ENABLED=true`, somente no ambiente de homologação. O
+convite continua condicionado ao opt-in explícito de participação fictícia em
+cada novo agendamento. O deploy não criou agendamento, sessão ou convite, não
+reprocessou mensagens e não enviou mensagem real. Para desabilitar a automação,
+retire o override `pilot.i1.env` da composição de deploy, defina a flag como
+`false` e recrie somente `web` e `worker`; preserve os outros env files e volumes.
