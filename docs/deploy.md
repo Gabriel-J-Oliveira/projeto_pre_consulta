@@ -1209,3 +1209,39 @@ preserva eventos antigos. Ao publicar uma versão que a inclua, seguir o process
 de backup/planejamento deste documento, aplicar a migração e atualizar apenas
 `web` e `worker`; não reiniciar Evolution. Os testes não devem rodar contra o
 banco compartilhado.
+
+## 21. Aurora Médica I3.1 em homologação
+
+Em 14/12/2026, o código funcional do commit `9cec0c04bad2fa2d439df80a78acab7346fd03ca`
+foi implantado a partir do release isolado
+`/opt/preconsulta/releases/i31-9cec0c0`. A imagem é
+`preconsulta-e2-app:i31-9cec0c0`, ID
+`sha256:94009e8734f88fa9b7fe0ef4a3b39a662b0f4d5e4a957a6c224e00d8c69f69aa`.
+O HEAD da branch da PR #23 também contém o commit documental `b9cabec`; a única
+diferença entre ele e o commit da imagem é `docs/planning/ROADMAP.md`, sem código
+ou assets funcionais.
+
+O checkout preexistente `/opt/preconsulta` tinha alterações locais e permaneceu
+intacto. Foi usado um override novo em
+`/opt/preconsulta/releases/i31-9cec0c0/compose-i31-image.yaml`, junto ao Compose E2,
+E4 e override operacional LAN já existente. Somente `web` e `worker` foram
+recriados com `--no-deps`; o serviço documental, Evolution, PostgreSQL, Redis,
+configuração LAN, sessão, webhook e volumes não foram reiniciados ou substituídos.
+Não houve migration; `0024_pilotwhatsappoperationalevent_outbound` já estava
+aplicada. A variável `PRECONSULTA_CONVERSATIONAL_AI_ENABLED` permaneceu `false`.
+
+Após a atualização, web e worker ficaram saudáveis na imagem versionada; Django
+`check`, rota de login HTTP 200, Celery health check e Evolution `open` foram
+confirmados. As contagens de 4 usuários, 10 consultas, 3 entrevistas e 2 documentos
+permaneceram iguais antes/depois. O serviço médico reconstruiu a timeline do
+atendimento piloto: os sete textos-fonte persistidos estavam representados, seis
+como não validados; o perfil médico autorizado podia ler e o serviço recusou o
+perfil de recepção. Não foi impresso nem versionado conteúdo clínico.
+
+A entrada LAN é `http://192.168.106.112:18000/accounts/login/`; agenda médica:
+`http://192.168.106.112:18000/medico/painel/`. O link específico do atendimento
+deve ser aberto a partir da agenda após autenticação e não é gravado neste runbook.
+A revisão visual final em desktop/mobile e impressão exige autenticação manual do
+médico no navegador; credenciais não devem ser copiadas para chat. A PR #23 continua
+aberta, sem merge; a CI PostgreSQL 17 do HEAD `b9cabec` passou no run
+[49424175708](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49424175708).
