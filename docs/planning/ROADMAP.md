@@ -2485,7 +2485,10 @@ A saída é correlacionada pelo atendimento, pergunta e tentativa recém-criada;
 sua revisão pode anteceder a revisão atual da sessão, pois `present` avança a
 sessão após a aceitação. A primeira CI encontrou e corrigiu uma igualdade de
 revisão incorreta no helper do teste. O workflow CI repete esse E2E três vezes
-em PostgreSQL 17/Redis antes da suíte completa. **A estabilidade ainda depende
-da execução do workflow após essa correção e não está declarada como
-comprovada.** Nenhuma migração foi criada. Detalhes e métricas estão em
+em PostgreSQL 17/Redis antes da suíte completa. No run `49614133962` do HEAD
+`fd26ceb07188f13ceb2dd8d97c333d2b1a08dcf0`, as três repetições passaram em
+3,412 s, 3,252 s e 3,400 s; a suíte PostgreSQL 17/Redis passou com 496 testes e
+3 ignorados. A causa do helper foi corrigida e validada nessa execução. Nenhuma
+migração foi criada e não houve deployment (o modo novo só roda no benchmark
+offline). Detalhes e métricas estão em
 [`docs/reports/LUME_I5_2_2026-12-15.md`](../reports/LUME_I5_2_2026-12-15.md).
