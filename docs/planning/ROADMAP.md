@@ -2240,8 +2240,14 @@ esta revisão; não são dados do ambiente compartilhado nem parte do deploy.
 Validação focal: 47 testes de E9, entrevista e adaptador passaram, com um teste
 PostgreSQL ignorado sob SQLite. A suíte completa passou: 462 testes, com 22
 casos PostgreSQL ignorados no ambiente SQLite. `manage.py check`,
-`makemigrations --check --dry-run` e `git diff --check` passaram; CI PostgreSQL 17
-e publicação/deploy desta branch ainda pendentes. Consulte o
+`makemigrations --check --dry-run` e `git diff --check` passaram. A CI PostgreSQL
+17 passou no run `49443461919` da PR #24. O commit
+`a6d37998a79d0211dfb954f21fb44bac0f501b35` está implantado na imagem
+`preconsulta-e2-app:overnight-a6d3799` em release isolado
+`/opt/preconsulta/releases/overnight-a6d3799`; somente web/worker foram
+atualizados. A migration 0024 já estava aplicada e não havia operações
+pendentes. As contagens 10 pacientes, 10 consultas, 3 entrevistas e 2 documentos
+permaneceram iguais. Evolution manteve o mesmo container e estado `open`; IA
+explicitamente `false`. O PR #24 continua draft, aberto e sem merge. Consulte o
 relatório `docs/reports/LUME_OVERNIGHT_2026-12-15.md` para resultados finais,
-limitações e estado efetivamente implantado. Não foi feita alteração na
-Evolution, no pareamento nem no banco clínico, e nenhum envio real foi feito.
+limitações e roteiro de validação. Nenhum envio real foi feito.

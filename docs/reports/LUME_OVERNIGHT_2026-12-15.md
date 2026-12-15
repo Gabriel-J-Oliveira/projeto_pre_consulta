@@ -67,9 +67,10 @@ Antes da execução final:
 - `makemigrations --check --dry-run`: nenhuma alteração detectada.
 - `git diff --check`: passou.
 
-CI PostgreSQL 17, publicação e deploy versionado ainda pendentes neste relatório;
-serão preenchidos apenas após execução real. Os testes integrados PostgreSQL não
-foram declarados aprovados pela execução local em SQLite.
+CI PostgreSQL 17 passou no run
+[49443461919](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49443461919)
+da PR #24. Ela executou checks, plano e aplicação de migrations, `load_demo` duas
+vezes e suíte de testes sobre seu banco PostgreSQL isolado.
 
 ## Evidências visuais
 
@@ -87,12 +88,33 @@ JavaScript e exportação PDF. Os arquivos de evidência são locais e ignorados
 Git; não foram anexados à publicação para evitar incluir conteúdo clínico,
 mesmo que sintético.
 
+As capturas permanecem no diretório local ignorado pelo Git e são fornecidas
+como artefatos da execução; não são links publicados no GitHub.
+
 ## Estado de publicação e homologação
 
-PR, SHA final, CI, imagem e release serão registrados após publicação e após a
-homologação efetiva. Não há autorização para merge automático. Qualquer deploy
-deve usar release isolado, manter `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`,
-preservar o checkout sujo `/opt/preconsulta`, e atualizar somente `web` e
-`worker` se os checks provarem que são os únicos serviços afetados. Evolution,
-volumes e banco clínico devem permanecer intactos; não executar testes contra o
-banco compartilhado.
+PR draft #24: [Overnight: harden interview flow and Aurora workspace](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/24),
+branch `codex/lume-overnight`, base `feature/aurora-medical-i3-1` (PR #23), sem
+merge. Commit `a6d37998a79d0211dfb954f21fb44bac0f501b35`.
+
+Em 15/12/2026 a homologação foi atualizada no release isolado
+`/opt/preconsulta/releases/overnight-a6d3799`; a cópia `/opt/preconsulta` ficou
+intacta. Imagem `preconsulta-e2-app:overnight-a6d3799`, ID
+`sha256:4d01abd32c5c851129963299058054619f65ef510519bac22d1faa6108cbcf09`.
+Somente `web` e `worker` foram recriados com `--no-deps --no-build`; ambos estão
+saudáveis. A variável de IA foi definida e conferida como `false` nos dois.
+Nenhuma migration foi aplicada: `migrate --plan` não apresentou operações
+pendentes e 0024 permaneceu aplicada. Django `check`, login HTTP 200 e acesso
+LAN responderam. Evolution continuou com o mesmo container, saudável e estado
+`open`; worker documental, PostgreSQL, Redis, volumes, instância, webhook e
+pareamento não foram reiniciados nem substituídos.
+
+Contagens antes/depois: 10 pacientes, 10 consultas, 3 entrevistas e 2 documentos.
+Nenhum teste foi executado contra o banco compartilhado e nenhum convite ou
+mensagem WhatsApp foi enviado.
+
+URLs para avaliação manual autenticada: [login pela LAN](http://192.168.106.112:18000/accounts/login/),
+[painel médico pela LAN](http://192.168.106.112:18000/medico/painel/); pelo túnel
+SSH use `http://127.0.0.1:18000/accounts/login/` e
+`http://127.0.0.1:18000/medico/painel/`. Acesse o workspace selecionando o
+atendimento na agenda. A PR continua aberta para revisão; não houve merge.

@@ -1271,3 +1271,18 @@ O relatório de execução
 [`LUME_OVERNIGHT_2026-12-15.md`](reports/LUME_OVERNIGHT_2026-12-15.md) registra
 o SHA, CI, estado da implantação e resultados efetivamente obtidos; este
 procedimento não é evidência de que um release tenha sido aplicado.
+
+### Release de 15/12/2026
+
+O commit `a6d37998a79d0211dfb954f21fb44bac0f501b35`, PR #24 (draft, base PR #23),
+foi implantado em `/opt/preconsulta/releases/overnight-a6d3799` na imagem
+`preconsulta-e2-app:overnight-a6d3799` (`sha256:4d01abd32c5c851129963299058054619f65ef510519bac22d1faa6108cbcf09`).
+A CI PostgreSQL 17 passou no run
+[49443461919](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49443461919).
+O estado pré e pós-deploy foi conferido sem rodar a suíte no banco compartilhado:
+10 pacientes, 10 consultas, 3 entrevistas e 2 documentos; nenhum plano de migration
+pendente. Somente `web` e `worker` foram recriados, ambos saudáveis, com IA
+explicitamente desligada. Evolution permaneceu no mesmo container, saudável e
+`open`; também permaneceram intactos o worker documental, PostgreSQL, Redis,
+sessão, webhook e volumes. Login HTTP 200 e acesso LAN foram confirmados.
+Nenhuma mensagem real foi enviada.
