@@ -218,3 +218,30 @@ falhou o P2 natural e o sentinela de instrução em dois casos diagnósticos. Ne
 candidato passou; não aumentamos VM/cgroup, não instalamos outro runtime e não
 fizemos benchmark Ollama versus llama.cpp (Ollama já usa runner llama.cpp).
 Manter E5 ativo e `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`.
+
+### I5.2 — extração somente de evidências (experimento offline)
+
+A I5.2 adiciona ao runner uma variante em que o modelo apenas associa trechos
+literais a chaves permitidas. Ele não retorna classificação, valor normalizado,
+ação nem texto de esclarecimento. Python verifica a citação como substring da
+fala e dentro da allowlist; o E5 pode fornecer normalização conservadora apenas
+quando o valor também é validado contra a mesma evidência. E5 permanece
+responsável por incompletude, contradições e fora de escopo; E3 continua dono de
+transições e cobertura. O modo ainda é uma ferramenta de avaliação e não está
+ligado ao processamento de respostas reais.
+
+O modo compacto inclui os campos já validados, até três turnos da pergunta atual
+e a fala anterior mais próxima, caso possa conter informação espontânea ainda
+não incorporada aos campos. O modelo faz uma única inferência. Em subconjuntos
+diagnósticos do Qwen2.5 1.5B Q4_K_M, a variante compacta teve validade variável
+(2–3 de 5 contratos), nenhuma correspondência exata com os trechos de referência,
+nenhum resultado híbrido exato e p95 entre 25 e 29 s. O contexto completo validou
+1/5, também sem exatidão. Portanto, não foi feita execução dos 61 casos para a
+variante e o candidato continua reprovado; detalhes em
+[`LUME_I5_2_2026-12-15.md`](../reports/LUME_I5_2_2026-12-15.md).
+
+A CI inclui três execuções consecutivas do E2E I4 com PostgreSQL 17/Redis para
+verificar a correção de sincronização da outbox P9. O teste agora espera a saída
+aceita da mesma revisão, persistida após a transição E3, sem ampliar o prazo ou
+introduzir sleep fixo. Essa hipótese só será considerada validada quando o run
+real da CI passar nas três repetições e na suíte completa.

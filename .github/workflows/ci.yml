@@ -76,5 +76,12 @@ jobs:
           python manage.py load_demo
           python manage.py load_demo
 
+      - name: Repeat PostgreSQL and Redis I4 end-to-end regression
+        run: |
+          for attempt in 1 2 3; do
+            echo "I4 PostgreSQL/Redis E2E run ${attempt}/3"
+            python manage.py test preconsultas.test_pilot_i4_e2e_postgres --verbosity 1
+          done
+
       - name: Run tests
         run: python manage.py test

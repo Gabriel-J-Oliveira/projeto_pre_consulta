@@ -1398,3 +1398,33 @@ seu estado; as contagens permaneceram em 10 pacientes, 10 consultas, 3 entrevist
 e 2 documentos. Nenhuma mensagem WhatsApp foi enviada. Consulte
 [`docs/reports/LUME_I5_1_2026-12-15.md`](reports/LUME_I5_1_2026-12-15.md).
 Homologação da IA continua bloqueada; a feature flag permanece desligada.
+
+
+## 26. I5.2 — comparação E5 e extração diagnóstica
+
+O runner `preconsultas.i5_ai_benchmark` aceita `PRECONSULTA_I5_BENCHMARK_MODE`
+com os valores `e5`, `current`, `extract` e `extract_compact`. `e5` executa os
+61 fixtures sem modelo. `current` compara o contrato I5. `extract` e
+`extract_compact` testam a proposta extract-only, sendo o segundo limitado aos
+turnos mais relevantes. `PRECONSULTA_I5_BENCHMARK_CASES` restringe a execução a
+IDs de cenários separados por vírgula; o dataset mantém IDs únicos, inclusive
+quando uma pergunta ocorre mais de uma vez no diálogo.
+
+Para avaliação Ollama, o runner usa `PRECONSULTA_I5_OLLAMA_URL` e
+`PRECONSULTA_I5_OLLAMA_MODEL`; não necessita de endpoint público. A URL deve ser
+da rede privada de laboratório e os dados são fixtures fictícios. O timeout
+diagnóstico é configurável por `PRECONSULTA_I5_EVALUATION_TIMEOUT_SECONDS`
+(padrão 300 s, máximo 600), o contexto por
+`PRECONSULTA_I5_EVALUATION_NUM_CTX` (512–2048) e o limite de saída por
+`PRECONSULTA_I5_EVALUATION_NUM_PREDICT` (64–1024, padrão 320). São configurações
+do processo de benchmark e nunca devem ser colocadas nos containers `web` ou
+`worker`: o runtime continua não-streaming, com `num_predict=320`, contexto 2048
+e teto de 20 s. O benchmark registra somente categorias de erro, IDs fixos e
+contagens/tempos sanitizados; nunca imprime o texto da entrada/saída.
+
+O modo extract-only é experimental e não está selecionado pelo worker. A IA
+continua desligada (`PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`) até aprovação
+do modelo, dos 61 cenários e da revisão apropriada. Consulte o relatório
+[`I5.2`](reports/LUME_I5_2_2026-12-15.md) para os limites medidos. O workflow CI
+executa o E2E I4 três vezes sobre PostgreSQL 17/Redis descartáveis antes da
+suíte geral; isso não usa o banco compartilhado.

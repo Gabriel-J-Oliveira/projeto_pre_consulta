@@ -56,7 +56,7 @@ class OllamaProvider(ChatProvider):
     name = "ollama"
 
     def __init__(self, endpoint: str, model: str, timeout: int = MAX_SECONDS, num_gpu=None,
-                 evaluation_mode: bool = False, num_ctx: int = 2_048):
+                 evaluation_mode: bool = False, num_ctx: int = 2_048, num_predict: int = 320):
         if not IDENTIFIER.fullmatch(model):
             raise InterpretationError("invalid_model")
         self.endpoint = endpoint.rstrip("/")
@@ -69,6 +69,9 @@ class OllamaProvider(ChatProvider):
         if type(num_ctx) is not int or not 512 <= num_ctx <= 2_048:
             raise InterpretationError("invalid_context_size")
         self.num_ctx = num_ctx if evaluation_mode else 2_048
+        if type(num_predict) is not int or not 64 <= num_predict <= 1_024:
+            raise InterpretationError("invalid_output_limit")
+        self.num_predict = num_predict if evaluation_mode else 320
         self.last_metrics = {}
         if num_gpu is not None and (type(num_gpu) is not int or not 0 <= num_gpu <= 128):
             raise InterpretationError("invalid_hardware_option")
@@ -78,7 +81,8 @@ class OllamaProvider(ChatProvider):
         self.last_metrics = {}
         self._first_content_ms = None
         self._headers_ms = None
-        options = {"temperature": 0, "seed": 42, "num_ctx": self.num_ctx, "num_predict": 320}
+        options = {"temperature": 0, "seed": 42, "num_ctx": self.num_ctx,
+                   "num_predict": self.num_predict}
         if self.num_gpu is not None:
             options["num_gpu"] = self.num_gpu
         payload = json.dumps({
@@ -109,10 +113,12 @@ class OllamaProvider(ChatProvider):
                     if not isinstance(message, dict) or not isinstance(message.get("content"), str):
                         raise InterpretationError("provider_envelope_invalid_shape")
                     content = message["content"]
-            if result.get("done") is not True or result.get("done_reason") == "length":
-                raise InterpretationError("incomplete_response")
             if self.evaluation_mode:
                 self.last_metrics = self._safe_metrics(result)
+            if result.get("done") is not True:
+                raise InterpretationError("incomplete_stream" if self.evaluation_mode else "incomplete_response")
+            if result.get("done_reason") == "length":
+                raise InterpretationError("generation_truncated" if self.evaluation_mode else "incomplete_response")
             return content, self.model
         except InterpretationError:
             raise
@@ -157,8 +163,12 @@ class OllamaProvider(ChatProvider):
             if chunk.get("done") is True:
                 final = chunk
         if final is None:
-            raise InterpretationError("incomplete_response")
+            # Preserve safe counters from any final-looking event fields without
+            # retaining prompt/answer text. A stream that ends without Ollama's
+            # final marker is distinct from a complete but invalid JSON answer.
+            raise InterpretationError("incomplete_stream")
         self._first_content_ms = first_content_ms
+        self.last_metrics = self._safe_metrics(final)
         return "".join(parts), final
 
     def _safe_metrics(self, result):
@@ -168,12 +178,17 @@ class OllamaProvider(ChatProvider):
 
         eval_count = number("eval_count")
         eval_ns = number("eval_duration")
+        prompt_count = number("prompt_eval_count")
         return {
             "first_content_ms": getattr(self, "_first_content_ms", None),
             "headers_ms": getattr(self, "_headers_ms", None),
             "load_ms": round(number("load_duration") / 1_000_000) if number("load_duration") is not None else None,
             "prompt_eval_ms": round(number("prompt_eval_duration") / 1_000_000) if number("prompt_eval_duration") is not None else None,
             "completion_tokens": eval_count,
+            "prompt_tokens": prompt_count,
+            "done_reason": result.get("done_reason") if result.get("done_reason") in {
+                "stop", "length", "tool_calls", "content_filter"
+            } else "other",
             "tokens_per_second": round(eval_count / (eval_ns / 1_000_000_000), 2) if eval_count and eval_ns else None,
         }
 

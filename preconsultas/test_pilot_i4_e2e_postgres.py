@@ -116,6 +116,8 @@ class I4EndToEndPostgresTests(TransactionTestCase):
         self.fail(message)
 
     def _answer(self, text, provider_id, *, duplicate=False, expected=None):
+        previous_outbound_id = (PilotWhatsAppOutbound.objects.filter(invite_id=self.invite_id)
+                                .order_by("-pk").values_list("pk", flat=True).first() or 0)
         response, payload = self._post(text, provider_id)
         self.assertEqual(response.status_code, 202, response.content)
         if duplicate:
@@ -123,13 +125,38 @@ class I4EndToEndPostgresTests(TransactionTestCase):
             self.assertEqual(duplicate_response.json(), {"status": "duplicate"})
         self._drain()
         if expected:
-            self._wait(lambda: InterviewSession.objects.get(pk=self.session_id).current_question == expected,
-                       f"A sessão não avançou para {expected} após uma resposta fictícia.")
+            def transition_and_prompt_accepted():
+                session = InterviewSession.objects.get(pk=self.session_id)
+                return (session.current_question == expected
+                        and PilotWhatsAppOutbound.objects.filter(
+                            invite_id=self.invite_id, question_id=expected,
+                            revision=session.revision, state="accepted", pk__gt=previous_outbound_id,
+                        ).exists())
+
+            # The inbound transaction commits the E3 transition and queued
+            # outbox row. The same Celery drain accepts that outbox afterward,
+            # in a separate transaction. Do not mistake the visible state
+            # transition for completion of the asynchronous send.
+            self._wait(transition_and_prompt_accepted,
+                       f"A transição para {expected} e a saída correspondente não foram aceitas.")
         else:
-            self._wait(lambda: PilotWhatsAppIncoming.objects.filter(
-                correlation_digest=whatsapp.event_digest(CONFIG.instance, provider_id),
-                state__in=("applied", "stale", "recorded"),
-            ).exists(), "O worker não concluiu o processamento da resposta fictícia.")
+            def processed_and_prompt_accepted_if_queued():
+                if not PilotWhatsAppIncoming.objects.filter(
+                    correlation_digest=whatsapp.event_digest(CONFIG.instance, provider_id),
+                    state__in=("applied", "stale", "recorded"),
+                ).exists():
+                    return False
+                session = InterviewSession.objects.get(pk=self.session_id)
+                if session.state not in {"in_progress", "awaiting_confirmation"}:
+                    return True
+                queued = PilotWhatsAppOutbound.objects.filter(
+                    invite_id=self.invite_id, revision=session.revision,
+                    question_id=session.current_question, pk__gt=previous_outbound_id,
+                ).order_by("-pk").first()
+                return queued is None or queued.state == "accepted"
+
+            self._wait(processed_and_prompt_accepted_if_queued,
+                       "O worker não concluiu a resposta e a saída subsequente da ficção.")
         return payload
 
     def test_booking_invitation_p0_p9_and_explicit_e8_publication(self):

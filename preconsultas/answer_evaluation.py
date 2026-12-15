@@ -10,6 +10,7 @@ class Assessment:
     fields: dict[str, str] = field(default_factory=dict)
     routine_visit: bool = False
     clarification: str | None = None
+    conflict: bool = False
 
 
 UNKNOWN = {
@@ -104,7 +105,11 @@ def assess(question, text, command, previous, *, has_documents):
 
 
 def _timeline(text, command, previous, prompt):
-    if re.search(r"\bnão\b", command) or len(ONSET.findall(text)) > 1 or len(EVOLUTION.findall(text)) > 1:
+    conflicting_onsets = len(ONSET.findall(text)) > 1
+    conflicting_evolutions = len(EVOLUTION.findall(text)) > 1
+    if conflicting_onsets or conflicting_evolutions:
+        return Assessment("ambiguous", clarification=prompt, conflict=True)
+    if re.search(r"\bnão\b", command):
         return Assessment("ambiguous", clarification=prompt)
     fields = {}
     onset = ONSET.search(text) or ONSET_AGO.search(text)
