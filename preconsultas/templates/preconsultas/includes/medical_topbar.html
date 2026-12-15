@@ -1,0 +1,16 @@
+<header class="topbar medical-topbar">
+  <div class="topbar__inner">
+    <a class="brand" href="{% url 'preconsultas:dashboard' %}" aria-label="Lume Saúde — agenda médica">
+      <span class="brand__mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 5v22M5 16h22"/></svg></span>
+      <span>Lume<span>saúde</span></span>
+    </a>
+    <nav class="medical-primary-nav" aria-label="Navegação médica">
+      <a href="{% url 'preconsultas:dashboard' %}"{% if topbar_current == 'agenda' %} aria-current="page"{% endif %}>Agenda médica</a>
+      {% if topbar_current == 'workspace' %}<span aria-hidden="true">/</span><span class="medical-primary-nav__current">{{ consultation.patient.name }}</span>{% endif %}
+    </nav>
+    <div class="topbar__meta medical-topbar__meta">
+      <span class="medical-profile">Área médica <strong>{{ medical_nav_doctor }}</strong></span>
+      <form class="logout-form" method="post" action="{% url 'accounts:logout' %}">{% csrf_token %}<button class="logout-button" type="submit">Sair</button></form>
+    </div>
+  </div>
+</header>

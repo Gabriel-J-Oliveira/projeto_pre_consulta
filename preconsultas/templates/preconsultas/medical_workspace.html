@@ -9,23 +9,12 @@
   <link rel="icon" href="{% static 'preconsultas/favicon.svg' %}" type="image/svg+xml">
   <link rel="stylesheet" href="{% static 'preconsultas/demo.css' %}">
   <link rel="stylesheet" href="{% static 'preconsultas/medical_workspace.css' %}">
+  <link rel="stylesheet" href="{% static 'preconsultas/medical_theme.css' %}">
   <script src="{% static 'preconsultas/medical_workspace.js' %}" defer></script>
 </head>
 <body class="medical-workspace" data-status-url="{{ status_url }}" data-current-version="{{ status_version }}">
   <a class="skip-link" href="#clinical-content">Ir para o atendimento</a>
-  <header class="topbar">
-    <div class="topbar__inner">
-      <a class="brand" href="{% url 'preconsultas:dashboard' %}" aria-label="Lume Saúde — agenda médica">
-        <span class="brand__mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 5v22M5 16h22"/></svg></span>
-        <span>Lume<span>saúde</span></span>
-      </a>
-      <nav class="workspace-crumb" aria-label="Navegação"><a href="{% url 'preconsultas:dashboard' %}">Minha agenda</a><span aria-hidden="true">/</span><span>Atendimento</span></nav>
-      <div class="topbar__meta">
-        <span class="prototype-pill"><span></span> Ambiente de desenvolvimento</span>
-        <form class="logout-form" method="post" action="{% url 'accounts:logout' %}">{% csrf_token %}<button class="logout-button" type="submit">Sair</button></form>
-      </div>
-    </div>
-  </header>
+  {% include 'preconsultas/includes/medical_topbar.html' with topbar_current='workspace' medical_nav_doctor=consultation.doctor.name %}
 
   <main id="clinical-content" class="medical-main">
     <section class="patient-heading">
@@ -38,8 +27,9 @@
       </div>
       <div class="interview-state-card">
         <span class="state-indicator{% if session.state == 'in_progress' %} state-indicator--live{% endif %}" aria-hidden="true"></span>
-        <div><span>Pré-consulta</span><strong>{{ session_label }}</strong>{% if session %}<small>{{ progress_percent }}% da entrevista</small>{% endif %}</div>
+        <div><span>Pré-consulta</span><strong>{{ session_label }}</strong>{% if session %}<small>{% if progress.current_stage %}Etapa atual: {{ progress.current_stage }} · {% endif %}{{ progress.completed_count }} de {{ progress.total_stages }} etapas concluídas · {{ progress.pending_count }} pendentes · {{ progress_percent|floatformat:-1 }}%</small>{% endif %}</div>
         {% if is_preliminary %}<span class="preliminary-pill">Preliminar</span>{% endif %}
+        <button class="print-button" type="button" data-print-workspace>Imprimir / salvar PDF</button>
       </div>
     </section>
 
@@ -72,8 +62,8 @@
             <p class="section-intro">Perguntas e respostas em ordem cronológica. O texto do paciente é preservado como recebido.</p>
             {% if timeline %}<ol class="conversation-timeline">{% for item in timeline %}
               <li class="conversation-entry conversation-entry--{{ item.direction }}">
-                <span class="conversation-marker" aria-hidden="true">{% if item.direction == 'patient' %}P{% else %}L{% endif %}</span>
-                <div class="conversation-entry__body"><div class="conversation-entry__meta"><strong>{% if item.direction == 'patient' %}Paciente{% else %}Lume Saúde{% endif %} <span>· {{ item.label }}</span></strong><time datetime="{{ item.at|date:'c' }}">{{ item.at|date:'d/m/Y H:i' }}</time></div><p>{{ item.text }}</p><small>{{ item.source }}</small></div>
+                <span class="conversation-marker" aria-hidden="true">{% if item.direction == 'patient' %}P{% elif item.direction == 'assistant' %}L{% else %}·{% endif %}</span>
+                <div class="conversation-entry__body"><div class="conversation-entry__meta"><strong>{% if item.direction == 'patient' %}Paciente{% elif item.direction == 'assistant' %}Lume Saúde{% else %}Registro do fluxo{% endif %} <span>· {{ item.label }}</span></strong><time datetime="{{ item.at|date:'c' }}">{{ item.at|date:'d/m/Y H:i' }}</time></div>{% if item.text %}<p>{{ item.text }}</p>{% endif %}<small>{{ item.source }}</small>{% if item.attempts %}<ol class="send-attempts" aria-label="Tentativas de envio">{% for attempt in item.attempts %}<li>Tentativa {{ attempt.number }} · {{ attempt.label }} · {{ attempt.at|date:'d/m/Y H:i' }}</li>{% endfor %}</ol>{% endif %}{% if item.proposed_fields %}<div class="unvalidated-proposal"><strong>Campos sugeridos, ainda não consolidados</strong><dl>{% for field in item.proposed_fields %}<div><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div>{% endfor %}</dl></div>{% endif %}</div>
               </li>
             {% endfor %}</ol>{% else %}<div class="empty-note">Nenhuma pergunta ou resposta registrada até agora.</div>{% endif %}
           </section>
@@ -81,7 +71,7 @@
           <section class="clinical-card" aria-labelledby="answers-title">
             <div class="section-heading"><div><span class="eyebrow eyebrow--green">CAMPOS E EVIDÊNCIAS</span><h2 id="answers-title">Informações por tema</h2></div><span class="source-count">{{ questions|length }} etapas</span></div>
             <div class="question-list">{% for row in questions %}
-              <details class="question-row" {% if row.outcome == 'partial' or row.is_contradictory %}open{% endif %}>
+              <details class="question-row{% if row.current %} question-row--current{% endif %}" {% if row.outcome == 'partial' or row.is_contradictory or row.current %}open{% endif %}>
                 <summary><span class="question-state question-state--{{ row.outcome }}" aria-hidden="true"></span><span class="question-title">{{ row.title }}</span><span class="question-status">{{ row.outcome_label }}</span><span class="question-chevron" aria-hidden="true">⌄</span></summary>
                 <div class="question-row__content">
                   {% if row.fields %}<dl class="field-list">{% for field in row.fields %}<div><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div>{% endfor %}</dl>{% endif %}

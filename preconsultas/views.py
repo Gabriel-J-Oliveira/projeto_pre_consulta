@@ -21,6 +21,7 @@ from .publication import PublicationError, publication_candidate, publish_consul
 from . import pilot_publication as pilot_publication_service
 from . import medical_workspace as medical_workspace_service
 from . import pilot_documents as pilot_documents_service
+from .interview_progress import project_interview_progress
 from .forms import (
     CorrectionForm,
     DoctorNoteForm,
@@ -115,12 +116,16 @@ def _decorate_appointment(consultation, today=None, actor=None):
     consultation.medical_workspace_url = None
     consultation.interview_state_label = ""
     consultation.interview_progress = 0
+    consultation.interview_current_stage = None
+    consultation.interview_completed_stages = 0
+    consultation.interview_pending_stages = 8
     if actor is not None:
         sessions = getattr(consultation, "medical_interviews", None)
         if sessions is None:
             sessions = list(consultation.interviews.order_by("-pk"))
         active_session = sessions[0] if sessions else None
         if active_session:
+            progress = project_interview_progress(active_session)
             consultation.medical_workspace_url = reverse(
                 "preconsultas:medical_workspace", args=[consultation.slug],
             )
@@ -128,12 +133,10 @@ def _decorate_appointment(consultation, today=None, actor=None):
             consultation.interview_state_label = medical_workspace_service.SESSION_LABELS.get(
                 active_session.state, "Estado indisponível",
             )
-            consultation.interview_progress = min(100, round(sum(
-                1 for key, answer in (active_session.answers or {}).items()
-                if key not in {"P0", "P9"} and answer.get("outcome") in {
-                    "answered", "partial", "unknown", "declined", "not_applicable",
-                }
-            ) / 8 * 100))
+            consultation.interview_progress = progress["percent"]
+            consultation.interview_current_stage = progress["current_stage"]
+            consultation.interview_completed_stages = progress["completed_count"]
+            consultation.interview_pending_stages = progress["pending_count"]
         completed_session = next((item for item in sessions if item.state == "completed"), None)
         if completed_session is not None:
             consultation.pilot_publication_url = reverse(

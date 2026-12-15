@@ -1,0 +1,118 @@
+/* Shared editorial layer for the medical agenda and consultation workspace. */
+:root {
+  --aurora-paper: #fffefa;
+  --aurora-canvas: #f4f7f4;
+  --aurora-ink: #16342f;
+  --aurora-muted: #61756f;
+  --aurora-green: #006d5b;
+  --aurora-line: #dce7e2;
+}
+
+.medical-topbar,
+.medical-workspace .medical-topbar {
+  z-index: 20;
+  border-bottom: 1px solid var(--aurora-line);
+  background: rgba(255, 254, 250, .96);
+  backdrop-filter: blur(18px);
+}
+
+.medical-topbar .topbar__inner {
+  max-width: 1440px;
+  min-height: 70px;
+  padding-inline: clamp(16px, 3vw, 40px);
+}
+
+.medical-topbar .brand { color: var(--aurora-ink); }
+.medical-topbar .brand > span:last-child span { color: var(--aurora-green); }
+.medical-topbar .brand__mark { background: var(--aurora-green); }
+
+.medical-primary-nav {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  margin-inline: auto;
+  padding-inline: 24px;
+  color: #95a29c;
+  font-size: 13px;
+}
+
+.medical-primary-nav a,
+.medical-primary-nav__current {
+  overflow: hidden;
+  color: var(--aurora-muted);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.medical-primary-nav a:hover,
+.medical-primary-nav a[aria-current="page"] { color: var(--aurora-green); }
+.medical-primary-nav a[aria-current="page"] { font-weight: 750; }
+.medical-primary-nav__current { max-width: 300px; color: var(--aurora-ink); font-weight: 650; }
+.medical-topbar__meta { gap: 16px; }
+.medical-profile { color: var(--aurora-muted); font-size: 11px; white-space: nowrap; }
+.medical-profile strong { margin-left: 4px; color: var(--aurora-ink); font-weight: 700; }
+.medical-topbar .logout-button { border-color: var(--aurora-line); color: var(--aurora-green); }
+
+body.dashboard-page {
+  color: var(--aurora-ink);
+  background: var(--aurora-canvas);
+  font-family: Inter, "Segoe UI", sans-serif;
+}
+
+.dashboard-main {
+  max-width: 1380px;
+  padding-inline: 28px;
+}
+
+.dashboard-intro {
+  padding: 30px 2px 27px;
+  border-bottom: 1px solid var(--aurora-line);
+}
+
+.dashboard-intro h1 {
+  color: #173b34;
+  font: 500 clamp(29px, 3vw, 38px)/1.12 Georgia, "Times New Roman", serif;
+  letter-spacing: -.035em;
+}
+
+.dashboard-intro p { color: var(--aurora-muted); }
+.next-card,
+.agenda-card,
+.indicator-strip article {
+  border-color: var(--aurora-line);
+  border-radius: 17px;
+  background: var(--aurora-paper);
+  box-shadow: 0 12px 32px rgba(20, 57, 48, .055);
+}
+
+.next-card { border-color: #c8e6dc; background: linear-gradient(108deg, #e4f4ef, #f5faf7 68%, #dff1ed); }
+.agenda-card__heading h2 { color: #183a34; font: 500 24px/1.2 Georgia, "Times New Roman", serif; }
+.appointment-row--next { background: #f0f8f4; }
+.appointment-progress-note { color: var(--aurora-muted); }
+
+.medical-workspace .topbar__inner { padding-inline: clamp(16px, 3vw, 40px); }
+.medical-workspace .medical-main { max-width: 1380px; }
+.medical-workspace .patient-heading h1,
+.medical-workspace .reason-banner h2,
+.medical-workspace .section-heading h2,
+.medical-workspace .aside-card h2 {
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.auth-page .auth-intro h1,
+.auth-page .auth-card__heading h2 { font-family: Georgia, "Times New Roman", serif; font-weight: 500; }
+
+@media (max-width: 760px) {
+  .medical-topbar .topbar__inner { gap: 8px; }
+  .medical-primary-nav { order: 3; width: 100%; margin: 0; padding: 8px 0 0; border-top: 1px solid var(--aurora-line); }
+  .medical-topbar__meta { margin-left: auto; }
+  .medical-profile { display: none; }
+  .dashboard-main { padding-inline: 16px; }
+}
+
+@media (max-width: 460px) {
+  .medical-primary-nav__current { max-width: 180px; }
+  .dashboard-main { padding-inline: 12px; }
+}

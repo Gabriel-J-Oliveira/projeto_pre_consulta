@@ -100,7 +100,7 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         self.assertEqual(response.data["interpreter"]["provider"], "fake")
         self.assertTrue(PilotWhatsAppOutbound.objects.filter(invite=self.invite, question_id="P3", state="accepted").exists())
 
-    def test_interpreter_failure_keeps_e5_fallback_and_does_not_advance(self):
+    def test_interpreter_failure_uses_improved_e5_fallback_for_natural_p2_reply(self):
         self.boot_invitation()
         self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-FAIL")
         self.answer(FIXTURE_ANSWERS["P1"][0], "IN-P1-FAIL")
@@ -109,9 +109,12 @@ class WhatsAppE9Tests(DemoActors, TestCase):
                    side_effect=InterpretationError("provider_unavailable")):
             self.answer(answer, "IN-P2-FAIL")
         state = InterviewSession.objects.get(pk=self.session_id)
-        self.assertEqual(state.current_question, "P2")
-        self.assertTrue(PilotWhatsAppOutbound.objects.filter(invite=self.invite, question_id="P2",
-                                                             kind="clarification").exists())
+        self.assertEqual(state.current_question, "P3")
+        response = InterviewEvent.objects.get(session_id=self.session_id, kind="response", question_id="P2")
+        self.assertEqual(response.data["source_text"], answer)
+        self.assertEqual(response.data["fields"]["onset"], "3 dias")
+        self.assertIn("era uma dor fraca e agora", response.data["fields"]["evolution"].casefold())
+        self.assertTrue(PilotWhatsAppOutbound.objects.filter(invite=self.invite, question_id="P3").exists())
 
     def test_reuses_existing_consultation_and_processes_fictional_p0_to_p9(self):
         self.assertEqual(Patient.objects.count(), self.patient_count)

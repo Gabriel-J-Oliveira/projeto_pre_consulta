@@ -75,6 +75,8 @@ body.medical-workspace {
 .conversation-entry:not(:last-child)::after { content: ""; position: absolute; top: 34px; bottom: 0; left: 15px; width: 1px; background: #dbe8e2; }
 .conversation-marker { position: relative; z-index: 1; width: 31px; height: 31px; display: grid; place-items: center; border-radius: 11px; color: #116d5a; background: #e5f3ef; font-size: 11px; font-weight: 750; }
 .conversation-entry--assistant .conversation-marker { color: #356d97; background: #eaf2f9; }
+.conversation-entry--system .conversation-marker { color: #6d756f; background: #eef0eb; }
+.conversation-entry--system .conversation-entry__body { align-self: center; color: var(--med-muted); }
 .conversation-entry__body { padding: 1px 0 0; }
 .conversation-entry__meta { display: flex; justify-content: space-between; gap: 12px; }
 .conversation-entry__meta strong { font-size: 13px; }
@@ -82,6 +84,18 @@ body.medical-workspace {
 .conversation-entry__meta time { color: #81918c; font-size: 11px; white-space: nowrap; }
 .conversation-entry__body p { margin: 8px 0; color: #2e4e46; font-size: 14px; line-height: 1.6; white-space: pre-wrap; }
 .conversation-entry__body small { color: var(--med-muted); font-size: 11px; }
+.send-attempts { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 0; margin: 9px 0 0; color: var(--med-muted); font-size: 10px; list-style: none; }
+.unvalidated-proposal { margin-top: 10px; padding: 11px 13px; border-left: 3px solid #c68a2c; border-radius: 0 9px 9px 0; background: #fff8e9; color: #6f542d; }
+.unvalidated-proposal > strong { font-size: 11px; }
+.unvalidated-proposal dl { display: grid; gap: 6px; margin: 8px 0 0; }
+.unvalidated-proposal dl div { display: grid; grid-template-columns: minmax(100px, .3fr) 1fr; gap: 10px; }
+.unvalidated-proposal dt { color: #826638; font-size: 11px; }
+.unvalidated-proposal dd { margin: 0; color: #4d463a; font-size: 12px; }
+.interview-progress-detail { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 7px; color: var(--med-muted); font-size: 11px; }
+.interview-progress-detail strong { color: var(--med-green); }
+.workspace-actions { display: flex; align-items: center; gap: 8px; }
+.print-button { min-height: 32px; padding: 0 10px; border: 1px solid var(--med-border); border-radius: 8px; background: var(--med-paper); color: var(--med-green); font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }
+.print-button:hover { border-color: #9fc5b8; background: #f5faf7; }
 .question-list { display: grid; }
 .question-row { border-bottom: 1px solid #e7edea; }
 .question-row:last-child { border-bottom: 0; }
@@ -185,4 +199,25 @@ body.medical-workspace {
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
+}
+
+@media print {
+  @page { size: A4; margin: 14mm; }
+  body.medical-workspace { background: #fff; color: #172c31; font-size: 10pt; }
+  .medical-topbar, .back-link, .live-update, .print-button, .document-download,
+  .workspace-actions, .logout-form { display: none !important; }
+  .medical-main { max-width: none; padding: 0; }
+  .patient-heading { padding: 0 0 12px; border-bottom: 1px solid #cfd9d3; }
+  .patient-heading h1 { font-size: 22pt; }
+  .clinical-grid { display: block; margin-top: 12px; }
+  .clinical-primary { display: block; }
+  .clinical-card, .reason-banner, .aside-card { margin: 0 0 10mm; box-shadow: none; break-inside: avoid; }
+  .clinical-card { padding: 6mm; border-radius: 0; }
+  .clinical-aside { position: static; display: grid; grid-template-columns: 1fr 1fr; break-inside: avoid; }
+  .conversation-entry, .document-card, .question-row, .fact-item, .attention-item { break-inside: avoid; }
+  .conversation-entry__meta time { white-space: nowrap; }
+  .conversation-entry__body p, .field-list dd, .fact-item dd { overflow-wrap: anywhere; }
+  .clinical-primary a::after { content: none !important; }
+  .clinical-card, .reason-banner, .aside-card { background: #fff !important; }
+  .reason-banner::after { display: none; }
 }

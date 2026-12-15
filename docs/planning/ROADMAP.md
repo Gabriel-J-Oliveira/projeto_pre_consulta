@@ -2125,3 +2125,64 @@ de IA (4 vCPU/~2,8 GiB) nem justifica ampliar recursos; estado e capacidade atua
 do cluster não puderam ser confirmados porque SSH a `preconsulta-app` e
 `preconsulta-pve` expirou. Não houve acesso ao host Proxmox, alteração de VM ou
 implantação; a migration 0024 não foi executada no ambiente compartilhado.
+
+## 40. Aurora Médica I3.1 — consolidação e histórico da entrevista (em homologação)
+
+Branch `feature/aurora-medical-i3-1`, derivada da base I3 `feature/aurora-medical-i3`
+no SHA `d2152341f416d6b863502b8b0b9a7f2e771deaf8` (PR #22 aberta, CI PostgreSQL 17
+aprovada). A I3.1 unifica o cabeçalho da agenda e workspace médico e alinha a
+tipografia/editorial Aurora. Login mantém sua separação de autenticação e recebe
+os mesmos tokens tipográficos. Recepção continua numa área e autorização próprias.
+
+O workspace reconstrói a linha cronológica por todos os eventos persistidos e
+mensagens de saída da sessão, em vez de depender apenas dos IDs ainda presentes
+em `InterviewSession.answers`. Tentativas `response_evaluated`, inclusive relatos
+parciais e ambíguos, aparecem como fontes originais não consolidadas e suas
+propostas de campos são identificadas como pendentes de validação. Só respostas
+`response` aceitas pelo motor alimentam os fatos confirmados por etapa. Perguntas,
+repetições, solicitações de esclarecimento, eventos de avaliação e interação
+posterior autenticada com envio incerto têm rótulos distintos. A interação posterior
+não converte o recibo incerto em entrega confirmada.
+
+O novo `interview_progress.project_interview_progress` é compartilhado pelo
+dashboard/workspace e pela Central de Recepção. O percentual é calculado apenas
+pelos resultados persistidos de P1–P8; a pergunta atual é mostrada separadamente
+e não conta como concluída. Recepção recebe somente código da etapa, contagens e
+percentual operacional. Nenhum conteúdo clínico foi adicionado às projeções de
+recepção. A IA permanece desligada; a melhoria E5 determina campos apenas quando
+há evidência textual literal nos dois exemplos fictícios de P2 e preserva o texto
+integral como fonte. O limite E3 de esclarecimentos e decisão de continuidade
+controlada permanecem inalterados.
+
+Nenhuma migration, dependência ou segredo foi adicionado ao código. O override
+operacional foi criado somente no diretório versionado de release.
+`docs/planning/README.md` foi atualizado para descrever o contrato de projeção e a
+distinção entre tentativas e respostas consolidadas. `docs/deploy.md` registra o
+release e os resultados de homologação; README principal não precisou de alteração.
+
+Validação local: os testes focados de workspace/E5 e dashboard (45 casos) e a suíte completa
+(458 testes) passaram em SQLite temporário; 22 casos dependentes de PostgreSQL foram
+ignorados por não haver serviço PostgreSQL local. `manage.py check`,
+`makemigrations --check --dry-run`, sintaxe dos dois JS alterados e
+`git diff --check` passaram. A CI PostgreSQL 17 do HEAD `b9cabec` passou no run
+[49424175708](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49424175708).
+O PR #23 continua aberto como draft, baseado em `feature/aurora-medical-i3`; não
+houve merge. O código funcional `9cec0c0` (HEAD `b9cabec` difere apenas por este
+registro documental) foi implantado na imagem
+`preconsulta-e2-app:i31-9cec0c0`, ID
+`sha256:94009e8734f88fa9b7fe0ef4a3b39a662b0f4d5e4a957a6c224e00d8c69f69aa`.
+Somente `web` e `worker` foram atualizados a partir de release isolado; checkout
+sujo, worker documental, Evolution, banco e volumes foram preservados. A migration
+0024 já estava aplicada; nenhum migrate foi executado. A IA permanece desligada.
+Web/worker, Django check, Celery, Evolution `open` e HTTP direto pela LAN passaram.
+As contagens antes/depois foram 4 usuários, 10 consultas, 3 entrevistas e 2
+documentos. A projeção do workspace reproduziu os sete textos-fonte persistidos
+do atendimento de homologação; seis aparecem como não validados, o médico atribuído
+pode ler e a recepção recebe bloqueio. O link específico do atendimento não é
+armazenado neste documento.
+
+A inspeção visual autenticada desktop/mobile, comportamento de atualização no
+navegador e impressão PDF ainda dependem de login manual do médico; o dashboard e a
+página de login estão acessíveis em LAN conforme `docs/deploy.md` seção 21. Nenhum
+login foi automatizado e nenhuma mensagem foi enviada. Evolution e banco clínico
+não foram modificados.
