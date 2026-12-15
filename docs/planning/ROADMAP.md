@@ -2259,8 +2259,9 @@ limitações e roteiro de validação. Nenhum envio real foi feito.
 ## 42. I4 — E2E P0–P9/E8 e desbloqueio da IA conversacional
 
 Estado: implementação na branch `codex/i4-end-to-end-ai`, derivada da base
-`adb3aaa5b6787a778601e3c0bf3ebec61605e8c4` da PR #24. A CI/PR ainda não foi
-publicada nesta atualização; nenhum SHA de commit ou número de PR é atribuído.
+`adb3aaa5b6787a778601e3c0bf3ebec61605e8c4` da PR #24. PR draft #25 aberta para
+`codex/lume-overnight`; commit inicial `0616e02`. A execução da CI PostgreSQL 17
+com Redis está pendente, sem resultado aprovado registrado até esta atualização.
 
 O incremento adiciona `test_pilot_i4_e2e_postgres.py`, que cria agendamento pelo
 serviço Aurora e percorre convite simulado, ACEITO, P1–P8, recapitulação e
@@ -2305,6 +2306,6 @@ sessões e atendimentos compartilhados não foram tocados. README principal não
 precisou de atualização; conceito, benchmark e limitações foram registrados em
 `docs/ai/incremento-2.md`, `docs/planning/README.md` e no relatório I4.
 
-Próximo passo: revisar o diff, publicar PR draft dependente da PR #24 e aguardar
-CI PostgreSQL 17/Redis real. Só após CI aprovada considerar implantação
-versionada de web/worker, mantendo IA desligada e sem tráfego WhatsApp real.
+Próximo passo: aguardar a CI PostgreSQL 17/Redis da PR #25. Só após CI aprovada
+considerar implantação versionada de web/worker, mantendo IA desligada e sem
+tráfego WhatsApp real.
