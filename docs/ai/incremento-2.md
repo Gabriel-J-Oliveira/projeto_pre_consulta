@@ -81,3 +81,42 @@ vez; esse teste não substitui a aprovação do modelo real.
   semantic AI até a aprovação explícita do modelo.
 - Não enviar mensagens reais durante avaliação; qualquer teste ao vivo exige
   autorização específica e confirmação do destinatário.
+
+## Diagnóstico I4 — contrato, interpretação e integração
+
+O runner independente `preconsultas.i4_ai_benchmark` usa diálogos fictícios em
+múltiplos turnos: português informal e erros de digitação, evidência parcial,
+contexto já aceito, contradição, pergunta fora do roteiro, resposta sem detalhe e
+repetição de esclarecimento. O relatório contém somente IDs de fixture, classes,
+nomes de campos e latências. Rejeições do provedor agora são categorizadas sem
+guardar corpo HTTP, prompt ou resposta (`provider_request_rejected`, autenticação,
+limite, servidor, transporte, JSON/envelope inválido, resposta incompleta,
+evidência não literal ou esclarecimento inseguro).
+
+O adaptador usa o subconjunto comum de JSON Schema para ambos os contratos
+estruturados; limites de tamanho e cardinalidade continuam validados no Python.
+O contrato OpenAI-compatible também trata recusas e `finish_reason` de truncamento
+antes de interpretar o corpo. Ollama foi exercitado localmente; nenhum endpoint
+externo foi chamado porque não há URL/modelo configurados nem a opção explícita
+`PRECONSULTA_AI_ALLOW_EXTERNAL_DATA=true`. A compatibilidade de um fornecedor
+OpenAI-compatible concreto continua sem validação de ponta a ponta.
+
+O E5 conserva classificações determinísticas de “fora do roteiro” e “contraditória”
+mesmo quando uma proposta semântica sugere avanço. A revisão I4 adiciona regressão
+para isso; E3 ainda exige todos os campos obrigatórios, evidência literal, revisão
+vigente e versão da sessão. Propostas malformadas continuam caindo no E5.
+
+O modelo local na faixa desejada, Qwen 3.5 9B Q4, não foi aprovado no conjunto I4
+de nove casos: 6/9 propostas passaram pelo contrato, 3/9 casos foram exatos e
+houve três rejeições seguras (timeout de transporte, evidência não literal e
+esclarecimento inseguro). O resultado natural P2 excedeu o limite de 20 segundos;
+uma resposta com abreviações gerou evidência não literal. O guard determinístico
+eliminou avanço indevido no conjunto após a correção, mas isso não compensa a
+compreensão e a disponibilidade insuficientes. A flag permanece `false`.
+
+Na workstation observada, 24 GiB de RAM, GPU RTX 3050 com 4 GiB e cerca de 6,6
+GiB livres antes do ensaio. O Qwen 9B ocupou aproximadamente 6,2 GiB entre CPU e
+GPU. O `gpt-oss:20b` local tem artefato de cerca de 13 GiB; não foi carregado
+porque a margem livre era insuficiente para pesos e contexto sem pressão de
+memória. A VM de IA documentada com aproximadamente 2,8 GiB também não comporta
+um modelo de 8–14B. Não foram alterados recursos no Proxmox.

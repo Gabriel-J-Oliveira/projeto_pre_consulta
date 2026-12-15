@@ -1286,3 +1286,40 @@ explicitamente desligada. Evolution permaneceu no mesmo container, saudável e
 `open`; também permaneceram intactos o worker documental, PostgreSQL, Redis,
 sessão, webhook e volumes. Login HTTP 200 e acesso LAN foram confirmados.
 Nenhuma mensagem real foi enviada.
+
+## 23. I4 — E2E P0–P9 e avaliação do adaptador em homologação
+
+Em 15/12/2026, o código funcional do commit
+`7c80aae212e720f58ec26eba8b2e9bfbae48b45a`, PR draft #25 baseada na cadeia da
+PR #24, foi implantado após CI PostgreSQL 17 + Redis aprovada (run
+[49539843695](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49539843695)).
+O release é `/opt/preconsulta/releases/i4-7c80aae`; a imagem
+`preconsulta-e2-app:i4-7c80aae` tem ID
+`sha256:8188a8a38a9a084a07a5642bceb822b78377a58faa2f7507735ece81e1a7f568`.
+O checkout compartilhado `/opt/preconsulta` não foi alterado.
+
+Somente `web` e `worker` foram recriados, usando os Compose E2/E4 e overrides
+operacionais preexistentes, com `--no-deps`. Não houve migration nem execução da
+suíte contra o banco compartilhado. A migration mais recente continua sendo
+`0024`; Django `check`, verificação de migrations, HTTP 200 no login, health
+check do Celery e estado `open` da Evolution passaram após o deploy.
+`PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false` permanece ativo. Os serviços
+document-worker, PostgreSQL, Redis e Evolution mantiveram seus IDs de container e
+saúde; webhook, pareamento, volumes e dados foram preservados. As contagens antes
+e depois foram 10 pacientes, 10 consultas, 3 entrevistas e 2 documentos.
+Nenhuma mensagem WhatsApp real foi enviada.
+
+O teste PostgreSQL/Redis da CI percorre criação de consulta via serviço, convite,
+ACEITO via webhook simulado, worker Celery, P1–P9, pausa/retomada, duplicata,
+respostas parciais/contraditórias/corrigidas, confirmação P9, candidato E8,
+publicação explícita e revisão médica. Ele confirma que P9 não publica e que a
+recepção não acessa o conteúdo clínico. O resultado completo está no
+[relatório I4](reports/LUME_I4_2026-12-15.md).
+
+O Qwen 3.5 9B Q4 foi reprovado: contrato válido em 6/9 casos, exatidão total
+3/9, três rejeições seguras, zero avanços indevidos após a proteção E5, mediana
+quente 10,708 s e p95 19,55 s; houve timeout na resposta natural de P2 e evidência
+não literal em outro caso. Qwen 3.5 4B, Phi-4 mini e Gemma 3 4B também seguem
+reprovados. A IA continua desabilitada e E5 segue como controlador/fallback; não
+há endpoint externo autorizado. A homologação exige novo candidato/infraestrutura
+e passar novamente pelos gates de fidelidade, evidência, segurança e latência.

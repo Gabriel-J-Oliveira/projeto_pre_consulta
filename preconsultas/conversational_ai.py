@@ -33,7 +33,11 @@ class Interpretation:
 
 
 class InterpretationError(Exception):
-    """Provider unavailable or answer failed strict validation."""
+    """Safe diagnostic category; never contains provider body or patient content."""
+
+    def __init__(self, code):
+        self.code = str(code)[:64]
+        super().__init__(self.code)
 
 
 class ChatProvider:
@@ -69,20 +73,26 @@ class OllamaProvider(ChatProvider):
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise InterpretationError("response_too_large")
-            result = _strict_json(raw)
+            try:
+                result = _strict_json(raw)
+            except (ValueError, RecursionError):
+                raise InterpretationError("provider_envelope_invalid_json") from None
             if type(result) is not dict:
-                raise InterpretationError("invalid_response")
+                raise InterpretationError("provider_envelope_invalid_shape")
             message = result.get("message")
             if result.get("done") is not True or result.get("done_reason") == "length":
                 raise InterpretationError("incomplete_response")
             if not isinstance(message, dict) or not isinstance(message.get("content"), str):
-                raise InterpretationError("invalid_response")
+                raise InterpretationError("provider_envelope_invalid_shape")
             return message["content"], self.model
         except InterpretationError:
             raise
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError, RecursionError) as error:
-            # Deliberately omit provider body/URL/credentials and patient text.
-            raise InterpretationError("provider_unavailable") from error
+        except HTTPError as error:
+            # Keep the status class only. Provider response bodies can echo the
+            # prompt or contain request details and are never persisted/logged.
+            raise InterpretationError(_http_failure_code(error.code)) from None
+        except (URLError, TimeoutError, OSError, ValueError, RecursionError):
+            raise InterpretationError("transport_unavailable") from None
 
 
 class OpenAICompatibleProvider(ChatProvider):
@@ -116,15 +126,41 @@ class OpenAICompatibleProvider(ChatProvider):
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise InterpretationError("response_too_large")
-            result = _strict_json(raw)
-            content = result["choices"][0]["message"]["content"]
+            try:
+                result = _strict_json(raw)
+            except (ValueError, RecursionError):
+                raise InterpretationError("provider_envelope_invalid_json") from None
+            choice = result["choices"][0]
+            message = choice["message"]
+            if message.get("refusal"):
+                raise InterpretationError("provider_refusal")
+            finish_reason = choice.get("finish_reason")
+            if finish_reason in {"length", "content_filter"}:
+                raise InterpretationError("incomplete_response")
+            content = message["content"]
             if not isinstance(content, str):
-                raise InterpretationError("invalid_response")
+                raise InterpretationError("provider_envelope_invalid_shape")
             return content, self.model
         except InterpretationError:
             raise
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError, KeyError, IndexError, TypeError) as error:
-            raise InterpretationError("provider_unavailable") from error
+        except HTTPError as error:
+            raise InterpretationError(_http_failure_code(error.code)) from None
+        except (URLError, TimeoutError, OSError):
+            raise InterpretationError("transport_unavailable") from None
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+            raise InterpretationError("provider_envelope_invalid_shape") from None
+
+
+def _http_failure_code(status):
+    if status in {400, 422}:
+        return "provider_request_rejected"
+    if status in {401, 403}:
+        return "provider_auth_rejected"
+    if status == 429:
+        return "provider_rate_limited"
+    if status >= 500:
+        return "provider_server_error"
+    return "provider_http_error"
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -151,12 +187,14 @@ def _schema(allowed_fields):
         "type": "object", "additionalProperties": False,
         "properties": {
             "classification": {"type": "string", "enum": ["sufficient", "partial", "ambiguous", "contradictory", "off_topic"]},
-            "extracted": {"type": "array", "maxItems": 20, "items": {
+            "extracted": {"type": "array", "items": {
                 "type": "object", "additionalProperties": False,
+                # Keep provider schemas to the common JSON Schema subset;
+                # the omitted length/count limits remain enforced in Python.
                 "properties": {"key": {"type": "string", "enum": list(allowed_fields)},
-                               "evidence": {"type": "string", "minLength": 1, "maxLength": 500}},
+                               "evidence": {"type": "string"}},
                 "required": ["key", "evidence"]}},
-            "clarification": {"type": ["string", "null"], "maxLength": 220},
+            "clarification": {"type": ["string", "null"]},
         }, "required": ["classification", "extracted", "clarification"],
     }
 
@@ -206,19 +244,19 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
     try:
         result = _strict_json(content)
         if type(result) is not dict or set(result) != {"classification", "extracted", "clarification"}:
-            raise ValueError("shape")
+            raise ValueError("invalid_shape")
         classification = result["classification"]
         if classification not in {"sufficient", "partial", "ambiguous", "contradictory", "off_topic"}:
-            raise ValueError("classification")
+            raise ValueError("invalid_classification")
         if type(result["extracted"]) is not list or len(result["extracted"]) > 20:
-            raise ValueError("extracted")
+            raise ValueError("invalid_extracted")
         extracted = {}
         for item in result["extracted"]:
             if type(item) is not dict or set(item) != {"key", "evidence"}:
-                raise ValueError("item")
+                raise ValueError("invalid_shape")
             key, evidence = item["key"], item["evidence"]
-            if key not in fields or not isinstance(evidence, str) or len(evidence) > 500:
-                raise ValueError("field")
+            if key not in fields or not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 500:
+                raise ValueError("invalid_field")
             if evidence not in answer:
                 raise ValueError("non_literal_evidence")
             if key in extracted and extracted[key] != evidence:
@@ -250,4 +288,11 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
                               clarification=clarification, provider=provider.name,
                               model=model[:120], latency_ms=latency)
     except (TypeError, ValueError, RecursionError) as error:
-        raise InterpretationError("invalid_model_result") from error
+        safe_code = str(error)
+        if safe_code in {"non_literal_evidence", "conflicting_extraction", "invalid_clarification",
+                         "unsafe_clarification", "invalid_json", "invalid_shape", "invalid_classification",
+                         "invalid_extracted", "invalid_field"}:
+            raise InterpretationError(safe_code) from None
+        if isinstance(error, json.JSONDecodeError) or "json" in safe_code.casefold():
+            raise InterpretationError("invalid_json") from None
+        raise InterpretationError("invalid_model_shape") from None

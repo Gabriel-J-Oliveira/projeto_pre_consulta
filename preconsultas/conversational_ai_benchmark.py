@@ -96,9 +96,9 @@ def run(endpoint, model):
         try:
             result = interpret_answer(current, case["input"], previous_fields=previous_fields,
                                       previous_prompts=previous_prompts, provider=provider)
-        except InterpretationError:
+        except InterpretationError as error:
             rows.append({"id": case["id"], "expected": expected, "model_called": True,
-                         "contract_valid": False, "error": "interpretation_failed"})
+                         "contract_valid": False, "safe_error": error.code})
             continue
         latencies.append((perf_counter() - started) * 1000)
         required = set(current["required_fields"])

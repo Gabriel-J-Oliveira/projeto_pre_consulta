@@ -1,7 +1,11 @@
 import json
+from io import BytesIO
 from unittest import TestCase
+from unittest.mock import patch
+from urllib.error import HTTPError
 
-from .conversational_ai import InterpretationError, interpret_answer
+from .conversational_ai import (InterpretationError, OpenAICompatibleProvider, _http_failure_code,
+                                _schema, interpret_answer)
 from .pilot_contracts.roster import question
 
 
@@ -81,3 +85,51 @@ class ConversationalAIContractTests(TestCase):
         })
         with self.assertRaises(InterpretationError):
             interpret_answer(question(2), "Não lembro.", previous_prompts=["Quando começou?"], provider=provider)
+
+    def test_provider_failure_categories_separate_request_rejection_from_transport(self):
+        self.assertEqual(_http_failure_code(400), "provider_request_rejected")
+        self.assertEqual(_http_failure_code(422), "provider_request_rejected")
+        self.assertEqual(_http_failure_code(429), "provider_rate_limited")
+        self.assertEqual(_http_failure_code(503), "provider_server_error")
+
+    def test_schema_is_compatible_subset_and_python_validation_stays_strict(self):
+        schema = _schema(question(2)["allowed_fields"])
+        encoded = json.dumps(schema)
+        self.assertIn('"additionalProperties": false', encoded)
+        self.assertIn('"required"', encoded)
+        for keyword in ("minLength", "maxLength", "maxItems"):
+            self.assertNotIn(keyword, encoded)
+        provider = FakeProvider({
+            "classification": "sufficient", "extracted": [
+                {"key": "onset", "evidence": "Ha 3 dias"},
+                {"key": "evolution", "evidence": "era uma dor fraca e agora estou muita dificuldade de engolir"},
+            ], "clarification": None,
+        })
+        self.assertEqual(interpret_answer(question(2), ANSWER, provider=provider).classification, "sufficient")
+
+    def test_openai_compatible_refusal_and_truncation_are_handled_explicitly(self):
+        provider = OpenAICompatibleProvider("https://api.example.test/v1", "model", "test-key")
+        refusal = BytesIO(json.dumps({"choices": [{"finish_reason": "stop", "message": {
+            "refusal": "redacted", "content": ""}}]}).encode())
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value = refusal
+            with self.assertRaises(InterpretationError) as error:
+                provider.complete(system="test", user={}, schema=_schema(["onset"]))
+        self.assertEqual(error.exception.code, "provider_refusal")
+        truncated = BytesIO(json.dumps({"choices": [{"finish_reason": "length", "message": {
+            "content": "{}"}}]}).encode())
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value = truncated
+            with self.assertRaises(InterpretationError) as error:
+                provider.complete(system="test", user={}, schema=_schema(["onset"]))
+        self.assertEqual(error.exception.code, "incomplete_response")
+
+    def test_openai_http_error_is_sanitized_to_category(self):
+        provider = OpenAICompatibleProvider("https://api.example.test/v1", "model", "test-key")
+        failure = HTTPError("https://example.invalid", 400, "rejected", {}, BytesIO(b"private echoed body"))
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.side_effect = failure
+            with self.assertRaises(InterpretationError) as error:
+                provider.complete(system="test", user={}, schema=_schema(["onset"]))
+        self.assertEqual(error.exception.code, "provider_request_rejected")
+        self.assertNotIn("private", str(error.exception))

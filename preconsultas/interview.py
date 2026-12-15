@@ -506,6 +506,11 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
     previous_event = _partial_evidence(session)
     previous = previous_event.data["fields"] if previous_event is not None else {}
     result = assess(definition, source_text, command, previous, has_documents=bool(session.documents))
+    # Preserve deterministic control decisions. A language model is permitted
+    # to interpret free text, but it cannot turn an E5-detected off-topic or
+    # contradictory answer into a completed clinical step.
+    if result.classification in {"off_topic", "contradictory"}:
+        semantic_result = None
     interpreter = None
     if semantic_result is not None:
         try:

@@ -2256,3 +2256,63 @@ permaneceram iguais. Evolution manteve o mesmo container e estado `open`; IA
 explicitamente `false`. O PR #24 continua draft, aberto e sem merge. Consulte o
 relatório `docs/reports/LUME_OVERNIGHT_2026-12-15.md` para resultados finais,
 limitações e roteiro de validação. Nenhum envio real foi feito.
+## 42. I4 — E2E P0–P9/E8 e desbloqueio da IA conversacional
+
+Estado: implementação na branch `codex/i4-end-to-end-ai`, derivada da base
+`adb3aaa5b6787a778601e3c0bf3ebec61605e8c4` da PR #24. PR draft #25 aberta para
+`codex/lume-overnight`; commit inicial `0616e02`. A execução da CI PostgreSQL 17
+com Redis está pendente, sem resultado aprovado registrado até esta atualização.
+
+O incremento adiciona `test_pilot_i4_e2e_postgres.py`, que cria agendamento pelo
+serviço Aurora e percorre convite simulado, ACEITO, P1–P8, recapitulação e
+CONFIRMO com worker Celery e Redis descartável, persistência PostgreSQL e
+Evolution substituída por fake de transporte. O cenário inclui resposta
+duplicada, pausa/retomada, resposta parcial, contradição e correção. Ele confere
+que o workspace médico mostra as respostas originais, que recepção/admin não
+obtêm conteúdo clínico, que P9 não publica automaticamente, e que revisão,
+correção e publicação E8 exigem ação explícita do médico. O fluxo E8 usa o
+consentimento simulado já existente, distinto do ACEITO de WhatsApp. Nenhum
+estado de entrevista é escrito diretamente no banco pelo teste.
+
+A camada de interpretação agora separa erros de transporte/provedor, envelope,
+JSON, resposta incompleta, classificação, evidência e proposta de
+esclarecimento. O schema compartilhado foi reduzido ao subconjunto compatível
+com os formatos estruturados dos provedores; limites e validação de evidência
+permanecem no Python. A proposta semântica não pode sobrepor a classificação
+determinística E5 de resposta fora de escopo ou contraditória. Foram adicionadas
+regressões e um benchmark independente fictício de múltiplos turnos, que não
+registra texto de prompts ou saídas.
+
+Validação local: `python manage.py test` passou com 471 testes e 23 skips em
+SQLite. A classe I4 específica foi ignorada localmente por depender de
+PostgreSQL/Redis; Docker, PostgreSQL e Redis locais não estavam disponíveis.
+`python manage.py check`, `python manage.py makemigrations --check --dry-run` e
+`git diff --check` passaram. A CI PostgreSQL 17 + Redis aprovou o HEAD
+`7c80aae212e720f58ec26eba8b2e9bfbae48b45a` no run `49539843695`: 471 testes,
+3 skips e o E2E I4 incluído. Dois runs intermediários falharam por expectativas
+de estado/texto do teste e isolamento de app Celery; os asserts foram alinhados
+à sequência/HTML real e cada teste passou a recarregar um worker independente.
+O run final incluiu também os testes E9 antes afetados pelo worker compartilhado.
+
+Benchmark: Qwen 3.5 9B Q4 teve contrato válido em 6/9 casos, exatidão total em
+3/9 e três rejeições seguras. A resposta natural de P2 excedeu o limite de
+transporte; outro caso produziu evidência não literal. A proteção E5 evitou
+avanço indevido no conjunto I4 após correção, mas a compreensão e a latência não
+atingem o gate. A workstation tem 24 GiB RAM e GPU RTX 3050 de 4 GiB; o modelo
+local de 20B (~13 GiB) foi excluído por margem insuficiente. A VM AI, com cerca
+de 2,8 GiB disponíveis conforme inventário, não oferece capacidade para 8–14B.
+Nenhum endpoint externo autorizado/configurado foi usado. A flag
+`PRECONSULTA_CONVERSATIONAL_AI_ENABLED` continua `false`; E5 segue ativo.
+
+Arquitetura/deploy: nenhum modelo, dependência, migration ou variável de runtime
+foi habilitada. O deploy permanece inalterado e não foi executado; a Evolution,
+sessões e atendimentos compartilhados não foram tocados. README principal não
+precisou de atualização; conceito, benchmark e limitações foram registrados em
+`docs/ai/incremento-2.md`, `docs/planning/README.md` e no relatório I4.
+
+O commit funcional `7c80aae` foi implantado após CI aprovada, em release isolado
+`/opt/preconsulta/releases/i4-7c80aae`, somente em `web` e `worker`, sem migration
+e com IA desligada. O estado detalhado está em
+[`docs/deploy.md`](../deploy.md#23-i4-e2e-e-avaliacao-do-adaptador-em-homologacao)
+e no [relatório I4](../reports/LUME_I4_2026-12-15.md). O banco compartilhado não
+recebeu a suíte automatizada e nenhuma mensagem WhatsApp real foi enviada.
