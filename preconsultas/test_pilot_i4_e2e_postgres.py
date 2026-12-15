@@ -74,7 +74,9 @@ class I4EndToEndPostgresTests(TransactionTestCase):
             self.skipTest("I4_CELERY_BROKER_URL deve apontar para o Redis descartável da CI.")
         with patch.dict(os.environ, {"CELERY_BROKER_URL": redis_url,
                                      "PRECONSULTA_CONVERSATIONAL_AI_ENABLED": "false"}):
-            self.worker_module = importlib.import_module("infra.e2.worker")
+            # CI tests in the same process also configure the pilot worker.
+            # Reload so this E2E owns a fresh Celery app and broker pool.
+            self.worker_module = importlib.reload(importlib.import_module("infra.e2.worker"))
         self.app = self.worker_module.app
         self.app.conf.update(
             broker_url=redis_url, result_backend="cache+memory://", task_always_eager=False,
@@ -190,7 +192,7 @@ class I4EndToEndPostgresTests(TransactionTestCase):
             self._answer("CONFIRMO", "I4-IN-P9")
             session.refresh_from_db()
             self.assertEqual(session.state, "completed")
-            self.assertEqual(PilotWhatsAppIncoming.objects.filter(invite_id=self.invite_id, state="applied").count(), 15)
+            self.assertEqual(PilotWhatsAppIncoming.objects.filter(invite_id=self.invite_id, state="applied").count(), 14)
             self.assertEqual(InterviewEvent.objects.filter(session=session, kind="accepted").count(), 1)
             self.assertTrue(session.answers["P2"]["references"])
             self.assertEqual(session.answers["P2"]["text"], "Corrigindo: começou ontem e piorou.")

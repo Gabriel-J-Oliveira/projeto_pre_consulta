@@ -77,7 +77,7 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
 
         from celery.contrib.testing.worker import start_worker
         with patch.dict(os.environ, {"CELERY_BROKER_URL": "memory://"}):
-            celery_worker = importlib.import_module("infra.e2.worker")
+            celery_worker = importlib.reload(importlib.import_module("infra.e2.worker"))
         app = celery_worker.app
         app.conf.update(broker_url="memory://", result_backend="cache+memory://",
                         task_always_eager=False, task_default_queue="celery")
@@ -173,7 +173,7 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
 
         from celery.contrib.testing.worker import start_worker
         with patch.dict(os.environ, {"CELERY_BROKER_URL": "memory://"}):
-            celery_worker = importlib.import_module("infra.e2.worker")
+            celery_worker = importlib.reload(importlib.import_module("infra.e2.worker"))
         app = celery_worker.app
         app.conf.update(broker_url="memory://", result_backend="cache+memory://",
                         task_always_eager=False, task_default_queue="celery")
