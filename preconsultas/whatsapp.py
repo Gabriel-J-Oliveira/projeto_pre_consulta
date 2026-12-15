@@ -1240,12 +1240,15 @@ def _semantic_reply_candidate(reply_id):
         question = session.script["questions"][int(session.current_question[1:])]
         previous = interview._partial_evidence(session)
         previous_fields = previous.data.get("fields", {}) if previous else {}
+        previous_answers = [{"question_id": item["question_id"], "text": item["text"]}
+                            for item in interview.semantic_history(session)]
         prompt_history = list(session.events.filter(
             kind="response_evaluated", question_id=session.current_question,
         ).order_by("-pk").values_list("data", flat=True)[:2])
         prompt_history = [item.get("prompt", "") for item in reversed(prompt_history) if item.get("prompt")]
         interpretation = conversational_ai.interpret_answer(
             question, text, previous_fields=previous_fields, previous_prompts=prompt_history,
+            previous_answers=previous_answers,
         )
         if interpretation is None:
             return None
@@ -1256,6 +1259,7 @@ def _semantic_reply_candidate(reply_id):
             "session_id": session.pk, "revision": session.revision, "question_id": session.current_question,
             "answer_digest": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             "classification": interpretation.classification, "fields": interpretation.fields,
+            "evidence": interpretation.evidence,
             "clarification": interpretation.clarification, "provider": interpretation.provider,
             "model": interpretation.model, "latency_ms": interpretation.latency_ms,
         }

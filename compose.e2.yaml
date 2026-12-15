@@ -28,6 +28,7 @@ x-app: &app
     PRECONSULTA_AI_BASE_URL: ${PRECONSULTA_AI_BASE_URL:-}
     PRECONSULTA_AI_MODEL: ${PRECONSULTA_AI_MODEL:-}
     PRECONSULTA_AI_API_KEY: ${PRECONSULTA_AI_API_KEY:-}
+    PRECONSULTA_AI_RESPONSE_FORMAT: ${PRECONSULTA_AI_RESPONSE_FORMAT:-json_schema}
   networks: [app]
   volumes:
     - documents:/var/lib/preconsulta/documents

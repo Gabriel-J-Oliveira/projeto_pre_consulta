@@ -10,6 +10,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 
 from .answer_evaluation import assess
+from . import conversational_ai
 from .models import InterviewEvent, InterviewSession
 from .pilot_contracts import PilotContractError, fingerprint, validate
 from .pilot_contracts.roster import SCRIPT, question
@@ -445,6 +446,31 @@ def _partial_evidence(session):
     ).order_by("-pk").first()
 
 
+def semantic_history(session):
+    """Return bounded accepted answers plus current-step attempts for evidence anchoring."""
+    sources = {}
+    for question_id, answer in session.answers.items():
+        if question_id not in {f"P{i}" for i in range(1, 9)} or answer.get("outcome") != "answered":
+            continue
+        for reference in answer.get("references", []):
+            event_id = reference.get("source_id")
+            event = session.events.filter(pk=event_id, question_id=question_id,
+                                          kind__in=("response", "response_evaluated")).first()
+            if event and event.data.get("source_text"):
+                sources[event.pk] = {"event_id": event.pk, "question_id": question_id,
+                                     "text": event.data["source_text"]}
+    if session.current_question in {f"P{i}" for i in range(1, 9)}:
+        events = session.events.filter(question_id=session.current_question)
+        boundary = events.filter(kind__in=("response", "correction_requested")).order_by("-pk").first()
+        if boundary is not None:
+            events = events.filter(pk__gt=boundary.pk)
+        for event in events.filter(kind="response_evaluated").order_by("pk"):
+            if event.data.get("source_text"):
+                sources[event.pk] = {"event_id": event.pk, "question_id": event.question_id,
+                                     "text": event.data["source_text"]}
+    return [sources[key] for key in sorted(sources)][-8:]
+
+
 def _normalize_clarification(value):
     return " ".join(unicodedata.normalize("NFKC", value).casefold().split()).rstrip(".!?")
 
@@ -505,11 +531,15 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
     definition = session.script["questions"][int(question_id[1:])]
     previous_event = _partial_evidence(session)
     previous = previous_event.data["fields"] if previous_event is not None else {}
+    prior_turns = semantic_history(session)
+    turn_sources = {f"prior_{index + 1}": item["text"] for index, item in enumerate(prior_turns)}
+    turn_sources["current"] = source_text
     result = assess(definition, source_text, command, previous, has_documents=bool(session.documents))
     # Preserve deterministic control decisions. A language model is permitted
     # to interpret free text, but it cannot turn an E5-detected off-topic or
     # contradictory answer into a completed clinical step.
-    if result.classification in {"off_topic", "contradictory"}:
+    if (result.classification in {"off_topic", "contradictory"}
+            or command.startswith("corrigindo:") and result.classification == "sufficient"):
         semantic_result = None
     interpreter = None
     if semantic_result is not None:
@@ -517,7 +547,7 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
             fields = semantic_result["fields"]
             classification = semantic_result["classification"]
             if (set(semantic_result) != {"session_id", "revision", "question_id", "answer_digest", "classification",
-                                        "fields", "clarification", "provider", "model", "latency_ms"}
+                                        "fields", "evidence", "clarification", "provider", "model", "latency_ms"}
                     or semantic_result["session_id"] != session.pk or semantic_result["revision"] != session.revision
                     or semantic_result["question_id"] != question_id
                     or semantic_result["answer_digest"] != hashlib.sha256(source_text.encode("utf-8")).hexdigest()
@@ -527,12 +557,19 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                     or any(not isinstance(semantic_result[name], str) or not semantic_result[name]
                            or len(semantic_result[name]) > 120
                            for name in ("provider", "model"))
-                    or any(type(value) is not str or not value or len(value) > 500 or value not in source_text
+                    or any(type(value) is not str or not value or len(value) > 500
                            for value in fields.values())):
                 raise ValueError("invalid semantic proposal")
+            conversational_ai.validate_anchored_fields(fields, semantic_result["evidence"], turn_sources)
             conflicts = {key for key, value in fields.items()
-                         if key in previous and previous[key].casefold() != value.casefold()}
-            if conflicts or classification == "contradictory":
+                         if key in previous and not conversational_ai.same_normalized_value(previous[key], value)}
+            explicit_correction = (
+                bool(conflicts) and command.startswith("corrigindo:")
+                and result.classification == "sufficient"
+                and all(key in result.fields and conversational_ai.same_normalized_value(result.fields[key], fields[key])
+                        for key in conflicts)
+            )
+            if (conflicts and not explicit_correction) or classification == "contradictory":
                 result = type(result)("contradictory", clarification=
                                       "Essa informação parece diferente do que você já informou. Qual resposta devo considerar?")
             elif classification == "off_topic":
@@ -546,8 +583,19 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                                           clarification=semantic_result.get("clarification"))
                 else:
                     result = type(result)("ambiguous", clarification=semantic_result.get("clarification") or definition["prompt"])
+            anchor_records = []
+            for field_name, anchors in semantic_result["evidence"].items():
+                for anchor in anchors:
+                    record = {"field": field_name, "quote": anchor["quote"]}
+                    if anchor["turn"] == "current":
+                        record["source"] = "this_response"
+                    else:
+                        turn_index = int(anchor["turn"].removeprefix("prior_")) - 1
+                        record["source_event_id"] = prior_turns[turn_index]["event_id"]
+                    anchor_records.append(record)
             interpreter = {"provider": semantic_result["provider"], "model": semantic_result["model"],
-                           "latency_ms": semantic_result["latency_ms"], "evidence": "literal_excerpt"}
+                           "latency_ms": semantic_result["latency_ms"],
+                           "evidence_contract": "anchored_quote_v1", "anchors": anchor_records}
         except (KeyError, TypeError, ValueError):
             # A malformed or stale model proposal never changes the deterministic E5 result.
             interpreter = {"provider": "rejected", "evidence": "fallback_e5"}
