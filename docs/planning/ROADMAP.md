@@ -2224,6 +2224,11 @@ Triagem dos modelos na workstation, com dados fictícios e o mesmo conjunto de
   classificações exatas, 8 ações coincidentes, 11 conjuntos de chaves exatos e
   zero avanço inesperado; latência mediana 1,41 s / p95 6,80 s. Não reconheceu o
   caso natural P2. Reprovado por compreensão insuficiente.
+- `gemma3:4b`: 14/21 contratos válidos; fallback 33,3%; 3 classificações exatas,
+  6 ações coincidentes, 11 conjuntos de chaves exatos e 3 respostas com evidência
+  literal. Reconheceu o caso natural P2, mas teve dois avanços inesperados
+  (`SEM-18` e `I2-CONTRADICTION-P6-prior`); mediana 3,15 s / p95 11,80 s.
+  Reprovado pelo avanço indevido.
 
 Nenhum modelo foi aprovado e `PRECONSULTA_CONVERSATIONAL_AI_ENABLED` permanece
 `false`. A medição foi feita na workstation Windows, não na VM `preconsulta-ai`;

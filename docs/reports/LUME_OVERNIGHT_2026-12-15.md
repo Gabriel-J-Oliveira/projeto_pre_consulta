@@ -48,11 +48,13 @@ resumido em `docs/planning/ROADMAP.md`, seção 41.
 |---|---:|---:|---:|---:|---:|---:|---:|---|
 | `qwen3.5:4b-q4_K_M` | 16/21 | 11 | 15 | 6 | 13 | 1 (`SEM-02`) | 5,28 / 14,42 s | reconhecido |
 | `phi4-mini:3.8b-q4_K_M` | 15/21 | 3 | 8 | 11 | 0 | 0 | 1,41 / 6,80 s | não reconhecido |
+| `gemma3:4b` | 14/21 | 3 | 6 | 11 | 3 | 2 (`SEM-18`, `I2-CONTRADICTION-P6-prior`) | 3,15 / 11,80 s | reconhecido |
 
 Nenhum modelo atende ao critério. Qwen apresentou avanço semântico indevido em
 contradição, apesar da validação de contrato; Phi não compreendeu o caso natural
-alvo. Portanto I2 não deve ser ativado. A avaliação da workstation não é
-benchmark da VM `preconsulta-ai` e não justifica mudança no cluster.
+alvo; Gemma reconheceu o caso natural, mas avançou em duas contradições. Portanto
+I2 não deve ser ativado. A avaliação da workstation não é benchmark da VM
+`preconsulta-ai` e não justifica mudança no cluster.
 
 ## Validação
 
@@ -67,10 +69,12 @@ Antes da execução final:
 - `makemigrations --check --dry-run`: nenhuma alteração detectada.
 - `git diff --check`: passou.
 
-CI PostgreSQL 17 passou no run
+CI PostgreSQL 17 passou nos runs
 [49443461919](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49443461919)
-da PR #24. Ela executou checks, plano e aplicação de migrations, `load_demo` duas
-vezes e suíte de testes sobre seu banco PostgreSQL isolado.
+e [49444574531](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49444574531)
+da PR #24. Ambos executaram checks, plano e aplicação de migrations, `load_demo`
+duas vezes e suíte de testes sobre PostgreSQL isolado. O segundo validou o HEAD
+documental `b5b3ecb`.
 
 ## Evidências visuais
 
