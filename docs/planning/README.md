@@ -1094,6 +1094,9 @@ tentativa CPU-only local de Qwen 3.5 9B Q4, a resposta alvo excedeu o timeout de
 completa dos 61 casos com um modelo real e nenhum modelo foi aprovado. Proxmox
 não tem nó individual com RAM para VM de 24–32 GiB; expansão
 ou host de teste dedicado é pré-requisito para avaliar 8B–14B CPU-only com margem.
-Até a homologação, `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false` e E5 permanece
-ativo. Ver [diagnóstico I5](../ai/incremento-2.md#i5--valores-normalizados-com-evidência-ancorada)
-e [ROADMAP](ROADMAP.md).
+O código I5 foi implantado após CI em release isolado
+`/opt/preconsulta/releases/i5-9c43e18`; a flag
+`PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false` permanece e E5 está ativo. Ver
+[diagnóstico I5](../ai/incremento-2.md#i5--valores-normalizados-com-evidência-ancorada),
+[deploy](../deploy.md#24-i5--evidência-semântica-e-release-de-homologação) e
+[ROADMAP](ROADMAP.md).

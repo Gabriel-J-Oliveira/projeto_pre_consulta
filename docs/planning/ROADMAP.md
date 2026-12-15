@@ -2346,12 +2346,18 @@ real completo foi executado com LLM: 9B consome a margem disponível da workstat
 24 GiB para uma VM de 24–32 GiB. A VM AI atual tem cerca de 2,8 GiB. Não se
 solicitou nem aplicou expansão e produção permaneceu intacta.
 
-Estado: arquitetura de ancoragem implementada no worktree
-`codex/i5-conversational-intelligence`; benchmark cobre 61 cenários e a regressão
-local passou com 483 testes totais (23 skips, incluindo testes que requerem
-PostgreSQL/Redis externos). Sem modelo aprovado; manter
-`PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`. O deploy só pode ocorrer após
-regressão completa, CI PostgreSQL 17 e revisão do PR, preservando a flag desligada.
-Próximo gate: infraestrutura de homologação com margem, execução dos 61 casos
-por modelo, revisão clínica/produto e autorização de uso de dados para qualquer
-endpoint externo.
+Estado: arquitetura de ancoragem implementada na branch
+`codex/i5-conversational-intelligence`, PR draft #26 empilhada sobre #25. O
+benchmark cobre 61 cenários; a regressão local passou com 483 testes e 23 skips.
+A CI PostgreSQL 17 + Redis aprovou o commit inicial `9c43e18` no run
+`49559247125`. Esse commit está implantado após CI no release isolado
+`/opt/preconsulta/releases/i5-9c43e18`, imagem
+`preconsulta-e2-app:i5-9c43e18`, somente `web` e `worker`, sem migration e com
+`PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`. O checkout sujo
+`/opt/preconsulta`, Evolution, sessão, dados e volumes foram preservados.
+
+Sem modelo aprovado: Qwen 3.5 9B e 4B excederam 20 s no P2 CPU-only; o 9B I4
+anterior obteve 3/9 exatos. Não houve execução completa dos 61 casos com LLM,
+nem benchmark externo. Próximo gate: infraestrutura de homologação com margem,
+execução dos 61 casos por candidato, revisão clínica/produto e autorização de
+uso de dados para qualquer endpoint externo. Manter E5 ativo e a IA desligada.

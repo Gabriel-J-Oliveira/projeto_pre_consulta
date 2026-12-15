@@ -178,7 +178,7 @@ foi apenas o maior tamanho testado localmente, e falhou precisão/latência. O c
 P2 I5 agora mostra que 4B também não atende o limite de execução. Os modelos
 menores históricos também não foram homologados. A nova arquitetura de evidência
 melhora o contrato e foi validada com provedores falsos, mas nenhum modelo real
-passou no benchmark I5 de 61 cenários.
+foi executado nos 61 cenários I5; nenhum está aprovado.
 
 ### Gate de homologação
 
