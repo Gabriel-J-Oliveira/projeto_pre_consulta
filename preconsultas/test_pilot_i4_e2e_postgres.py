@@ -205,7 +205,8 @@ class I4EndToEndPostgresTests(TransactionTestCase):
             workspace = doctor.get(reverse("preconsultas:medical_workspace", args=[self.consultation.slug]))
             self.assertEqual(workspace.status_code, 200)
             self.assertContains(workspace, "Corrigindo: começou ontem e piorou.")
-            self.assertContains(workspace, "Preliminar")
+            self.assertContains(workspace, "Entrevista concluída")
+            self.assertContains(workspace, "Resumo preliminar")
             reception = Client()
             reception.force_login(self.reception)
             self.assertEqual(reception.get(reverse("preconsultas:medical_workspace",
