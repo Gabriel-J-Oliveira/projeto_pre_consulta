@@ -928,7 +928,10 @@ O aceite autenticado pode reconciliar uma resposta tardia de convite `uncertain`
 quando instância, código e remetente coincidem exatamente. O worker mantém o
 inbox idempotente e usa `interview.operate(action="invite")` e
 `interview.record_whatsapp_agreement` para registrar os eventos E3 e avançar P0;
-`InterviewSession.state` não é promovido diretamente pelo transporte. Antes da
+`InterviewSession.state` não é promovido diretamente pelo transporte. P9
+apresenta uma recapitulação e aceita `CONFIRMO` simples; a versão vigente fica
+vinculada no servidor ao prompt/outbound apresentado, e respostas obsoletas são
+rejeitadas. O formato legado com hash permanece aceito apenas quando confere. Antes da
 resposta autenticada, `created`/revisão 0 é o estado esperado para um envio de
 resultado incerto. Logs e eventos operacionais allowlist registram etapas sem
 telefone, JID, código ou conteúdo clínico.

@@ -60,3 +60,24 @@ class ConversationalAIContractTests(TestCase):
         with self.assertRaises(InterpretationError):
             interpret_answer(question(2), "Não lembro.", previous_prompts=["Quando começou?"], provider=provider)
         self.assertEqual(provider.calls[0][1]["previous_questions"], ["Quando começou?"])
+
+    def test_prior_literal_evidence_completes_required_fields_without_reasking(self):
+        answer = "A dor começou fraca e hoje está mais forte."
+        provider = FakeProvider({
+            "classification": "partial",
+            "extracted": [{"key": "evolution", "evidence": "começou fraca e hoje está mais forte"}],
+            "clarification": None,
+        })
+        result = interpret_answer(
+            question(2), answer, previous_fields={"onset": "Há três dias"},
+            previous_prompts=["Como evoluiu desde então?"], provider=provider,
+        )
+        self.assertEqual(result.classification, "sufficient")
+        self.assertEqual(result.fields, {"evolution": "começou fraca e hoje está mais forte"})
+        self.assertEqual(provider.calls[0][1]["previous_evidence"], {"onset": "Há três dias"})
+    def test_normalized_repeat_clarification_is_rejected(self):
+        provider = FakeProvider({
+            "classification": "partial", "extracted": [], "clarification": "  QUANDO   começou ",
+        })
+        with self.assertRaises(InterpretationError):
+            interpret_answer(question(2), "Não lembro.", previous_prompts=["Quando começou?"], provider=provider)

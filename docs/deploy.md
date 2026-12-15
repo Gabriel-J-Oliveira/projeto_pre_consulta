@@ -1245,3 +1245,29 @@ A revisão visual final em desktop/mobile e impressão exige autenticação manu
 médico no navegador; credenciais não devem ser copiadas para chat. A PR #23 continua
 aberta, sem merge; a CI PostgreSQL 17 do HEAD `b9cabec` passou no run
 [49424175708](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49424175708).
+
+## 22. Consolidação overnight P9, E5/I2 e workspace médico
+
+A branch `codex/lume-overnight`, derivada do HEAD I3.1 da PR #23, reúne a
+confirmação simples e versionada de P9, proteção contra resposta anterior a um
+envio incerto, redução de esclarecimentos repetidos em E5/I2 e ajustes de
+responsividade do workspace médico. Não adiciona migration. A avaliação local
+com modelos pequenos não aprovou nenhum; `PRECONSULTA_CONVERSATIONAL_AI_ENABLED`
+deve permanecer `false`.
+
+Antes de qualquer publicação no ambiente compartilhado, confirme que a CI
+PostgreSQL 17 da branch está aprovada e que o release é criado isoladamente sob
+`/opt/preconsulta/releases/<versão>`. Não use o checkout preexistente
+`/opt/preconsulta`, não rode a suíte de testes contra PostgreSQL compartilhado e
+não reinicie Evolution, workers documentais, Redis ou banco. Se o container
+precisar de atualização, construa uma imagem identificada pelo SHA e recrie
+somente `web` e `worker`, com o Compose/overrides operacionais existentes e
+`--no-deps`. Confirme antes/depois a variável de IA desabilitada, estado de
+migrations (não há migration nesta entrega), saúde dos serviços e contagens
+demonstrativas. Nenhuma mensagem WhatsApp deve ser enviada durante deploy ou
+smoke test.
+
+O relatório de execução
+[`LUME_OVERNIGHT_2026-12-15.md`](reports/LUME_OVERNIGHT_2026-12-15.md) registra
+o SHA, CI, estado da implantação e resultados efetivamente obtidos; este
+procedimento não é evidência de que um release tenha sido aplicado.

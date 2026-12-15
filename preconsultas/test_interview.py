@@ -312,14 +312,15 @@ class SemanticInterviewTests(DemoActors, TestCase):
         self.assertTrue(response.data.get("previous_reference"))
         self.assertEqual(response.data["fields"], {"onset": first, "evolution": "ficou mais forte"})
 
-    def test_identical_model_clarification_is_replaced_with_a_specific_question(self):
+    def test_normalized_repeated_model_clarification_is_replaced_with_a_specific_question(self):
         self._start_at_p2()
         original = InterviewSession.objects.get(pk=self.current.session_id).script["questions"][2]["prompt"]
         answer = "Não sei explicar."
         result = interview.evaluate_response(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
             question_id="P2", source_text=answer,
-            semantic_result=self._candidate(answer, {}, classification="ambiguous", clarification=original),
+            semantic_result=self._candidate(answer, {}, classification="ambiguous",
+                clarification="  " + "  ".join(original.upper().split()) + "  "),
         )
         event = InterviewEvent.objects.get(session_id=self.current.session_id, kind="response_evaluated",
                                            question_id="P2")

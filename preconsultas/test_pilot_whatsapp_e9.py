@@ -134,9 +134,35 @@ class WhatsAppE9Tests(DemoActors, TestCase):
             self.answer(text, f"IN-{question}")
         state = InterviewSession.objects.get(pk=self.session_id)
         self.assertEqual((state.state, state.current_question), ("awaiting_confirmation", "P9"))
-        self.answer(f"CONFIRMO {state.recap_version.upper()}", "IN-P9")
+        recap_version = state.recap_version
+        recap_prompt = PilotWhatsAppOutbound.objects.filter(
+            invite=self.invite, question_id="P9", state="accepted",
+        ).latest("pk")
+        self.assertIn("responda CONFIRMO.", recap_prompt.text)
+        self.assertNotIn(recap_version, recap_prompt.text)
+
+        # A confirmation timestamped before this recap was presented is stale,
+        # even if the worker processes it after the current P9 prompt exists.
+        stale = self.post(self.event("CONFIRMO", "IN-P9-STALE"))
+        self.assertEqual(stale.status_code, 202)
+        stale_reply = PilotWhatsAppIncoming.objects.get(
+            normalized__data__provider_message_id="IN-P9-STALE",
+        )
+        # Simulate a provider-delayed event whose original timestamp predates
+        # the currently presented recap while remaining valid at webhook time.
+        stale_reply.occurred_at = recap_prompt.started_at - timedelta(seconds=2)
+        stale_reply.save(update_fields=["occurred_at"])
+        whatsapp.drain(self.fake)
+        stale_reply.refresh_from_db()
+        state.refresh_from_db()
+        self.assertEqual(stale_reply.state, "stale")
+        self.assertEqual((state.state, state.current_question), ("awaiting_confirmation", "P9"))
+
+        self.answer("CONFIRMO", "IN-P9")
         state.refresh_from_db()
         self.assertEqual(state.state, "completed")
+        confirmed = InterviewEvent.objects.get(session_id=self.session_id, kind="confirmed", question_id="P9")
+        self.assertEqual(confirmed.data["recap_version"], recap_version)
         self.assertEqual(Patient.objects.count(), self.patient_count)
         self.assertEqual(Consultation.objects.count(), self.consultation_count)
         self.assertEqual(PilotWhatsAppIncoming.objects.filter(state="applied").count(), 10)
@@ -147,6 +173,60 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         self.assertTrue(channel_events.filter(kind="present", channel_outbound__isnull=False).exists())
         self.assertTrue(PilotWhatsAppOperationalEvent.objects.filter(
             consultation=self.case, kind="interview_completed").exists())
+
+    def test_simple_p9_confirmation_uses_current_recap_after_uncertain_prompt_interaction(self):
+        from .whatsapp_evolution import TransportError
+        self.boot_invitation()
+        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-P9-UNCERTAIN")
+        for index in range(1, 8):
+            self.answer(FIXTURE_ANSWERS[f"P{index}"][0], f"IN-P{index}-P9-UNCERTAIN")
+
+        def send_text(_recipient, text):
+            if text.startswith("Recapitulação das suas respostas"):
+                raise TransportError("provider_unavailable", category="provider_unavailable", stage="send")
+            return "OUT-P9-UNCERTAIN"
+
+        self.fake.send_text.side_effect = send_text
+        self.answer(FIXTURE_ANSWERS["P8"][0], "IN-P8-P9-UNCERTAIN")
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual((state.state, state.current_question, state.question_state),
+                         ("awaiting_confirmation", "P9", "not_presented"))
+        recap_prompt = PilotWhatsAppOutbound.objects.get(invite=self.invite, question_id="P9")
+        self.assertEqual(recap_prompt.state, "uncertain")
+
+        # Provider timestamps have only second precision. An inbound that
+        # shares the send-attempt second but was received by our server before
+        # the attempt must not prove that this recap was shown.
+        stale = self.post(self.event("CONFIRMO", "IN-P9-SAME-SECOND-STALE"))
+        self.assertEqual(stale.status_code, 202)
+        stale_reply = PilotWhatsAppIncoming.objects.get(
+            normalized__data__provider_message_id="IN-P9-SAME-SECOND-STALE",
+        )
+        stale_reply.occurred_at = recap_prompt.started_at.replace(microsecond=0)
+        stale_reply.save(update_fields=["occurred_at"])
+        PilotWhatsAppIncoming.objects.filter(pk=stale_reply.pk).update(
+            recorded_at=recap_prompt.started_at - timedelta(microseconds=1),
+        )
+        whatsapp.drain(self.fake)
+        stale_reply.refresh_from_db()
+        self.assertEqual(stale_reply.state, "stale")
+
+        self.answer("CONFIRMO", "IN-P9-UNCERTAIN")
+        inbound = PilotWhatsAppIncoming.objects.get(
+            normalized__data__provider_message_id="IN-P9-UNCERTAIN",
+        )
+        p9_events = list(InterviewEvent.objects.filter(
+            session_id=self.session_id, question_id="P9",
+        ).values_list("kind", flat=True))
+        state.refresh_from_db()
+        recap_prompt.refresh_from_db()
+        self.assertEqual(state.state, "completed", msg=f"inbox={inbound.state}; events={p9_events}; prompt={recap_prompt.state}")
+        self.assertEqual(recap_prompt.state, "uncertain")
+        observed = InterviewEvent.objects.get(
+            session_id=self.session_id, kind="prompt_interaction_observed", question_id="P9",
+        )
+        self.assertEqual(observed.data["provider_receipt"], "uncertain")
+        self.assertEqual(observed.data["recap_version"], state.closure["confirmed_recap_version"])
 
     def test_duplicate_inbound_is_idempotent_and_operational_api_is_sanitized(self):
         self.boot_invitation()
@@ -438,7 +518,7 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         for index in range(1, 9):
             self.answer(FIXTURE_ANSWERS[f"P{index}"][0], f"IN-{index}")
         state = InterviewSession.objects.get(pk=self.session_id)
-        self.answer(f"CONFIRMO {state.recap_version.upper()}", "IN-P9")
+        self.answer("CONFIRMO", "IN-P9")
         before = InterviewSession.objects.get(pk=self.session_id)
         self.assertEqual(before.state, "completed")
         self.assertEqual(self.post(self.event("Outra resposta tardia", "IN-LATE")).status_code, 202)

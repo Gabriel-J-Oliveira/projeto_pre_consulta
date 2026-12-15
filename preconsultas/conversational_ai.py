@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import json
 import os
 import re
+import unicodedata
 from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -141,6 +142,10 @@ def _strict_json(value):
     return json.loads(value, object_pairs_hook=pairs, parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
 
 
+def _normalize_prompt(value):
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split()).rstrip(".!?")
+
+
 def _schema(allowed_fields):
     return {
         "type": "object", "additionalProperties": False,
@@ -221,17 +226,24 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
             extracted[key] = evidence.strip()
         clarification = result["clarification"]
         if clarification is not None:
+            normalized_previous = {_normalize_prompt(item) for item in previous_prompts}
             if (not isinstance(clarification, str) or len(clarification) > 220
-                    or clarification.count("?") > 1 or clarification.strip() in set(previous_prompts)):
+                    or clarification.count("?") > 1
+                    or _normalize_prompt(clarification) in normalized_previous):
                 raise ValueError("invalid_clarification")
             unsafe = ("diagnóstico", "diagnostico", "urgência", "urgencia", "risco", "remédio", "remedio",
                       "medicamento", "tratamento", "exame", "encaminhamento")
             if any(word in clarification.casefold() for word in unsafe):
                 raise ValueError("unsafe_clarification")
         required = set(question["required_fields"])
+        # Evidence from a prior response in the same step is part of coverage;
+        # the model must not be asked to repeat facts already accepted by E3.
+        covered = set(extracted) | set((previous_fields or {}).keys())
         # A model label never controls advancement: validated literal field coverage does.
-        if classification == "sufficient" and not required <= extracted.keys():
-            classification = "partial" if extracted else "ambiguous"
+        if classification == "sufficient" and not required <= covered:
+            classification = "partial" if extracted or previous_fields else "ambiguous"
+        elif classification == "partial" and required <= covered:
+            classification = "sufficient"
         if classification in {"ambiguous", "contradictory", "off_topic"}:
             extracted = {}
         return Interpretation(classification=classification, fields=extracted,
