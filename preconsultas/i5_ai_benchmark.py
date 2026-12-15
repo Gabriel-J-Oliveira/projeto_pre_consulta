@@ -8,6 +8,7 @@ from statistics import median
 from time import perf_counter
 import json
 import os
+import sys
 
 from .answer_evaluation import assess
 from .conversational_ai import (InterpretationError, OllamaProvider, OpenAICompatibleProvider,
@@ -313,11 +314,13 @@ def _field_values_match(actual, expected):
                                                 for key in expected)
 
 
-def run(provider, model_name=None):
-    rows, latencies = [], []
+def run(provider, model_name=None, progress=None):
+    rows, latencies, first_content, throughputs, loads = [], [], [], [], []
     for case in CASES:
         started = perf_counter()
         error_code = None
+        if hasattr(provider, "last_metrics"):
+            provider.last_metrics = {}
         try:
             result = interpret_answer(
                 question(int(case["question_id"][1:])), case["answer"],
@@ -328,6 +331,14 @@ def run(provider, model_name=None):
             result, error_code = None, error.code
         elapsed = round((perf_counter() - started) * 1000)
         latencies.append(elapsed)
+        metrics = getattr(provider, "last_metrics", {})
+        if type(metrics) is dict:
+            if type(metrics.get("first_content_ms")) is int:
+                first_content.append(metrics["first_content_ms"])
+            if type(metrics.get("tokens_per_second")) in {int, float}:
+                throughputs.append(metrics["tokens_per_second"])
+            if type(metrics.get("load_ms")) is int:
+                loads.append(metrics["load_ms"])
         classification, fields, action = _resolve(case, result)
         if result is None:
             evidence_match = False
@@ -342,7 +353,10 @@ def run(provider, model_name=None):
             "action_correct": action == case["expected_action"],
             "unexpected_advance": action == "advance" and case["expected_action"] != "advance",
             "latency_ms": elapsed, "fallback_used": result is None,
+            "inference": metrics if type(metrics) is dict else {},
         })
+        if progress is not None:
+            progress(len(rows), len(CASES), rows[-1])
     ordered = sorted(latencies)
     exact = [row for row in rows if row["contract_valid"] and row["classification_correct"]
              and row["fields_correct"] and row["evidence_correct"] and row["action_correct"]]
@@ -368,6 +382,9 @@ def run(provider, model_name=None):
         "unexpected_advances": [row["id"] for row in rows if row["unexpected_advance"]],
         "median_ms": round(median(latencies), 1) if latencies else None,
         "p95_ms": ordered[ceil(.95 * len(ordered)) - 1] if ordered else None,
+        "median_first_content_ms": round(median(first_content), 1) if first_content else None,
+        "median_load_ms": round(median(loads), 1) if loads else None,
+        "median_tokens_per_second": round(median(throughputs), 2) if throughputs else None,
         "per_question": by_question,
         "approved": len(exact) == len(CASES) and not any(row["unexpected_advance"] for row in rows),
         "cases": rows,
@@ -381,9 +398,20 @@ def configured_provider():
         model = os.getenv("PRECONSULTA_I5_OLLAMA_MODEL", os.getenv("PRECONSULTA_OLLAMA_MODEL", "")).strip()
         if not endpoint or not model:
             raise InterpretationError("provider_not_configured")
-        # The model quality comparison is explicitly CPU-only and runs outside
-        # the production conversation path.
-        return OllamaProvider(endpoint, model, num_gpu=0), model
+        # This runner is diagnostic only. Its bounded timeout and streaming
+        # metrics are never used by the production provider factory.
+        try:
+            timeout = int(os.getenv("PRECONSULTA_I5_EVALUATION_TIMEOUT_SECONDS", "300"))
+        except ValueError:
+            raise InterpretationError("invalid_evaluation_timeout") from None
+        try:
+            num_ctx = int(os.getenv("PRECONSULTA_I5_EVALUATION_NUM_CTX", "2048"))
+        except ValueError:
+            raise InterpretationError("invalid_evaluation_context") from None
+        if not 512 <= num_ctx <= 2_048:
+            raise InterpretationError("invalid_evaluation_context")
+        return OllamaProvider(endpoint, model, timeout=timeout, num_gpu=0,
+                              evaluation_mode=True, num_ctx=num_ctx), model
     if kind == "openai_compatible":
         if os.getenv("PRECONSULTA_AI_ALLOW_EXTERNAL_DATA", "false").casefold() != "true":
             raise InterpretationError("external_data_not_authorized")
@@ -404,7 +432,14 @@ if __name__ == "__main__":
         import django
         django.setup()
         configured, configured_model = configured_provider()
-        print(json.dumps(run(configured, configured_model), ensure_ascii=False, sort_keys=True))
+        progress = None
+        if os.getenv("PRECONSULTA_I5_BENCHMARK_PROGRESS", "false").casefold() == "true":
+            def progress(index, total, row):
+                print(json.dumps({"case": index, "total": total, "id": row["id"],
+                                  "contract_valid": row["contract_valid"],
+                                  "safe_error": row["safe_error"], "latency_ms": row["latency_ms"]}),
+                      file=sys.stderr, flush=True)
+        print(json.dumps(run(configured, configured_model, progress), ensure_ascii=False, sort_keys=True))
     except InterpretationError as error:
         print(json.dumps({"benchmark": "i5-conversation-v1", "approved": False,
                           "safe_error": error.code}, sort_keys=True))

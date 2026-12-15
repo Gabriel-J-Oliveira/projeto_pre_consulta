@@ -42,6 +42,20 @@ class I5BenchmarkTests(TestCase):
                 i5_ai_benchmark.configured_provider()
         self.assertEqual(error.exception.code, "external_data_not_authorized")
 
+    def test_benchmark_provider_uses_separate_bounded_evaluation_timeout(self):
+        with patch.dict(os.environ, {
+            "PRECONSULTA_I5_BENCHMARK_PROVIDER": "ollama",
+            "PRECONSULTA_I5_OLLAMA_URL": "http://127.0.0.1:11434",
+            "PRECONSULTA_I5_OLLAMA_MODEL": "fictional-model",
+            "PRECONSULTA_I5_EVALUATION_TIMEOUT_SECONDS": "500",
+            "PRECONSULTA_I5_EVALUATION_NUM_CTX": "1024",
+        }, clear=False):
+            provider, _ = i5_ai_benchmark.configured_provider()
+        self.assertTrue(provider.evaluation_mode)
+        self.assertEqual(provider.timeout, 500)
+        self.assertEqual(provider.num_gpu, 0)
+        self.assertEqual(provider.num_ctx, 1024)
+
     def test_reported_natural_p2_case_requires_two_fields_and_advances_only_when_complete(self):
         case = next(case for case in i5_ai_benchmark.CASES if case["id"] == "d01-natural-p2")
         self.assertIn("Ha 3 dias", case["answer"])

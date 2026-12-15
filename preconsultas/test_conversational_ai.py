@@ -52,6 +52,18 @@ class ConversationalAIContractTests(TestCase):
         })
         with self.assertRaises(InterpretationError):
             interpret_answer(question(2), ANSWER, provider=provider)
+
+    def test_validation_failures_have_safe_stage_specific_categories(self):
+        provider = FakeProvider({
+            "classification": "partial",
+            "extracted": [{"key": "clinical_diagnosis", "value": "unsupported", "evidence": [
+                {"turn": "current", "quote": "Ha 3 dias"},
+            ]}],
+            "clarification": None,
+        })
+        with self.assertRaises(InterpretationError) as error:
+            interpret_answer(question(2), ANSWER, provider=provider)
+        self.assertEqual(error.exception.code, "field_not_allowed")
         provider.result["extracted"][0]["value"] = "há 3 dias"
         provider.result["extracted"][0]["evidence"][0]["quote"] = "começou há três dias"
         with self.assertRaises(InterpretationError):
@@ -133,6 +145,7 @@ class ConversationalAIContractTests(TestCase):
         encoded = json.dumps(schema)
         self.assertIn('"additionalProperties": false', encoded)
         self.assertIn('"required"', encoded)
+        self.assertIn('"minItems": 1', encoded)
         for keyword in ("minLength", "maxLength", "maxItems"):
             self.assertNotIn(keyword, encoded)
         provider = FakeProvider({
@@ -184,6 +197,39 @@ class ConversationalAIContractTests(TestCase):
         request = opener.return_value.open.call_args.args[0]
         sent = json.loads(request.data)
         self.assertEqual(sent["options"]["num_gpu"], 0)
+
+    def test_operational_ollama_timeout_remains_capped_at_twenty_seconds(self):
+        provider = OllamaProvider("http://127.0.0.1:11434", "fictional-model", timeout=300)
+        self.assertEqual(provider.timeout, 20)
+        self.assertFalse(provider.evaluation_mode)
+        smaller_context = OllamaProvider("http://127.0.0.1:11434", "fictional-model", num_ctx=512)
+        self.assertEqual(smaller_context.num_ctx, 2_048)
+
+    def test_evaluation_ollama_allows_bounded_timeout_and_collects_sanitized_stream_metrics(self):
+        provider = OllamaProvider("http://127.0.0.1:11434", "fictional-model", timeout=900,
+                                  num_gpu=0, evaluation_mode=True)
+        self.assertEqual(provider.timeout, 600)
+        response = BytesIO(
+            b'{"message":{"content":"{\\\"classification\\\":\\\"ambiguous\\\"}"},"done":false}\n'
+            b'{"message":{"content":""},"done":true,"done_reason":"stop",'
+            b'"load_duration":1000000000,"prompt_eval_duration":2000000000,'
+            b'"eval_count":20,"eval_duration":4000000000}\n'
+        )
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value = response
+            content, _ = provider.complete(system="fictitious", user={}, schema=_schema(["onset"]))
+        request = opener.return_value.open.call_args.args[0]
+        sent = json.loads(request.data)
+        self.assertTrue(sent["stream"])
+        self.assertEqual(provider.timeout, 600)
+        self.assertEqual(content, '{"classification":"ambiguous"}')
+        self.assertEqual(provider.last_metrics["load_ms"], 1000)
+        self.assertEqual(provider.last_metrics["prompt_eval_ms"], 2000)
+        self.assertEqual(provider.last_metrics["completion_tokens"], 20)
+        self.assertEqual(provider.last_metrics["tokens_per_second"], 5.0)
+        self.assertGreaterEqual(provider.last_metrics["first_content_ms"], 0)
+        self.assertGreaterEqual(provider.last_metrics["headers_ms"], 0)
+        self.assertNotIn("fictitious", json.dumps(provider.last_metrics))
 
     def test_openai_http_error_is_sanitized_to_category(self):
         provider = OpenAICompatibleProvider("https://api.example.test/v1", "model", "test-key")

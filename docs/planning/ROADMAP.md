@@ -2361,3 +2361,88 @@ anterior obteve 3/9 exatos. Não houve execução completa dos 61 casos com LLM,
 nem benchmark externo. Próximo gate: infraestrutura de homologação com margem,
 execução dos 61 casos por candidato, revisão clínica/produto e autorização de
 uso de dados para qualquer endpoint externo. Manter E5 ativo e a IA desligada.
+
+## 44. I5.1 — desbloqueio da infraestrutura de inferência
+
+Branch local `codex/i51-inference-lab`, criada sobre o HEAD da PR #26
+(`7ddb6769d0ad7338eb895e0cf063cd907b025243`); ainda sem commit, push ou PR. A PR
+#26 permanece aberta/draft, baseada na PR #25, com CI PostgreSQL 17 aprovada no
+run `49561466027`.
+
+**Escopo:** somente o cluster experimental de desktops autorizado no complemento.
+Nenhum servidor de produção da Controlsul foi acessado, testado ou modificado.
+
+### Inventário experimental
+
+Proxmox VE 9.3.1, quorum ativo, cinco nós online, Ceph `HEALTH_OK`. A API foi
+consultada com o token já provisionado e a CA pública, mantendo verificação TLS.
+Resumo instantâneo (GiB; diferença `total − usado` é apenas estimativa, não
+reserva garantida):
+
+| Nó de laboratório | CPU | Threads | RAM total | Usada | Diferença estimada | Carga de CPU |
+|---|---|---:|---:|---:|---:|---:|
+| node01 | Intel i3-4170 | 4 | 7,63 | 2,59 | 5,04 | 1,2% |
+| node02 | Intel i7-2600 | 8 | 15,52 | 11,28 | 4,23 | 7,5% |
+| node03 | Intel i5-12400 | 12 | 7,54 | 5,90 | 1,64 | 13,8% |
+| node04 | CPU não retornada pelo endpoint de status | 4 vCPU reportadas | 7,72 | 2,54 | 5,18 | 2,5% |
+| node05 | AMD Ryzen 5 2400G | 8 | 5,72 | 2,84 | 2,88 | 1,1% |
+
+O endpoint de status do node04 expirou; não inferir seu modelo físico. O maior nó
+tem 15,52 GiB totais. O Ceph tinha aproximadamente 2.943 GiB totais, 2.926 GiB
+disponíveis e 17 GiB usados no snapshot; storage não é o gargalo. O gargalo é
+RAM local fragmentada e pouca margem no nó que hospeda a VM AI. Recursos livres
+entre nós não formam memória para uma VM. Nenhuma VM temporária foi criada e não
+redimensionamos VM, Ceph, pool, rede nem storage.
+
+VM `preconsulta-ai`: 4 vCPU, 3 GiB alocados, 2,8 GiB vistos pelo guest, 4 threads
+visíveis, uma topologia NUMA, sem swap e 51 GiB livres no disco de 59 GiB.
+Ollama 0.40.22 ativo em CPU; modelos locais Q4_K_M: Qwen2.5 0.5B, Qwen2.5 1.5B
+e Qwen3 tag 1.7B (metadados informam 2,0B parâmetros). A API de Ollama respondeu
+na VM AI e pela VM da aplicação; a rota direta do host node01 à VM AI expirou.
+Ollama reportou runner `llamacpp`, portanto não instalamos llama.cpp separado.
+VM app e AI permaneceram ligadas; o endpoint Django interno respondeu HTTP 200.
+
+### Benchmark e diagnóstico funcional
+
+Qwen2.5 1.5B Q4_K_M executou os 61 casos fictícios da I5 em sequência e CPU-only.
+Resultado: 9 propostas passaram o contrato de resposta, 1/61 exato em todos os
+gates, 52 fallbacks, zero avanço indevido. Classificação correta 38/61;
+conjuntos de campos corretos 20/61; evidência correta 1/61; ações corretas
+39/61. Por etapa: P1 1/8 exato; P2–P8 0 casos exatos. Erros sanitizados: 30
+valores sem suporte lexical, 10 respostas incompletas, 8 formas de evidência
+inválidas, 3 evidências sem âncora e 1 esclarecimento inseguro. Mediana 33,6 s,
+p95 64,9 s, TTFT mediano 14,0 s e 6,72 tokens/s; mediana de carregamento 1 ms
+com o modelo aquecido. Uma chamada fria posterior carregou em 14,3 s. O candidato
+não passa qualidade funcional.
+
+Qwen3 1.7B (2,0B parâmetros Q4_K_M) não completou a suíte: sete inferências
+foram observadas antes de um OOM no cgroup Ollama limitado a 2 GiB; as demais
+respostas do processo que morreu são falha de transporte e não entram em métrica
+semântica. Kernel registrou `llama-server` morto a ~2,07 GiB RSS. Com contexto
+512, o caso P2 levou 92,7 s, mas foi rejeitado por valor sem suporte, com TTFT
+55,6 s e 5,39 tokens/s; o cgroup chegou a ~2,146 GiB, perto do limite. Não
+repetimos a suíte nesse estado. Qwen2.5 0.5B falhou o P2 natural por resposta
+incompleta em 66,5 s e classificou incorretamente o sentinela de prompt em 8,5 s;
+foi excluído sem executar os 61.
+
+### Código, segurança e validação
+
+O runner agora tem timeout diagnóstico limitado (300 s padrão, máximo 600 s),
+contexto configurável 512–2048, streaming e métricas sanitizadas de primeiro
+conteúdo/carga/tokens; o runtime segue não-streaming e com teto de 20 s. O schema
+agora requer ao menos uma evidência, alinhado à validação Python. Em comparação
+no caso `d01-natural-p1`, isso trocou `invalid_evidence_shape` por resposta
+estruturalmente válida, mas campos e evidência ainda incorretos; sem ganho de
+exatidão. Erros do validador agora distinguem campo não permitido, valor inválido
+e formato de evidência. `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`; E5 segue
+fallback. Nenhum dado clínico real, endpoint externo, segredo, mensagem WhatsApp
+ou chamada de IA em atendimento real foi usado.
+
+Regressão local: `python manage.py check` sem problemas, `makemigrations --check
+--dry-run` sem alterações e suíte Django completa com 487 testes aprovados e 23
+ignorados, usando SQLite em memória. CI PostgreSQL 17 da I5.1 e implantação
+isolada ainda pendentes. O relatório detalhado está em
+[`docs/reports/LUME_I5_1_2026-12-15.md`](../reports/LUME_I5_1_2026-12-15.md).
+Nenhum modelo foi aprovado; não aumentamos timeout operacional, limite de cgroup,
+recursos da VM ou concorrência. Próximo passo: concluir regressão/CI e validar
+melhoria estrutural/schema; E5 permanece ativo e a IA desligada.

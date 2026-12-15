@@ -185,10 +185,36 @@ foi executado nos 61 cenários I5; nenhum está aprovado.
 Para testar um modelo local, configure `PRECONSULTA_I5_BENCHMARK_PROVIDER=ollama`,
 `PRECONSULTA_I5_OLLAMA_URL`, `PRECONSULTA_I5_OLLAMA_MODEL` e execute
 `python -m preconsultas.i5_ai_benchmark`. O runner força `num_gpu=0` para uma
-medição CPU-only. Para a referência OpenAI-compatible, use variáveis de
+medição CPU-only. O benchmark usa `PRECONSULTA_I5_EVALUATION_TIMEOUT_SECONDS`
+(padrão 300 s, limitado a 600 s), streaming e métricas de primeiro conteúdo,
+carregamento, tokens de saída e tokens/s. Essa opção existe apenas no provider
+construído pelo runner; `_configured_provider()` do fluxo de atendimento mantém
+resposta não streaming e o limite operacional de 20 s. Para a referência
+OpenAI-compatible, use variáveis de
 ambiente/secret store fora do Git e somente após aprovação de transferência dos
 dados. Homologação exige avaliação dos 61 casos, JSON válido, evidências
 ancoradas, zero avanço indevido, ausência de fatos inventados, latência aceitável
 e revisão clínica/produto. Até então, manter
 `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`; E5 segue como único avaliador em
 atendimentos.
+
+### I5.1 — telemetria diagnóstica e medições do laboratório
+
+O runner mede somente modelos no endpoint local de laboratório, transmite os
+chunks em memória para medir o primeiro conteúdo e agrega tempos/contagens do
+Ollama. Relatórios não incluem prompts, transcrições ou texto gerado. Os limites
+de avaliação configuráveis (`PRECONSULTA_I5_EVALUATION_TIMEOUT_SECONDS`, até
+600 s, e `PRECONSULTA_I5_EVALUATION_NUM_CTX`, 512–2048) são exclusivos do runner;
+o provider operacional continua com 20 s e contexto 2048. A avaliação I5.1 e o
+inventário completo estão em [`LUME_I5_1_2026-12-15.md`](../reports/LUME_I5_1_2026-12-15.md).
+
+No cluster PROX-LAB, a VM AI existente permaneceu em 4 vCPU e 3 GiB, sem swap,
+com Ollama 0.40.22 e modelos Q4_K_M locais. Qwen2.5 1.5B executou os 61 casos
+fictícios: 9 contratos válidos, 1 caso exato, 52 fallbacks, zero avanço indevido;
+mediana 33,6 s, p95 64,9 s e 6,72 tokens/s. Qwen3 1.7B (metadados do artefato:
+2,0B parâmetros) foi interrompido por OOM do cgroup de 2 GiB depois de 7
+respostas; teste P2 com contexto 512 também falhou na validação. Qwen2.5 0.5B
+falhou o P2 natural e o sentinela de instrução em dois casos diagnósticos. Nenhum
+candidato passou; não aumentamos VM/cgroup, não instalamos outro runtime e não
+fizemos benchmark Ollama versus llama.cpp (Ollama já usa runner llama.cpp).
+Manter E5 ativo e `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`.

@@ -1363,3 +1363,26 @@ I5 tem 61 cenários fictícios, mas nenhum LLM foi avaliado no conjunto completo
 os testes CPU-only pontuais de Qwen 3.5 9B e 4B excederam 20 s. E5 permanece
 ativo. Não ligar a IA até que candidato e ambiente passem pelo gate documentado
 em [`docs/ai/incremento-2.md`](ai/incremento-2.md).
+
+## 25. I5.1 — benchmark diagnóstico isolado
+
+O runner `python -m preconsultas.i5_ai_benchmark` aceita
+`PRECONSULTA_I5_EVALUATION_TIMEOUT_SECONDS` para diagnóstico, padrão 300 s e
+limitado a 600 s, e `PRECONSULTA_I5_EVALUATION_NUM_CTX` (512–2048; padrão 2048).
+No provider Ollama do runner, esse modo usa streaming para
+medir o primeiro conteúdo e registra apenas medidas numéricas (carregamento,
+avaliação do prompt e geração). O relatório mantém o formato sanitizado da I5 e
+não inclui prompts, falas ou respostas.
+
+Esse ajuste não aumenta o timeout de interpretação em atendimentos: a factory
+operacional continua usando `OllamaProvider` sem modo de avaliação, resposta não
+streaming e teto de 20 s. Não injete a variável `PRECONSULTA_I5_EVALUATION_TIMEOUT_SECONDS`
+nos containers `web` ou `worker`. Execute o benchmark somente contra endpoint
+privado de laboratório, com fixtures fictícias, e registre modelo, hardware,
+quantização, configuração de threads e concorrência junto ao relatório.
+Na VM AI de laboratório, Qwen2.5 1.5B Q4_K_M completou os 61 casos, mas obteve
+1/61 exato; Qwen3 1.7B foi interrompido por OOM do cgroup Ollama (2 GiB) no
+oitavo pedido. Qwen2.5 0.5B falhou os dois casos diagnósticos. A VM não foi
+redimensionada e nenhum runtime novo foi instalado. Consulte
+[`docs/reports/LUME_I5_1_2026-12-15.md`](reports/LUME_I5_1_2026-12-15.md).
+Homologação continua bloqueada; a feature flag permanece desligada.
