@@ -241,7 +241,10 @@ variante e o candidato continua reprovado; detalhes em
 [`LUME_I5_2_2026-12-15.md`](../reports/LUME_I5_2_2026-12-15.md).
 
 A CI inclui três execuções consecutivas do E2E I4 com PostgreSQL 17/Redis para
-verificar a correção de sincronização da outbox P9. O teste agora espera a saída
-aceita da mesma revisão, persistida após a transição E3, sem ampliar o prazo ou
-introduzir sleep fixo. Essa hipótese só será considerada validada quando o run
-real da CI passar nas três repetições e na suíte completa.
+verificar a correção de sincronização entre transição E3 e outbox. O teste espera
+uma saída aceita recém-criada para a pergunta atual e o estado `awaiting_answer`;
+a revisão da saída pode anteceder a da sessão porque a operação de apresentação
+avança a revisão. Não amplia o prazo nem introduz sleep fixo. A primeira CI
+identificou uma igualdade de revisão indevida no helper; a condição foi ajustada
+e só será considerada validada quando o run posterior passar nas três
+repetições e na suíte completa.

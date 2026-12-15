@@ -128,15 +128,17 @@ class I4EndToEndPostgresTests(TransactionTestCase):
             def transition_and_prompt_accepted():
                 session = InterviewSession.objects.get(pk=self.session_id)
                 return (session.current_question == expected
+                        and session.question_state == "awaiting_answer"
                         and PilotWhatsAppOutbound.objects.filter(
                             invite_id=self.invite_id, question_id=expected,
-                            revision=session.revision, state="accepted", pk__gt=previous_outbound_id,
+                            state="accepted", pk__gt=previous_outbound_id,
                         ).exists())
 
             # The inbound transaction commits the E3 transition and queued
             # outbox row. The same Celery drain accepts that outbox afterward,
-            # in a separate transaction. Do not mistake the visible state
-            # transition for completion of the asynchronous send.
+            # in a separate transaction. Presentation advances the session
+            # revision, so match the outbound by session/question/attempt and
+            # its post-presentation state rather than revision equality.
             self._wait(transition_and_prompt_accepted,
                        f"A transição para {expected} e a saída correspondente não foram aceitas.")
         else:
@@ -150,7 +152,7 @@ class I4EndToEndPostgresTests(TransactionTestCase):
                 if session.state not in {"in_progress", "awaiting_confirmation"}:
                     return True
                 queued = PilotWhatsAppOutbound.objects.filter(
-                    invite_id=self.invite_id, revision=session.revision,
+                    invite_id=self.invite_id, revision__lte=session.revision,
                     question_id=session.current_question, pk__gt=previous_outbound_id,
                 ).order_by("-pk").first()
                 return queued is None or queued.state == "accepted"

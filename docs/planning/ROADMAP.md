@@ -2479,11 +2479,13 @@ para entrevista conversacional. O extrator está disponível somente no benchmar
 offline, sem integração ao worker/E3; a flag compartilhada continua desligada.
 
 A implementação passou em 33 testes puros de benchmark/adaptador executados no
-host de laboratório. `preconsultas.test_pilot_i4_e2e_postgres` foi ajustado para
-esperar tanto a transição quanto a outbox aceita da mesma revisão e resposta,
-removendo a corrida observada entre commits de transação sem sleeps adicionais
-ou aumento do deadline. O workflow CI agora repete esse E2E três vezes em
-PostgreSQL 17/Redis antes da suíte completa. **A estabilidade ainda depende da
-execução do workflow desta PR e não está declarada como comprovada.** Nenhuma
-migração foi criada. Detalhes e métricas estão em
+host de laboratório. `preconsultas.test_pilot_i4_e2e_postgres` espera tanto a
+transição quanto uma nova saída aceita da pergunta atual, em `awaiting_answer`.
+A saída é correlacionada pelo atendimento, pergunta e tentativa recém-criada;
+sua revisão pode anteceder a revisão atual da sessão, pois `present` avança a
+sessão após a aceitação. A primeira CI encontrou e corrigiu uma igualdade de
+revisão incorreta no helper do teste. O workflow CI repete esse E2E três vezes
+em PostgreSQL 17/Redis antes da suíte completa. **A estabilidade ainda depende
+da execução do workflow após essa correção e não está declarada como
+comprovada.** Nenhuma migração foi criada. Detalhes e métricas estão em
 [`docs/reports/LUME_I5_2_2026-12-15.md`](../reports/LUME_I5_2_2026-12-15.md).
