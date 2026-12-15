@@ -1059,9 +1059,10 @@ duplicado são exercitados sem manipular diretamente `InterviewSession`. Depois
 de P9, o teste percorre o consentimento **simulado** E8 por `consent.py` e pelas
 transições permitidas, mantendo separado do aceite WhatsApp. P9 não publica.
 
-No ambiente local SQLite essa classe é ignorada: a prova de PostgreSQL 17 e Redis
-é a CI da branch I4. O benchmark independente de múltiplos turnos usa apenas
-textos fictícios e não grava saída textual. O ensaio Qwen 3.5 9B não aprovou
-precisão e latência; E5 continua ativo e
+No ambiente local SQLite essa classe é ignorada. A CI PostgreSQL 17 + Redis do
+HEAD `7c80aae` passou no run `49539843695`: 471 testes, 3 skips, incluindo o
+E2E e os testes PostgreSQL E9. O benchmark independente de múltiplos turnos usa
+apenas textos fictícios e não grava saída textual. O ensaio Qwen 3.5 9B não
+aprovou precisão e latência; E5 continua ativo e
 `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`. Consulte o [relatório I4](../reports/LUME_I4_2026-12-15.md)
 e o estado completo no [ROADMAP](ROADMAP.md).

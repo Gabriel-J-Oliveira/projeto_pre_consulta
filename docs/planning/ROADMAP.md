@@ -2287,8 +2287,12 @@ Validação local: `python manage.py test` passou com 471 testes e 23 skips em
 SQLite. A classe I4 específica foi ignorada localmente por depender de
 PostgreSQL/Redis; Docker, PostgreSQL e Redis locais não estavam disponíveis.
 `python manage.py check`, `python manage.py makemigrations --check --dry-run` e
-`git diff --check` passaram. A prova de PostgreSQL 17 e Redis fica pendente de
-execução real da CI, portanto não se declara aprovada.
+`git diff --check` passaram. A CI PostgreSQL 17 + Redis aprovou o HEAD
+`7c80aae212e720f58ec26eba8b2e9bfbae48b45a` no run `49539843695`: 471 testes,
+3 skips e o E2E I4 incluído. Dois runs intermediários falharam por expectativas
+de estado/texto do teste e isolamento de app Celery; os asserts foram alinhados
+à sequência/HTML real e cada teste passou a recarregar um worker independente.
+O run final incluiu também os testes E9 antes afetados pelo worker compartilhado.
 
 Benchmark: Qwen 3.5 9B Q4 teve contrato válido em 6/9 casos, exatidão total em
 3/9 e três rejeições seguras. A resposta natural de P2 excedeu o limite de
@@ -2306,6 +2310,9 @@ sessões e atendimentos compartilhados não foram tocados. README principal não
 precisou de atualização; conceito, benchmark e limitações foram registrados em
 `docs/ai/incremento-2.md`, `docs/planning/README.md` e no relatório I4.
 
-Próximo passo: aguardar a CI PostgreSQL 17/Redis da PR #25. Só após CI aprovada
-considerar implantação versionada de web/worker, mantendo IA desligada e sem
-tráfego WhatsApp real.
+O commit funcional `7c80aae` foi implantado após CI aprovada, em release isolado
+`/opt/preconsulta/releases/i4-7c80aae`, somente em `web` e `worker`, sem migration
+e com IA desligada. O estado detalhado está em
+[`docs/deploy.md`](../deploy.md#23-i4-e2e-e-avaliacao-do-adaptador-em-homologacao)
+e no [relatório I4](../reports/LUME_I4_2026-12-15.md). O banco compartilhado não
+recebeu a suíte automatizada e nenhuma mensagem WhatsApp real foi enviada.
