@@ -2453,3 +2453,45 @@ Nenhum modelo foi aprovado; não aumentamos timeout operacional, limite de cgrou
 recursos da VM ou concorrência. Próximo passo: testar estratégias de extração em
 etapas e contexto compacto em subsets diagnósticos, medindo ganho sem afrouxar
 evidências; E5 permanece ativo e a IA desligada.
+
+## 45. I5.2 — baseline semântico e estabilidade E2E
+
+Branch `codex/i52-semantic-simplification`, derivada do HEAD da PR #27
+(`c1d6791721a6f63e541bc30628567707a692620d`). A PR draft desta etapa depende da
+PR #27; nenhuma PR foi integrada. O trabalho usa exclusivamente o cluster
+experimental de desktops, dados fictícios e o modelo local Qwen2.5 1.5B. Nenhum
+servidor Controlsul, atendimento real ou envio WhatsApp foi usado.
+
+O baseline E5, executado sem provider/modelo, foi 19/61 casos exatos, 33/61
+classificações corretas, 20/61 conjuntos de campos corretos e 34/61 ações
+corretas; 2 casos eram incompletos/ambíguos, o sentinela de conflito permaneceu
+em esclarecimento e houve zero avanço indevido. Esses resultados são do E5 e não
+contam como acertos de IA.
+
+O recorte diagnóstico I5 atual (5 casos) aprovou 0 contratos e teve 1/5 casos
+completamente resolvidos pelo E5. Extract-only com contexto completo aprovou
+1/5 contratos; um contexto compacto inicial aprovou 3/5, mas uma repetição
+compacta aprovou 2/5 e um terceiro recorte 2/3 sem extrair campo correto. Nenhum
+recorte produziu caso híbrido exato ou evidência igual ao trecho-oráculo. O p95
+dos recortes compactos continuou acima do limite operacional de 20 s. O contrato
+simplificado não demonstrou ganho consistente; Qwen2.5 1.5B permanece reprovado
+para entrevista conversacional. O extrator está disponível somente no benchmark
+offline, sem integração ao worker/E3; a flag compartilhada continua desligada.
+
+A implementação passou em 33 testes puros de benchmark/adaptador executados no
+host de laboratório. `preconsultas.test_pilot_i4_e2e_postgres` espera tanto a
+transição quanto uma nova saída aceita da pergunta atual, em `awaiting_answer`.
+A saída é correlacionada pelo atendimento, pergunta e tentativa recém-criada;
+sua revisão pode anteceder a revisão atual da sessão, pois `present` avança a
+sessão após a aceitação. A primeira CI encontrou e corrigiu uma igualdade de
+revisão incorreta no helper do teste. O workflow CI repete esse E2E três vezes
+em PostgreSQL 17/Redis antes da suíte completa. No run `49614133962` do HEAD
+`fd26ceb07188f13ceb2dd8d97c333d2b1a08dcf0`, as três repetições passaram em
+3,412 s, 3,252 s e 3,400 s; a suíte PostgreSQL 17/Redis passou com 496 testes e
+3 ignorados. A causa do helper foi corrigida e validada nessa execução. O código
+`80ac8ccd1d2ef7e1ff1b7216d76ca48e26ebee13` foi implantado em release isolado
+após a CI do mesmo SHA passar no run `49615098574`; somente web e worker foram
+atualizados, sem migration, mantendo IA desligada e os serviços de canal/dados
+inalterados. A PR #28 continua draft, aberta, baseada na PR #27 e sem merge.
+Detalhes e métricas estão em
+[`docs/reports/LUME_I5_2_2026-12-15.md`](../reports/LUME_I5_2_2026-12-15.md).

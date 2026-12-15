@@ -10,6 +10,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 
 from .answer_evaluation import assess
+from .conversation_text import command as _command
 from . import conversational_ai
 from .models import InterviewEvent, InterviewSession
 from .pilot_contracts import PilotContractError, fingerprint, validate
@@ -60,10 +61,6 @@ def _text(value, limit=2000):
     _require(not any((ord(c) < 32 and c not in "\t\n\r") or 127 <= ord(c) <= 159
                      or 0xD800 <= ord(c) <= 0xDFFF for c in value), "invalid_input")
     return value
-
-
-def _command(value):
-    return " ".join(unicodedata.normalize("NFKC", value).casefold().split()).rstrip(".!?")
 
 
 def _actor(actor):

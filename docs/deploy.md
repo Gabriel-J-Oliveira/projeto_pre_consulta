@@ -1398,3 +1398,54 @@ seu estado; as contagens permaneceram em 10 pacientes, 10 consultas, 3 entrevist
 e 2 documentos. Nenhuma mensagem WhatsApp foi enviada. Consulte
 [`docs/reports/LUME_I5_1_2026-12-15.md`](reports/LUME_I5_1_2026-12-15.md).
 Homologação da IA continua bloqueada; a feature flag permanece desligada.
+
+
+## 26. I5.2 — comparação E5 e extração diagnóstica
+
+O runner `preconsultas.i5_ai_benchmark` aceita `PRECONSULTA_I5_BENCHMARK_MODE`
+com os valores `e5`, `current`, `extract` e `extract_compact`. `e5` executa os
+61 fixtures sem modelo. `current` compara o contrato I5. `extract` e
+`extract_compact` testam a proposta extract-only, sendo o segundo limitado aos
+turnos mais relevantes. `PRECONSULTA_I5_BENCHMARK_CASES` restringe a execução a
+IDs de cenários separados por vírgula; o dataset mantém IDs únicos, inclusive
+quando uma pergunta ocorre mais de uma vez no diálogo.
+
+Para avaliação Ollama, o runner usa `PRECONSULTA_I5_OLLAMA_URL` e
+`PRECONSULTA_I5_OLLAMA_MODEL`; não necessita de endpoint público. A URL deve ser
+da rede privada de laboratório e os dados são fixtures fictícios. O timeout
+diagnóstico é configurável por `PRECONSULTA_I5_EVALUATION_TIMEOUT_SECONDS`
+(padrão 300 s, máximo 600), o contexto por
+`PRECONSULTA_I5_EVALUATION_NUM_CTX` (512–2048) e o limite de saída por
+`PRECONSULTA_I5_EVALUATION_NUM_PREDICT` (64–1024, padrão 320). São configurações
+do processo de benchmark e nunca devem ser colocadas nos containers `web` ou
+`worker`: o runtime continua não-streaming, com `num_predict=320`, contexto 2048
+e teto de 20 s. O benchmark registra somente categorias de erro, IDs fixos e
+contagens/tempos sanitizados; nunca imprime o texto da entrada/saída.
+
+O modo extract-only é experimental e não está selecionado pelo worker. A IA
+continua desligada (`PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`) até aprovação
+do modelo, dos 61 cenários e da revisão apropriada. Consulte o relatório
+[`I5.2`](reports/LUME_I5_2_2026-12-15.md) para os limites medidos. O workflow CI
+executa o E2E I4 três vezes sobre PostgreSQL 17/Redis descartáveis antes da
+suíte geral; isso não usa o banco compartilhado.
+
+### Release isolado I5.2 — 15/12/2026
+
+O commit de código `80ac8ccd1d2ef7e1ff1b7216d76ca48e26ebee13`, da branch
+`codex/i52-semantic-simplification` e PR draft #28 (base na PR #27), foi
+construído de um `git archive` em `/opt/preconsulta/releases/i52-80ac8cc`. A
+imagem `preconsulta-e2-app:i52-80ac8cc` tem ID
+`sha256:a49303b72de8b138fe8eeb1da1499fcb4bb1e5cf238b8cc8ff2a473c0639a8d4`; o
+SHA-256 do módulo extract-only na imagem confere com o arquivo do release.
+
+Após CI PostgreSQL 17/Redis aprovada no run
+[49615098574](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49615098574),
+somente `web` e `worker` foram recriados com `--no-deps`. Não houve migration.
+O checkout sujo `/opt/preconsulta` ficou intacto. A IA permaneceu desabilitada;
+o extrator é acessível somente pelo benchmark offline e não participa do worker.
+Django `check`, `makemigrations --check --dry-run`, login HTTP 200 e ping Celery
+passaram. Contagens depois: 10 consultas, 3 entrevistas e 2 documentos.
+Document-worker, Evolution (mesmo container/ID), PostgreSQL, Redis, sessão,
+webhook e volumes permaneceram sem recriação. Nenhuma mensagem WhatsApp foi
+enviada. A CI do HEAD do release repetiu três vezes o E2E I4 (todas passaram) e
+executou 496 testes com 3 ignorados.

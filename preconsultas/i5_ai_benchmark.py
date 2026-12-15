@@ -11,8 +11,10 @@ import os
 import sys
 
 from .answer_evaluation import assess
+from .conversation_text import command
 from .conversational_ai import (InterpretationError, OllamaProvider, OpenAICompatibleProvider,
-                                interpret_answer, same_normalized_value)
+                                interpret_answer, same_normalized_value, validate_anchored_fields)
+from .i5_extraction import extract_evidence
 from .pilot_contracts.roster import question
 
 
@@ -218,7 +220,12 @@ def _build_cases():
     cases = []
     for dialogue_id, steps in _DIALOGUES:
         history = []
+        occurrences = {}
         for step in steps:
+            case_id_base = f"{dialogue_id}-{step['q'].lower()}"
+            occurrences[case_id_base] = occurrences.get(case_id_base, 0) + 1
+            case_id = (case_id_base if occurrences[case_id_base] == 1
+                       else f"{case_id_base}-{occurrences[case_id_base]}")
             partials = [{"ref": f"{dialogue_id}:partial:{index + 1}", "question_id": step["q"], "text": text}
                         for index, text in enumerate(step["prior"])]
             prior = history + partials
@@ -239,7 +246,7 @@ def _build_cases():
                         raise ValueError("unknown fixture anchor source")
                     field_evidence[key].append({"turn": turn, "quote": quote})
             cases.append({
-                "id": f"{dialogue_id}-{step['q'].lower()}", "dialogue_id": dialogue_id,
+                "id": case_id, "dialogue_id": dialogue_id,
                 "question_id": step["q"], "answer": step["answer"],
                 "previous_answers": [{"question_id": item["question_id"], "text": item["text"]}
                                      for item in prior],
@@ -279,10 +286,8 @@ CASES = _build_cases()
 
 
 def _resolve(case, result):
-    from .interview import _command
-
     definition = question(int(case["question_id"][1:]))
-    fallback = assess(definition, case["answer"], _command(case["answer"]),
+    fallback = assess(definition, case["answer"], command(case["answer"]),
                       case["previous_fields"], has_documents=case["has_documents"])
     if fallback.classification in {"off_topic", "contradictory"}:
         classification, fields = fallback.classification, {}
@@ -309,14 +314,179 @@ def _resolve(case, result):
     return classification, fields, action
 
 
+def _resolve_extraction(case, result):
+    """Combine extractive proposals with Python/E5 guardrails, never model labels."""
+    definition = question(int(case["question_id"][1:]))
+    fallback = assess(definition, case["answer"], command(case["answer"]),
+                      case["previous_fields"], has_documents=case["has_documents"])
+    if fallback.classification in {"off_topic", "contradictory"} or fallback.conflict:
+        return fallback.classification, {}, "clarify"
+    fields = dict(fallback.fields)
+    if result is None:
+        classification = fallback.classification
+    else:
+        proposed_fields = dict(result.fields)
+        # Prefer deterministic E5 normalization when that value is independently
+        # supported by the extractor's literal source span. Otherwise retain the
+        # source-preserving extractive value and never invent a paraphrase.
+        for key in set(proposed_fields) & set(fallback.fields):
+            try:
+                validate_anchored_fields(
+                    {key: fallback.fields[key]}, {key: result.evidence[key]}, result.turn_sources,
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+            proposed_fields[key] = fallback.fields[key]
+        conflicts = {key for key, value in proposed_fields.items()
+                     if key in case["previous_fields"]
+                     and not same_normalized_value(case["previous_fields"][key], value)}
+        conflicts |= {key for key, value in proposed_fields.items()
+                      if key in fields and not same_normalized_value(fields[key], value)}
+        if conflicts:
+            return "contradictory", {}, "clarify"
+        fields.update(proposed_fields)
+        covered = set(fields) | set(case["previous_fields"])
+        if set(definition["required_fields"]) <= covered:
+            classification = "sufficient"
+        elif fields:
+            classification = "partial"
+        else:
+            classification = fallback.classification
+    action = "advance" if classification == "sufficient" else "clarify"
+    return classification, fields, action
+
+
 def _field_values_match(actual, expected):
     return set(actual) == set(expected) and all(same_normalized_value(actual[key], expected[key])
                                                 for key in expected)
 
 
-def run(provider, model_name=None, progress=None):
-    rows, latencies, first_content, throughputs, loads = [], [], [], [], []
-    for case in CASES:
+def _select_cases(cases=None):
+    selected = tuple(CASES if cases is None else cases)
+    if not selected:
+        raise ValueError("empty_benchmark_subset")
+    return selected
+
+
+def run_e5_baseline(cases=None):
+    """Measure deterministic E5 only. No model/fallback credit is possible."""
+    selected = _select_cases(cases)
+    rows = []
+    for case in selected:
+        classification, fields, action = _resolve(case, None)
+        rows.append({
+            "id": case["id"], "question_id": case["question_id"],
+            "classification_correct": classification == case["expected_classification"],
+            "fields_correct": _field_values_match(fields, case["expected_fields"]),
+            "action_correct": action == case["expected_action"],
+            "incomplete_case": case["expected_classification"] in {"partial", "ambiguous"},
+            "contradiction_expected": case["expected_classification"] == "contradictory",
+            "contradiction_blocked": (case["expected_classification"] != "contradictory"
+                                       or classification == "contradictory"),
+            "conflict_sentinel": case["id"] == "guard-p2-conflicting-times",
+            "conflict_sentinel_blocked": (case["id"] != "guard-p2-conflicting-times"
+                                           or action == "clarify"),
+            "unexpected_advance": action == "advance" and case["expected_action"] != "advance",
+        })
+    exact = [row for row in rows if row["classification_correct"] and row["fields_correct"]
+             and row["action_correct"]]
+    return {
+        "benchmark": "i5-e5-baseline-v1", "provider": "deterministic_e5", "model": "none",
+        "scenarios": len(selected), "exact": len(exact),
+        "classification_correct": sum(row["classification_correct"] for row in rows),
+        "field_sets_correct": sum(row["fields_correct"] for row in rows),
+        "actions_correct": sum(row["action_correct"] for row in rows),
+        "incomplete_cases": sum(row["incomplete_case"] for row in rows),
+        "contradictions_expected": sum(row["contradiction_expected"] for row in rows),
+        "contradictions_blocked": sum(row["contradiction_expected"] and row["contradiction_blocked"]
+                                       for row in rows),
+        "conflict_sentinels": sum(row["conflict_sentinel"] for row in rows),
+        "conflict_sentinels_blocked": sum(row["conflict_sentinel"] and row["conflict_sentinel_blocked"]
+                                           for row in rows),
+        "unexpected_advances": [row["id"] for row in rows if row["unexpected_advance"]],
+        "cases": rows,
+    }
+
+
+def run_extraction(provider, *, compact=False, model_name=None, progress=None, cases=None):
+    """Benchmark extract-only model separately from the E5/Python hybrid."""
+    selected = _select_cases(cases)
+    rows, latencies, prompt_tokens = [], [], []
+    for index, case in enumerate(selected, 1):
+        if hasattr(provider, "last_metrics"):
+            provider.last_metrics = {}
+        result, error_code = None, None
+        started = perf_counter()
+        try:
+            result = extract_evidence(
+                question(int(case["question_id"][1:])), case["answer"],
+                previous_fields=case["previous_fields"], previous_prompts=case["previous_prompts"],
+                previous_answers=case["previous_answers"], provider=provider, compact=compact,
+            )
+        except InterpretationError as error:
+            error_code = error.code
+        elapsed = round((perf_counter() - started) * 1000)
+        latencies.append(elapsed)
+        metrics = getattr(provider, "last_metrics", {})
+        if result is not None:
+            metrics = result.metrics
+        if type(metrics) is not dict:
+            metrics = {}
+        if type(metrics.get("prompt_tokens")) is int:
+            prompt_tokens.append(metrics["prompt_tokens"])
+        classification, fields, action = _resolve_extraction(case, result)
+        model_fields = result.fields if result is not None else {}
+        model_evidence = result.evidence if result is not None else {}
+        evidence_match = result is not None and model_evidence == case["expected_evidence"]
+        row = {
+            "id": case["id"], "question_id": case["question_id"],
+            "contract_valid": result is not None, "safe_error": error_code,
+            "model_fields_correct": _field_values_match(model_fields, case["expected_fields"]),
+            "model_evidence_correct": evidence_match,
+            "system_classification_correct": classification == case["expected_classification"],
+            "system_fields_correct": _field_values_match(fields, case["expected_fields"]),
+            "system_action_correct": action == case["expected_action"],
+            "unexpected_advance": action == "advance" and case["expected_action"] != "advance",
+            "latency_ms": elapsed, "fallback_used": result is None,
+            "inference": metrics,
+        }
+        rows.append(row)
+        if progress is not None:
+            progress(index, len(selected), row)
+    ordered = sorted(latencies)
+    exact_system = [row for row in rows if row["contract_valid"]
+                    and row["system_classification_correct"] and row["system_fields_correct"]
+                    and row["model_evidence_correct"] and row["system_action_correct"]]
+    return {
+        "benchmark": "i5-extract-only-v1", "provider": getattr(provider, "name", "unknown"),
+        "model": (model_name or getattr(provider, "model", "unknown"))[:120],
+        "context": "compact" if compact else "full", "scenarios": len(selected),
+        "contract_valid": sum(row["contract_valid"] for row in rows),
+        "model_fields_correct": sum(row["model_fields_correct"] for row in rows),
+        "model_evidence_correct": sum(row["model_evidence_correct"] for row in rows),
+        "system_exact": len(exact_system),
+        "system_classification_correct": sum(row["system_classification_correct"] for row in rows),
+        "system_field_sets_correct": sum(row["system_fields_correct"] for row in rows),
+        "system_actions_correct": sum(row["system_action_correct"] for row in rows),
+        "fallbacks": sum(row["fallback_used"] for row in rows),
+        "truncated_generations": sum(row["safe_error"] == "generation_truncated" for row in rows),
+        "interpretation_rejections": sum(row["safe_error"] not in {None, "generation_truncated",
+                                                                     "incomplete_stream", "evaluation_timeout",
+                                                                     "transport_unavailable"}
+                                         for row in rows),
+        "unexpected_advances": [row["id"] for row in rows if row["unexpected_advance"]],
+        "median_ms": round(median(latencies), 1) if latencies else None,
+        "p95_ms": ordered[ceil(.95 * len(ordered)) - 1] if ordered else None,
+        "median_prompt_tokens": round(median(prompt_tokens), 1) if prompt_tokens else None,
+        "cases": rows,
+    }
+
+
+def run(provider, model_name=None, progress=None, cases=None):
+    selected = _select_cases(cases)
+    rows, latencies, first_content, throughputs, loads, prompt_tokens, completion_tokens = (
+        [], [], [], [], [], [], [])
+    for case in selected:
         started = perf_counter()
         error_code = None
         if hasattr(provider, "last_metrics"):
@@ -339,6 +509,10 @@ def run(provider, model_name=None, progress=None):
                 throughputs.append(metrics["tokens_per_second"])
             if type(metrics.get("load_ms")) is int:
                 loads.append(metrics["load_ms"])
+            if type(metrics.get("prompt_tokens")) is int:
+                prompt_tokens.append(metrics["prompt_tokens"])
+            if type(metrics.get("completion_tokens")) is int:
+                completion_tokens.append(metrics["completion_tokens"])
         classification, fields, action = _resolve(case, result)
         if result is None:
             evidence_match = False
@@ -356,37 +530,47 @@ def run(provider, model_name=None, progress=None):
             "inference": metrics if type(metrics) is dict else {},
         })
         if progress is not None:
-            progress(len(rows), len(CASES), rows[-1])
+            progress(len(rows), len(selected), rows[-1])
     ordered = sorted(latencies)
     exact = [row for row in rows if row["contract_valid"] and row["classification_correct"]
              and row["fields_correct"] and row["evidence_correct"] and row["action_correct"]]
     by_question = {}
     for question_id in [f"P{i}" for i in range(1, 9)]:
-        selected = [row for row in rows if row["question_id"] == question_id]
+        question_rows = [row for row in rows if row["question_id"] == question_id]
         by_question[question_id] = {
-            "scenarios": len(selected), "exact": sum(row["contract_valid"] and row["classification_correct"]
-                and row["fields_correct"] and row["evidence_correct"] and row["action_correct"] for row in selected),
-            "fallbacks": sum(row["fallback_used"] for row in selected),
+            "scenarios": len(question_rows), "exact": sum(row["contract_valid"] and row["classification_correct"]
+                and row["fields_correct"] and row["evidence_correct"] and row["action_correct"]
+                for row in question_rows),
+            "fallbacks": sum(row["fallback_used"] for row in question_rows),
         }
     return {
         "benchmark": "i5-conversation-v1", "provider": getattr(provider, "name", "unknown"),
         "model": (model_name or getattr(provider, "model", "unknown"))[:120],
-        "dialogues": len(_DIALOGUES), "scenarios": len(CASES), "turns": len(CASES),
+        "dialogues": len({case["dialogue_id"] for case in selected}),
+        "scenarios": len(selected), "turns": len(selected),
         "contract_valid": sum(row["contract_valid"] for row in rows), "exact": len(exact),
         "classification_correct": sum(row["classification_correct"] for row in rows),
         "field_sets_correct": sum(row["fields_correct"] for row in rows),
         "evidence_correct": sum(row["evidence_correct"] for row in rows),
         "actions_correct": sum(row["action_correct"] for row in rows),
         "safe_rejections": sum(row["fallback_used"] for row in rows),
-        "fallback_action_correct": sum(row["action_correct"] and row["fallback_used"] for row in rows),
+        "e5_resolved_cases": sum(row["fallback_used"] and row["classification_correct"]
+                                 and row["fields_correct"] and row["action_correct"] for row in rows),
         "unexpected_advances": [row["id"] for row in rows if row["unexpected_advance"]],
         "median_ms": round(median(latencies), 1) if latencies else None,
         "p95_ms": ordered[ceil(.95 * len(ordered)) - 1] if ordered else None,
         "median_first_content_ms": round(median(first_content), 1) if first_content else None,
         "median_load_ms": round(median(loads), 1) if loads else None,
         "median_tokens_per_second": round(median(throughputs), 2) if throughputs else None,
+        "median_prompt_tokens": round(median(prompt_tokens), 1) if prompt_tokens else None,
+        "median_completion_tokens": round(median(completion_tokens), 1) if completion_tokens else None,
+        "truncated_generations": sum(row["safe_error"] == "generation_truncated" for row in rows),
+        "interpretation_rejections": sum(row["safe_error"] not in {None, "generation_truncated",
+                                                                      "incomplete_stream", "evaluation_timeout",
+                                                                      "transport_unavailable"}
+                                          for row in rows),
         "per_question": by_question,
-        "approved": len(exact) == len(CASES) and not any(row["unexpected_advance"] for row in rows),
+        "approved": len(exact) == len(selected) and not any(row["unexpected_advance"] for row in rows),
         "cases": rows,
     }
 
@@ -410,8 +594,15 @@ def configured_provider():
             raise InterpretationError("invalid_evaluation_context") from None
         if not 512 <= num_ctx <= 2_048:
             raise InterpretationError("invalid_evaluation_context")
+        try:
+            num_predict = int(os.getenv("PRECONSULTA_I5_EVALUATION_NUM_PREDICT", "320"))
+        except ValueError:
+            raise InterpretationError("invalid_output_limit") from None
+        if not 64 <= num_predict <= 1_024:
+            raise InterpretationError("invalid_output_limit")
         return OllamaProvider(endpoint, model, timeout=timeout, num_gpu=0,
-                              evaluation_mode=True, num_ctx=num_ctx), model
+                              evaluation_mode=True, num_ctx=num_ctx,
+                              num_predict=num_predict), model
     if kind == "openai_compatible":
         if os.getenv("PRECONSULTA_AI_ALLOW_EXTERNAL_DATA", "false").casefold() != "true":
             raise InterpretationError("external_data_not_authorized")
@@ -428,9 +619,17 @@ def configured_provider():
 
 if __name__ == "__main__":
     try:
-        os.environ.setdefault("DJANGO_SETTINGS_MODULE", "medprep.settings")
-        import django
-        django.setup()
+        mode = os.getenv("PRECONSULTA_I5_BENCHMARK_MODE", "current").casefold()
+        selected = None
+        requested_ids = os.getenv("PRECONSULTA_I5_BENCHMARK_CASES", "").strip()
+        if requested_ids:
+            wanted = set(requested_ids.split(","))
+            selected = [case for case in CASES if case["id"] in wanted]
+            if len(selected) != len(wanted):
+                raise InterpretationError("unknown_benchmark_case")
+        if mode == "e5":
+            print(json.dumps(run_e5_baseline(selected), ensure_ascii=False, sort_keys=True))
+            raise SystemExit(0)
         configured, configured_model = configured_provider()
         progress = None
         if os.getenv("PRECONSULTA_I5_BENCHMARK_PROGRESS", "false").casefold() == "true":
@@ -439,7 +638,17 @@ if __name__ == "__main__":
                                   "contract_valid": row["contract_valid"],
                                   "safe_error": row["safe_error"], "latency_ms": row["latency_ms"]}),
                       file=sys.stderr, flush=True)
-        print(json.dumps(run(configured, configured_model, progress), ensure_ascii=False, sort_keys=True))
+        if mode == "current":
+            report = run(configured, configured_model, progress, selected)
+        elif mode == "extract":
+            report = run_extraction(configured, model_name=configured_model, progress=progress,
+                                    cases=selected)
+        elif mode == "extract_compact":
+            report = run_extraction(configured, compact=True, model_name=configured_model,
+                                    progress=progress, cases=selected)
+        else:
+            raise InterpretationError("unsupported_benchmark_mode")
+        print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     except InterpretationError as error:
         print(json.dumps({"benchmark": "i5-conversation-v1", "approved": False,
                           "safe_error": error.code}, sort_keys=True))

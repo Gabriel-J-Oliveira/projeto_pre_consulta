@@ -212,7 +212,7 @@ class ConversationalAIContractTests(TestCase):
         response = BytesIO(
             b'{"message":{"content":"{\\\"classification\\\":\\\"ambiguous\\\"}"},"done":false}\n'
             b'{"message":{"content":""},"done":true,"done_reason":"stop",'
-            b'"load_duration":1000000000,"prompt_eval_duration":2000000000,'
+            b'"load_duration":1000000000,"prompt_eval_duration":2000000000,"prompt_eval_count":90,'
             b'"eval_count":20,"eval_duration":4000000000}\n'
         )
         with patch("preconsultas.conversational_ai.build_opener") as opener:
@@ -226,10 +226,48 @@ class ConversationalAIContractTests(TestCase):
         self.assertEqual(provider.last_metrics["load_ms"], 1000)
         self.assertEqual(provider.last_metrics["prompt_eval_ms"], 2000)
         self.assertEqual(provider.last_metrics["completion_tokens"], 20)
+        self.assertEqual(provider.last_metrics["prompt_tokens"], 90)
         self.assertEqual(provider.last_metrics["tokens_per_second"], 5.0)
         self.assertGreaterEqual(provider.last_metrics["first_content_ms"], 0)
         self.assertGreaterEqual(provider.last_metrics["headers_ms"], 0)
         self.assertNotIn("fictitious", json.dumps(provider.last_metrics))
+
+    def test_evaluation_distinguishes_truncated_generation_from_complete_bad_json(self):
+        provider = OllamaProvider("http://127.0.0.1:11434", "fictional-model", timeout=60,
+                                  evaluation_mode=True, num_predict=128)
+        truncated = BytesIO(
+            b'{"message":{"content":"{\\\"extracted\\\":["},"done":true,'
+            b'"done_reason":"length","prompt_eval_count":75,"eval_count":128,'
+            b'"eval_duration":1000000000}\n'
+        )
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value = truncated
+            with self.assertRaises(InterpretationError) as error:
+                provider.complete(system="fictitious", user={}, schema=_schema(["onset"]))
+        self.assertEqual(error.exception.code, "generation_truncated")
+        self.assertEqual(provider.last_metrics["done_reason"], "length")
+        self.assertEqual(provider.last_metrics["prompt_tokens"], 75)
+        self.assertEqual(provider.last_metrics["completion_tokens"], 128)
+
+        complete = BytesIO(
+            b'{"message":{"content":"not-json"},"done":true,"done_reason":"stop",'
+            b'"prompt_eval_count":72,"eval_count":4,"eval_duration":1000000000}\n'
+        )
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value = complete
+            content, _ = provider.complete(system="fictitious", user={}, schema=_schema(["onset"]))
+        self.assertEqual(content, "not-json")
+        self.assertEqual(provider.last_metrics["done_reason"], "stop")
+
+    def test_evaluation_output_limit_does_not_change_operational_limit_or_timeout(self):
+        operational = OllamaProvider("http://127.0.0.1:11434", "fictional-model",
+                                     timeout=600, num_predict=900)
+        diagnostic = OllamaProvider("http://127.0.0.1:11434", "fictional-model", timeout=600,
+                                    evaluation_mode=True, num_predict=900)
+        self.assertEqual(operational.timeout, 20)
+        self.assertEqual(operational.num_predict, 320)
+        self.assertEqual(diagnostic.timeout, 600)
+        self.assertEqual(diagnostic.num_predict, 900)
 
     def test_openai_http_error_is_sanitized_to_category(self):
         provider = OpenAICompatibleProvider("https://api.example.test/v1", "model", "test-key")
