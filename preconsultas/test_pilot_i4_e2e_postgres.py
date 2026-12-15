@@ -251,7 +251,9 @@ class I4EndToEndPostgresTests(TransactionTestCase):
             self.assertEqual(review.state, "completed")
             refreshed = doctor.get(reverse("preconsultas:medical_workspace", args=[self.consultation.slug]))
             self.assertEqual(refreshed.status_code, 200)
-            self.assertContains(refreshed, "Publicação")
+            self.assertContains(refreshed, "Versão 1")
+            self.assertContains(refreshed, "Vigente")
+            self.assertContains(refreshed, "Revisão médica concluída")
             self.assertTrue(PilotPublication.objects.filter(session=session, state="current").exists())
             self.assertEqual(self.fake.send_invite.call_count, 1)
             self.assertEqual(self.fake.send_text.call_count, PilotWhatsAppOutbound.objects.filter(
