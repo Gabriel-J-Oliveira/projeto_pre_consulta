@@ -1383,6 +1383,18 @@ quantização, configuração de threads e concorrência junto ao relatório.
 Na VM AI de laboratório, Qwen2.5 1.5B Q4_K_M completou os 61 casos, mas obteve
 1/61 exato; Qwen3 1.7B foi interrompido por OOM do cgroup Ollama (2 GiB) no
 oitavo pedido. Qwen2.5 0.5B falhou os dois casos diagnósticos. A VM não foi
-redimensionada e nenhum runtime novo foi instalado. Consulte
+redimensionada e nenhum runtime novo foi instalado. A CI PostgreSQL 17 da PR
+draft #27 passou no run
+[49588310634](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49588310634).
+O commit `3efe7d9e7d3448d404baa4569175a1583a4e9ac1` foi implantado em release
+isolado `/opt/preconsulta/releases/i51-3efe7d9`, na imagem
+`preconsulta-e2-app:i51-3efe7d9` (`sha256:6152fe46c33250a230d131ce6843e5ac0aa7b87641cbbc4b0572ebd18907cd0f`).
+Somente `web` e `worker` foram recriados com `--no-deps`. A imagem passou
+`check` e verificação de migrações antes da atualização; não há migration
+pendente e nenhuma foi aplicada. Ambos ficaram saudáveis, o login respondeu HTTP
+200, Celery respondeu `pong`, e a flag permaneceu `false`. Evolution,
+document-worker, PostgreSQL, Redis, volumes, webhook, sessão e dados mantiveram
+seu estado; as contagens permaneceram em 10 pacientes, 10 consultas, 3 entrevistas
+e 2 documentos. Nenhuma mensagem WhatsApp foi enviada. Consulte
 [`docs/reports/LUME_I5_1_2026-12-15.md`](reports/LUME_I5_1_2026-12-15.md).
-Homologação continua bloqueada; a feature flag permanece desligada.
+Homologação da IA continua bloqueada; a feature flag permanece desligada.

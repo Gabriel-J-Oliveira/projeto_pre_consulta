@@ -2364,10 +2364,12 @@ uso de dados para qualquer endpoint externo. Manter E5 ativo e a IA desligada.
 
 ## 44. I5.1 — desbloqueio da infraestrutura de inferência
 
-Branch local `codex/i51-inference-lab`, criada sobre o HEAD da PR #26
-(`7ddb6769d0ad7338eb895e0cf063cd907b025243`); ainda sem commit, push ou PR. A PR
-#26 permanece aberta/draft, baseada na PR #25, com CI PostgreSQL 17 aprovada no
-run `49561466027`.
+Branch `codex/i51-inference-lab`, criada sobre o HEAD da PR #26
+(`7ddb6769d0ad7338eb895e0cf063cd907b025243`), commit I5.1
+`3efe7d9e7d3448d404baa4569175a1583a4e9ac1`. PR #27 draft aberta, baseada em
+`codex/i5-conversational-intelligence` (PR #26); sem merge. A PR #26 permanece
+aberta/draft, baseada na PR #25, com CI PostgreSQL 17 aprovada no run
+`49561466027`.
 
 **Escopo:** somente o cluster experimental de desktops autorizado no complemento.
 Nenhum servidor de produção da Controlsul foi acessado, testado ou modificado.
@@ -2438,11 +2440,16 @@ e formato de evidência. `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`; E5 segue
 fallback. Nenhum dado clínico real, endpoint externo, segredo, mensagem WhatsApp
 ou chamada de IA em atendimento real foi usado.
 
-Regressão local: `python manage.py check` sem problemas, `makemigrations --check
---dry-run` sem alterações e suíte Django completa com 487 testes aprovados e 23
-ignorados, usando SQLite em memória. CI PostgreSQL 17 da I5.1 e implantação
-isolada ainda pendentes. O relatório detalhado está em
+Regressão local: `python manage.py check` sem problemas,
+`makemigrations --check --dry-run` sem alterações e suíte Django completa com
+487 testes aprovados e 23 ignorados, usando SQLite em memória. CI PostgreSQL 17
+passou no run `49588310634`. O commit foi implantado em release isolado
+`/opt/preconsulta/releases/i51-3efe7d9`; somente `web` e `worker` foram
+recriados. Sem migrations novas, nenhuma migration foi aplicada. O flag de IA
+continua false; Evolution, banco, Redis, document-worker, sessão, webhook e dados
+foram preservados. O relatório detalhado está em
 [`docs/reports/LUME_I5_1_2026-12-15.md`](../reports/LUME_I5_1_2026-12-15.md).
 Nenhum modelo foi aprovado; não aumentamos timeout operacional, limite de cgroup,
-recursos da VM ou concorrência. Próximo passo: concluir regressão/CI e validar
-melhoria estrutural/schema; E5 permanece ativo e a IA desligada.
+recursos da VM ou concorrência. Próximo passo: testar estratégias de extração em
+etapas e contexto compacto em subsets diagnósticos, medindo ganho sem afrouxar
+evidências; E5 permanece ativo e a IA desligada.
