@@ -80,6 +80,10 @@ class I4EndToEndPostgresTests(TransactionTestCase):
             broker_url=redis_url, result_backend="cache+memory://", task_always_eager=False,
             task_default_queue=self.queue, task_routes={},
         )
+        # The worker module is process-global and other PostgreSQL tests may
+        # reconfigure it for a different broker. Close its cached connection
+        # pool after this case so those tests cannot publish to this Redis URL.
+        self.addCleanup(self.app.close)
         self.client = Client()
 
     def _post(self, text, provider_id):
@@ -139,13 +143,15 @@ class I4EndToEndPostgresTests(TransactionTestCase):
             self.assertEqual(self.fake.send_invite.call_count, 1)
 
             self._answer(f"ACEITO {invite.reply_code}", "I4-IN-P0", expected="P1")
-            self._answer("Sinto dor fictícia ao engolir.", "I4-IN-P1", duplicate=True, expected="P2")
-
-            # The participant can pause and resume through actual authenticated inbox events.
+            # The participant can pause and resume before answering P1. Wait
+            # for the resume event itself, since the current question remains
+            # P1 while paused and is not sufficient evidence of worker progress.
             self._answer("pausar", "I4-IN-PAUSE")
             self.assertEqual(InterviewSession.objects.get(pk=self.session_id).state, "paused")
-            self._answer("continuar", "I4-IN-RESUME", expected="P1")
-            self._answer("Sinto dor fictícia ao engolir.", "I4-IN-P1-REPLY", expected="P2")
+            self._answer("continuar", "I4-IN-RESUME")
+            resumed = InterviewSession.objects.get(pk=self.session_id)
+            self.assertEqual((resumed.state, resumed.current_question), ("in_progress", "P1"))
+            self._answer("Sinto dor fictícia ao engolir.", "I4-IN-P1", duplicate=True, expected="P2")
 
             # A partial response is retained, a contradiction is clarified, and an explicit
             # correction completes P2 without writing state directly.
