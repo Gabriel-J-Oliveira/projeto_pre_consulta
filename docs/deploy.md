@@ -1323,3 +1323,43 @@ não literal em outro caso. Qwen 3.5 4B, Phi-4 mini e Gemma 3 4B também seguem
 reprovados. A IA continua desabilitada e E5 segue como controlador/fallback; não
 há endpoint externo autorizado. A homologação exige novo candidato/infraestrutura
 e passar novamente pelos gates de fidelidade, evidência, segurança e latência.
+
+## 24. I5 — evidência semântica e release de homologação
+
+Em 15/12/2026, o commit `9c43e18c5212798cfd2d93ebd0706bafa18bda59` da PR draft
+#26 passou na CI PostgreSQL 17 + Redis no run
+[49559247125](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49559247125)
+e foi implantado em release isolado `/opt/preconsulta/releases/i5-9c43e18`.
+A imagem `preconsulta-e2-app:i5-9c43e18` (ID
+`sha256:91d93a1d72b45dbc2fd98cff0d7e97d34a28bc033d98157bc99d974982353704`) foi
+construída a partir do arquivo versionado desse commit. O checkout sujo
+`/opt/preconsulta` permaneceu intacto no HEAD `37f2eb1e7aee657c467dffef3c8dd7d9cf360d8e`.
+
+A PR #26 é baseada na PR #25 e ambas seguem abertas, sem merge. A mudança I5 não
+contém models nem migrations. Antes do update, `makemigrations --check --dry-run`
+não detectou alterações e `showmigrations` confirmou a migration mais recente
+`0024_pilotwhatsappoperationalevent_outbound` aplicada. Não houve operação de
+migração no banco compartilhado nem execução da suíte de testes contra ele.
+
+Foram recriados somente `web` e `worker`, com `--no-deps`, utilizando os Compose
+E2/E4 e os overrides operacionais já usados pelo projeto, mais o override de
+imagem deste release. A IA ficou `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`
+nos dois containers. Django `check` passou; Celery respondeu `pong` nos dois
+workers consultados. Web e worker ficaram saudáveis na imagem I5. Evolution
+(container `a6a882f`), PostgreSQL, Redis e document-worker mantiveram seus IDs e
+estado; pareamento, webhook e volumes não foram reiniciados. A leitura pós-deploy
+registrou 10 pacientes, 10 consultas, 3 entrevistas e 2 documentos. Nenhuma
+mensagem foi enviada.
+
+O acesso HTTP pela LAN respondeu `200` em `/accounts/login/`; uma requisição
+anônima a `/medico/pre-consultas/demo/` foi redirecionada ao login. URL interna:
+`http://192.168.106.112:18000/`. O túnel local `127.0.0.1:18000` não estava
+aberto nesta sessão Windows; use o endereço LAN enquanto estiver nessa rede ou
+abra o túnel SSH existente.
+
+A suíte local SQLite do commit passou com 483 testes e 23 skips; checks e drift
+de migrations passaram. A CI executou os testes PostgreSQL 17/Redis. O benchmark
+I5 tem 61 cenários fictícios, mas nenhum LLM foi avaliado no conjunto completo:
+os testes CPU-only pontuais de Qwen 3.5 9B e 4B excederam 20 s. E5 permanece
+ativo. Não ligar a IA até que candidato e ambiente passem pelo gate documentado
+em [`docs/ai/incremento-2.md`](ai/incremento-2.md).

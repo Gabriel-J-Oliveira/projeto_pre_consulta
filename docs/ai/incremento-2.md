@@ -120,3 +120,75 @@ GPU. O `gpt-oss:20b` local tem artefato de cerca de 13 GiB; não foi carregado
 porque a margem livre era insuficiente para pesos e contexto sem pressão de
 memória. A VM de IA documentada com aproximadamente 2,8 GiB também não comporta
 um modelo de 8–14B. Não foram alterados recursos no Proxmox.
+
+## I5 — valores normalizados com evidência ancorada
+
+A exigência anterior de que o valor final inteiro fosse cópia literal da fala
+rejeitava respostas naturais em que o fato era explícito, mas escrito com erro,
+abreviação ou outra forma superficial. O contrato agora separa **valor
+normalizado** de **proveniência**: cada campo proposto contém uma ou mais citações
+literais exatas, identificadas como mensagem atual ou uma das até oito falas
+anteriores do mesmo atendimento. O schema usa objetos `key/value/evidence`, sem
+depender de recursos proprietários de JSON Schema; o modo OpenAI-compatible
+`json_object` permanece disponível quando o endpoint não implementa
+`json_schema` estrito.
+
+Python verifica novamente, dentro do bloqueio E3, que cada citação existe
+literalmente na fala referida, que o campo pertence à pergunta atual, que o
+valor conservador só usa fatos apoiados nas citações e que negação/uncerteza não
+foi removida. E3 continua decidindo cobertura, revisão e transição; o rótulo
+`sufficient` do modelo não avança etapa sozinho. O classificador determinístico
+E5 preserva controle sobre respostas fora de escopo/contraditórias, trata
+correções explícitas e recebe propostas inválidas, falhas e timeouts como
+fallback. O LLM não faz diagnóstico, tratamento, triagem nem encaminhamento.
+
+O runner `preconsultas.i5_ai_benchmark` contém 61 casos: sete diálogos fictícios
+com cobertura P1–P8 e turnos de acompanhamento, evidência distribuída entre
+mensagens, respostas parciais, correção, texto informal/erros e contradição,
+além de quatro guardas de segurança.
+O relatório contém apenas IDs fixos, nomes de campos, resultados booleanos,
+categorias seguras e latências; não inclui falas, prompts ou respostas do modelo.
+O runner OpenAI-compatible exige `PRECONSULTA_AI_ALLOW_EXTERNAL_DATA=true`, URL,
+modelo e chave fornecidos fora do repositório. Nenhum endpoint externo está
+configurado ou foi chamado.
+
+### Avaliação I5 — estado e limite de hardware
+
+O novo caso P2 reproduz exatamente a resposta fictícia que havia causado
+repetição: “Ha 3 dias, era uma dor fraca e agora estou muita dificuldade de
+engolir.” Os testes de contrato aceitam uma normalização conservadora para início
+e evolução, ancorada em citações literais, e E3 avança somente quando os dois
+campos obrigatórios estão cobertos. A suíte de benchmark possui 61 cenários,
+mas isso não significa que um LLM tenha passado pelos 60: não havia recurso ou
+serviço local com margem suficiente para uma avaliação CPU completa segura.
+
+Em tentativas CPU-only locais no caso P2, Qwen 3.5 9B Q4 carregou com 6,1 GB
+reportados e Qwen 3.5 4B Q4 com 3,1 GB. Ambos excederam o limite de transporte de
+20 segundos sem uma proposta utilizável. Após parar o 9B, havia cerca de 3,1 GiB
+de RAM física livre; após parar o 4B, cerca de 6,8 GiB. O host Proxmox inventariado tem cinco nós, mas nenhum nó
+individual dispõe de 24 GiB; a memória livre total estava distribuída entre os
+nós. A VM `preconsulta-ai` continua com cerca de 2,8 GiB. Assim, uma VM de teste
+dedicada de 24–32 GiB não cabe hoje sem expansão/host adicional. A produção não
+foi alterada.
+
+O único resultado de qualidade comparável disponível continua sendo o benchmark
+anterior I4 do Qwen 3.5 9B Q4 (3/9 casos exatos, sem aprovação; contexto em
+“Diagnóstico I4” acima). Não se afirma que Qwen 9B seja o melhor modelo geral;
+foi apenas o maior tamanho testado localmente, e falhou precisão/latência. O caso
+P2 I5 agora mostra que 4B também não atende o limite de execução. Os modelos
+menores históricos também não foram homologados. A nova arquitetura de evidência
+melhora o contrato e foi validada com provedores falsos, mas nenhum modelo real
+foi executado nos 61 cenários I5; nenhum está aprovado.
+
+### Gate de homologação
+
+Para testar um modelo local, configure `PRECONSULTA_I5_BENCHMARK_PROVIDER=ollama`,
+`PRECONSULTA_I5_OLLAMA_URL`, `PRECONSULTA_I5_OLLAMA_MODEL` e execute
+`python -m preconsultas.i5_ai_benchmark`. O runner força `num_gpu=0` para uma
+medição CPU-only. Para a referência OpenAI-compatible, use variáveis de
+ambiente/secret store fora do Git e somente após aprovação de transferência dos
+dados. Homologação exige avaliação dos 61 casos, JSON válido, evidências
+ancoradas, zero avanço indevido, ausência de fatos inventados, latência aceitável
+e revisão clínica/produto. Até então, manter
+`PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`; E5 segue como único avaliador em
+atendimentos.

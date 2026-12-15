@@ -130,7 +130,8 @@ class InterviewEngineTests(DemoActors, TestCase):
         proposal = {
             "session_id": self.current.session_id, "revision": self.current.revision,
             "question_id": "P1", "answer_digest": hashlib.sha256(text.encode()).hexdigest(),
-            "classification": "sufficient", "fields": {"reason": text}, "clarification": None,
+            "classification": "sufficient", "fields": {"reason": text},
+            "evidence": {"reason": [{"turn": "current", "quote": text}]}, "clarification": None,
             "provider": "fake", "model": "fake-model", "latency_ms": 1,
         }
         result = interview.evaluate_response(
@@ -279,11 +280,15 @@ class SemanticInterviewTests(DemoActors, TestCase):
         self.assertEqual(self.current.question_id, "P2")
         self.operate("present")
 
-    def _candidate(self, text, fields, *, classification="partial", clarification="Como evoluiu?"):
+    def _candidate(self, text, fields, *, classification="partial", clarification="Como evoluiu?", evidence=None):
+        evidence = evidence or {
+            key: [{"turn": "current", "quote": value}]
+            for key, value in fields.items() if value in text
+        }
         return {
             "session_id": self.current.session_id, "revision": self.current.revision, "question_id": "P2",
             "answer_digest": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-            "classification": classification, "fields": fields,
+            "classification": classification, "fields": fields, "evidence": evidence,
             "clarification": clarification, "provider": "fake", "model": "fake-model", "latency_ms": 1,
         }
 
@@ -294,17 +299,20 @@ class SemanticInterviewTests(DemoActors, TestCase):
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
             question_id="P2", source_text=text,
             semantic_result=self._candidate(text, {
-                "onset": "Ha 3 dias",
-                "evolution": "era uma dor fraca e agora estou muita dificuldade de engolir",
+                "onset": "há 3 dias", "evolution": "dor fraca dificuldade engolir",
+            }, evidence={
+                "onset": [{"turn": "current", "quote": "Ha 3 dias"}],
+                "evolution": [{"turn": "current", "quote": "era uma dor fraca e agora estou muita dificuldade de engolir"}],
             }),
         )
         self.current = result.progress
         self.assertEqual((self.current.question_id, self.current.question_state), ("P3", "not_presented"))
         event = InterviewEvent.objects.filter(session_id=self.current.session_id, kind="response",
                                               question_id="P2").get()
-        self.assertEqual(event.data["fields"]["onset"], "Ha 3 dias")
-        self.assertEqual(event.data["fields"]["evolution"], "era uma dor fraca e agora estou muita dificuldade de engolir")
-        self.assertEqual(event.data["interpreter"]["evidence"], "literal_excerpt")
+        self.assertEqual(event.data["fields"]["onset"], "há 3 dias")
+        self.assertEqual(event.data["fields"]["evolution"], "dor fraca dificuldade engolir")
+        self.assertEqual(event.data["interpreter"]["evidence_contract"], "anchored_quote_v1")
+        self.assertEqual(event.data["interpreter"]["anchors"][0]["quote"], "Ha 3 dias")
 
     def test_partial_evidence_is_carried_forward_on_a_distinct_clarification(self):
         self._start_at_p2()
@@ -312,7 +320,8 @@ class SemanticInterviewTests(DemoActors, TestCase):
         result = interview.evaluate_response(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
             question_id="P2", source_text=first,
-            semantic_result=self._candidate(first, {"onset": first}, clarification="Como evoluiu desde então?"),
+            semantic_result=self._candidate(first, {"onset": "há 3 dias"}, clarification="Como evoluiu desde então?",
+                                            evidence={"onset": [{"turn": "current", "quote": first}]}),
         )
         self.current = result.progress
         session = InterviewSession.objects.get(pk=self.current.session_id)
@@ -325,14 +334,81 @@ class SemanticInterviewTests(DemoActors, TestCase):
         result = interview.evaluate_response(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
             question_id="P2", source_text=second,
-            semantic_result=self._candidate(second, {"evolution": "ficou mais forte"}),
+            semantic_result=self._candidate(second, {"evolution": "ficou mais forte"}, evidence={
+                "evolution": [{"turn": "current", "quote": "ficou mais forte"}],
+            }),
         )
         self.current = result.progress
         self.assertEqual(self.current.question_id, "P3")
         response = InterviewEvent.objects.filter(session_id=self.current.session_id, kind="response",
                                                  question_id="P2").get()
         self.assertTrue(response.data.get("previous_reference"))
-        self.assertEqual(response.data["fields"], {"onset": first, "evolution": "ficou mais forte"})
+        self.assertEqual(response.data["fields"], {"onset": "há 3 dias", "evolution": "ficou mais forte"})
+
+    def test_semantic_value_can_be_anchored_to_prior_turn_without_copying_it_as_current_text(self):
+        self._start_at_p2()
+        first = "Começou ha 3 dias."
+        first_result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=first,
+            semantic_result=self._candidate(first, {"onset": "há 3 dias"}, evidence={
+                "onset": [{"turn": "current", "quote": "ha 3 dias"}],
+            }),
+        )
+        self.current = first_result.progress
+        self.current = interview.clarify(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision, action="accepted",
+        )
+        second = "E agora piorou bastante."
+        prior = interview.semantic_history(InterviewSession.objects.get(pk=self.current.session_id))
+        self.assertEqual(prior[-1]["text"], first)
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=second,
+            semantic_result=self._candidate(second, {"onset": "há 3 dias", "evolution": "piorou bastante"},
+                evidence={
+                    "onset": [{"turn": f"prior_{len(prior)}", "quote": "ha 3 dias"}],
+                    "evolution": [{"turn": "current", "quote": "piorou bastante"}],
+                }),
+        )
+        self.current = result.progress
+        self.assertEqual(self.current.question_id, "P3")
+        event = InterviewEvent.objects.get(session_id=self.current.session_id, kind="response", question_id="P2")
+        onset_anchor = next(item for item in event.data["interpreter"]["anchors"] if item["field"] == "onset")
+        self.assertEqual(onset_anchor["source_event_id"], prior[-1]["event_id"])
+        self.assertEqual(event.data["fields"]["onset"], "há 3 dias")
+
+    def test_deterministic_explicit_correction_is_not_overridden_by_semantic_conflict(self):
+        self._start_at_p2()
+        first = "Começou há três dias."
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=first,
+            semantic_result=self._candidate(first, {"onset": "há 3 dias"}, evidence={
+                "onset": [{"turn": "current", "quote": "há três dias"}],
+            }),
+        )
+        self.current = result.progress
+        self.current = interview.clarify(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision, action="accepted",
+        )
+        correction = "Corrigindo: começou há cinco dias e piorou bastante."
+        # A stale semantic proposal conflicts with the explicit correction. E5's
+        # deterministic sufficient result remains authoritative for this command.
+        stale = self._candidate(correction, {"onset": "ontem", "evolution": "piorou"},
+                                classification="sufficient", evidence={
+            "onset": [{"turn": "current", "quote": "ontem"}],
+            "evolution": [{"turn": "current", "quote": "piorou bastante"}],
+        })
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=correction, semantic_result=stale,
+        )
+        self.current = result.progress
+        self.assertEqual(self.current.question_id, "P3")
+        event = InterviewEvent.objects.get(session_id=self.current.session_id, kind="response", question_id="P2")
+        self.assertEqual(event.data["fields"]["onset"], "cinco dias")
+        self.assertEqual(event.data["fields"]["evolution"], "piorou")
 
     def test_normalized_repeated_model_clarification_is_replaced_with_a_specific_question(self):
         self._start_at_p2()

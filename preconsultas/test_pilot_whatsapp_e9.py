@@ -83,9 +83,12 @@ class WhatsAppE9Tests(DemoActors, TestCase):
             self.assertEqual(len(connection.atomic_blocks), transaction_depth)
             return Interpretation(
                 classification="partial",
-                fields={"onset": "Ha 3 dias",
-                        "evolution": "era uma dor fraca e agora estou muita dificuldade de engolir"},
+                fields={"onset": "há 3 dias", "evolution": "dor fraca dificuldade engolir"},
                 clarification=None, provider="fake", model="fake-model", latency_ms=1,
+                evidence={
+                    "onset": [{"turn": "current", "quote": "Ha 3 dias"}],
+                    "evolution": [{"turn": "current", "quote": "era uma dor fraca e agora estou muita dificuldade de engolir"}],
+                },
             )
         with patch("preconsultas.whatsapp.conversational_ai.interpret_answer",
                    side_effect=interpret_outside_transaction) as model:

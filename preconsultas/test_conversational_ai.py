@@ -4,7 +4,8 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from .conversational_ai import (InterpretationError, OpenAICompatibleProvider, _http_failure_code,
+from .conversational_ai import (InterpretationError, OllamaProvider, OpenAICompatibleProvider,
+                                _http_failure_code, _validate_value_against_evidence,
                                 _schema, interpret_answer)
 from .pilot_contracts.roster import question
 
@@ -25,30 +26,61 @@ class FakeProvider:
 
 
 class ConversationalAIContractTests(TestCase):
-    def test_natural_p2_answer_extracts_only_literal_evidence_and_both_fields(self):
+    def test_natural_p2_answer_accepts_normalized_values_with_literal_anchors(self):
         provider = FakeProvider({
             "classification": "partial",
             "extracted": [
-                {"key": "onset", "evidence": "Ha 3 dias"},
-                {"key": "evolution", "evidence": "era uma dor fraca e agora estou muita dificuldade de engolir"},
+                {"key": "onset", "value": "há 3 dias", "evidence": [{"turn": "current", "quote": "Ha 3 dias"}]},
+                {"key": "evolution", "value": "dor fraca dificuldade engolir",
+                 "evidence": [{"turn": "current", "quote": "era uma dor fraca e agora estou muita dificuldade de engolir"}]},
             ],
             "clarification": None,
         })
         result = interpret_answer(question(2), ANSWER, provider=provider)
         self.assertEqual(result.fields, {
-            "onset": "Ha 3 dias",
-            "evolution": "era uma dor fraca e agora estou muita dificuldade de engolir",
+            "onset": "há 3 dias", "evolution": "dor fraca dificuldade engolir",
         })
+        self.assertEqual(result.evidence["onset"][0], {"turn": "current", "quote": "Ha 3 dias"})
         self.assertIn(ANSWER, provider.calls[0][1]["answer"])
 
-    def test_nonliteral_or_unallowed_extraction_is_rejected(self):
+    def test_unsupported_normalization_and_unanchored_evidence_are_rejected(self):
         provider = FakeProvider({
             "classification": "sufficient",
-            "extracted": [{"key": "onset", "evidence": "começou há três dias"}],
+            "extracted": [{"key": "onset", "value": "começou há 30 dias",
+                           "evidence": [{"turn": "current", "quote": "Ha 3 dias"}]}],
             "clarification": None,
         })
         with self.assertRaises(InterpretationError):
             interpret_answer(question(2), ANSWER, provider=provider)
+        provider.result["extracted"][0]["value"] = "há 3 dias"
+        provider.result["extracted"][0]["evidence"][0]["quote"] = "começou há três dias"
+        with self.assertRaises(InterpretationError):
+            interpret_answer(question(2), ANSWER, provider=provider)
+
+    def test_normalized_value_cannot_reorder_or_repeat_source_facts(self):
+        provider = FakeProvider({
+            "classification": "sufficient",
+            "extracted": [{"key": "evolution", "value": "engolir dificuldade dor fraca",
+                           "evidence": [{"turn": "current",
+                                         "quote": "era uma dor fraca e agora estou muita dificuldade de engolir"}]}],
+            "clarification": None,
+        })
+        with self.assertRaises(InterpretationError) as error:
+            interpret_answer(question(2), ANSWER, provider=provider)
+        self.assertEqual(error.exception.code, "unsupported_normalized_value")
+
+    def test_indefinite_article_cannot_become_a_numeric_count(self):
+        with self.assertRaises(ValueError):
+            _validate_value_against_evidence("1 dor", [{"quote": "uma dor"}], "reason")
+
+    def test_negation_must_be_preserved_in_normalized_value(self):
+        provider = FakeProvider({
+            "classification": "sufficient", "extracted": [{"key": "allergies", "value": "alergias",
+                "evidence": [{"turn": "current", "quote": "Não tenho alergias."}]}], "clarification": None,
+        })
+        with self.assertRaises(InterpretationError) as error:
+            interpret_answer(question(6), "Não tenho alergias.", provider=provider)
+        self.assertEqual(error.exception.code, "negation_not_preserved")
 
     def test_ambiguous_case_may_not_propose_diagnosis_or_treatment(self):
         provider = FakeProvider({
@@ -69,16 +101,20 @@ class ConversationalAIContractTests(TestCase):
         answer = "A dor começou fraca e hoje está mais forte."
         provider = FakeProvider({
             "classification": "partial",
-            "extracted": [{"key": "evolution", "evidence": "começou fraca e hoje está mais forte"}],
+            "extracted": [{"key": "evolution", "value": "mais forte",
+                           "evidence": [{"turn": "current", "quote": "está mais forte"}]}],
             "clarification": None,
         })
         result = interpret_answer(
             question(2), answer, previous_fields={"onset": "Há três dias"},
-            previous_prompts=["Como evoluiu desde então?"], provider=provider,
+            previous_prompts=["Como evoluiu desde então?"], previous_answers=["Há três dias"], provider=provider,
         )
         self.assertEqual(result.classification, "sufficient")
-        self.assertEqual(result.fields, {"evolution": "começou fraca e hoje está mais forte"})
+        self.assertEqual(result.fields, {"evolution": "mais forte"})
         self.assertEqual(provider.calls[0][1]["previous_evidence"], {"onset": "Há três dias"})
+        self.assertEqual(provider.calls[0][1]["previous_answers"], [
+            {"turn": "prior_1", "question_id": None, "text": "Há três dias"},
+        ])
     def test_normalized_repeat_clarification_is_rejected(self):
         provider = FakeProvider({
             "classification": "partial", "extracted": [], "clarification": "  QUANDO   começou ",
@@ -101,8 +137,9 @@ class ConversationalAIContractTests(TestCase):
             self.assertNotIn(keyword, encoded)
         provider = FakeProvider({
             "classification": "sufficient", "extracted": [
-                {"key": "onset", "evidence": "Ha 3 dias"},
-                {"key": "evolution", "evidence": "era uma dor fraca e agora estou muita dificuldade de engolir"},
+                {"key": "onset", "value": "há 3 dias", "evidence": [{"turn": "current", "quote": "Ha 3 dias"}]},
+                {"key": "evolution", "value": "dor fraca dificuldade engolir",
+                 "evidence": [{"turn": "current", "quote": "era uma dor fraca e agora estou muita dificuldade de engolir"}]},
             ], "clarification": None,
         })
         self.assertEqual(interpret_answer(question(2), ANSWER, provider=provider).classification, "sufficient")
@@ -123,6 +160,30 @@ class ConversationalAIContractTests(TestCase):
             with self.assertRaises(InterpretationError) as error:
                 provider.complete(system="test", user={}, schema=_schema(["onset"]))
         self.assertEqual(error.exception.code, "incomplete_response")
+
+    def test_openai_compatible_json_object_mode_keeps_python_validation_contract(self):
+        provider = OpenAICompatibleProvider("https://api.example.test/v1", "model", "test-key",
+                                            response_format="json_object")
+        response = BytesIO(json.dumps({"choices": [{"finish_reason": "stop", "message": {
+            "refusal": None, "content": "{}"}}]}).encode())
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value = response
+            provider.complete(system="system", user={}, schema=_schema(["onset"]))
+        request = opener.return_value.open.call_args.args[0]
+        sent = json.loads(request.data)
+        self.assertEqual(sent["response_format"], {"type": "json_object"})
+        self.assertIn("schema", sent["messages"][0]["content"].casefold())
+
+    def test_ollama_cpu_benchmark_can_disable_gpu_offload_explicitly(self):
+        provider = OllamaProvider("http://127.0.0.1:11434", "fictional-model", num_gpu=0)
+        response = BytesIO(json.dumps({"done": True, "done_reason": "stop",
+                                       "message": {"content": "{}"}}).encode())
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value = response
+            provider.complete(system="system", user={}, schema=_schema(["onset"]))
+        request = opener.return_value.open.call_args.args[0]
+        sent = json.loads(request.data)
+        self.assertEqual(sent["options"]["num_gpu"], 0)
 
     def test_openai_http_error_is_sanitized_to_category(self):
         provider = OpenAICompatibleProvider("https://api.example.test/v1", "model", "test-key")

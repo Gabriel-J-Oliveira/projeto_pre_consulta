@@ -1066,3 +1066,37 @@ apenas textos fictícios e não grava saída textual. O ensaio Qwen 3.5 9B não
 aprovou precisão e latência; E5 continua ativo e
 `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`. Consulte o [relatório I4](../reports/LUME_I4_2026-12-15.md)
 e o estado completo no [ROADMAP](ROADMAP.md).
+
+## 37. I5 — contrato semântico com evidência e gate de homologação
+
+O adapter pode propor valores normalizados em vez de exigir que cada valor seja
+uma cópia literal. Cada proposta associa campo e valor a citações literais
+contíguas da mensagem atual ou de até oito falas anteriores da mesma entrevista.
+Python revalida o vínculo da citação com a fonte, a lista de campos permitidos,
+normalização conservadora e preservação de negação; texto sem evidência ou valor
+que introduza fatos continua rejeitado. A normalização apenas permite variações
+seguras de caixa, acentos, abreviações explícitas e números escritos por extenso;
+não substitui julgamento clínico.
+
+E5 mantém a autoridade determinística sobre fora de escopo/contradição e é o
+fallback em falha, timeout ou proposta inválida. E3 segue controlando cobertura,
+revisão, consentimento e transições. O modo de schema JSON e o formato JSON
+object são selecionáveis para comparar compatibilidade entre provedores. Nenhum
+endpoint hospedado foi configurado; a transmissão externa permanece bloqueada
+sem aprovação explícita.
+
+O runner independente `preconsultas.i5_ai_benchmark` define 61 cenários fictícios
+em sete diálogos completos P1–P8, com erros, informação distribuída, parcialidade,
+correção e contradição. O relatório não contém textos de falas. A suíte valida
+estrutura, cobertura, evidências, classificação, ação, latência e fallback. Na
+tentativa CPU-only local de Qwen 3.5 9B Q4, a resposta alvo excedeu o timeout de
+20 s; o teste pontual de Qwen 3.5 4B Q4 também excedeu 20 s. Não houve execução
+completa dos 61 casos com um modelo real e nenhum modelo foi aprovado. Proxmox
+não tem nó individual com RAM para VM de 24–32 GiB; expansão
+ou host de teste dedicado é pré-requisito para avaliar 8B–14B CPU-only com margem.
+O código I5 foi implantado após CI em release isolado
+`/opt/preconsulta/releases/i5-9c43e18`; a flag
+`PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false` permanece e E5 está ativo. Ver
+[diagnóstico I5](../ai/incremento-2.md#i5--valores-normalizados-com-evidência-ancorada),
+[deploy](../deploy.md#24-i5--evidência-semântica-e-release-de-homologação) e
+[ROADMAP](ROADMAP.md).

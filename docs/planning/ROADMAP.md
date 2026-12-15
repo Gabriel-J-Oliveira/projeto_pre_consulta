@@ -2316,3 +2316,48 @@ e com IA desligada. O estado detalhado está em
 [`docs/deploy.md`](../deploy.md#23-i4-e2e-e-avaliacao-do-adaptador-em-homologacao)
 e no [relatório I4](../reports/LUME_I4_2026-12-15.md). O banco compartilhado não
 recebeu a suíte automatizada e nenhuma mensagem WhatsApp real foi enviada.
+
+## 43. I5 — inteligência conversacional com evidência ancorada
+
+I5 altera o contrato do adapter: o modelo pode propor valor normalizado, mas
+cita literalmente uma ou mais falas fonte. Python valida campo permitido,
+existência exata da citação na mensagem identificada, suporte lexical
+conservador do valor e preservação de negação/incerteza. O contexto fica limitado
+às oito falas anteriores da mesma entrevista; não são enviados identificadores do
+paciente, consulta, clínica ou convite. Schema `json_schema` e `json_object` são
+opções configuráveis, mantendo o parser estrito e a validação no domínio.
+
+E3 continua sendo a autoridade de estado/cobertura; E5 continua decidindo
+respostas fora de roteiro, contradições e fallback. Nenhuma regra de triagem,
+diagnóstico ou tratamento foi incluída. A IA permanece desativada por padrão.
+
+O benchmark independente soma 61 casos fictícios em sete diálogos multiturno
+P1–P8 com respostas de acompanhamento e quatro guardas de segurança. O runner publica somente identificadores de
+fixture, nomes de campo, categorias seguras e métricas, sem texto de conversa.
+O formato externo OpenAI-compatible está pronto para comparação, mas nenhum
+endpoint/segredo foi fornecido e nenhum dado foi transmitido externamente.
+
+Qwen 3.5 9B Q4 em CPU-only não produziu proposta para o P2 alvo no timeout de
+20 segundos (runtime reportou 6,1 GB; houve cerca de 3,1 GiB livres após sua
+parada). Qwen 3.5 4B Q4 também excedeu 20 segundos no mesmo caso; o runtime
+reportou 3,1 GB e deixou cerca de 6,8 GiB livres após parada. O resultado anterior
+I4 do Qwen 9B foi 3/9 exatos e também não aprovou o modelo. Nenhum benchmark I5
+real completo foi executado com LLM: 9B consome a margem disponível da workstation, e nenhum nó Proxmox individual tem
+24 GiB para uma VM de 24–32 GiB. A VM AI atual tem cerca de 2,8 GiB. Não se
+solicitou nem aplicou expansão e produção permaneceu intacta.
+
+Estado: arquitetura de ancoragem implementada na branch
+`codex/i5-conversational-intelligence`, PR draft #26 empilhada sobre #25. O
+benchmark cobre 61 cenários; a regressão local passou com 483 testes e 23 skips.
+A CI PostgreSQL 17 + Redis aprovou o commit inicial `9c43e18` no run
+`49559247125`. Esse commit está implantado após CI no release isolado
+`/opt/preconsulta/releases/i5-9c43e18`, imagem
+`preconsulta-e2-app:i5-9c43e18`, somente `web` e `worker`, sem migration e com
+`PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`. O checkout sujo
+`/opt/preconsulta`, Evolution, sessão, dados e volumes foram preservados.
+
+Sem modelo aprovado: Qwen 3.5 9B e 4B excederam 20 s no P2 CPU-only; o 9B I4
+anterior obteve 3/9 exatos. Não houve execução completa dos 61 casos com LLM,
+nem benchmark externo. Próximo gate: infraestrutura de homologação com margem,
+execução dos 61 casos por candidato, revisão clínica/produto e autorização de
+uso de dados para qualquer endpoint externo. Manter E5 ativo e a IA desligada.
