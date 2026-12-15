@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from . import interview, conversational_ai
 from .answer_evaluation import DECLINE as DECLINE_ANSWERS, UNKNOWN as UNKNOWN_ANSWERS
-from .models import (Consultation, InterviewSession, PilotWhatsAppDeliveryAttempt,
+from .models import (Consultation, InterviewEvent, InterviewSession, PilotWhatsAppDeliveryAttempt,
                      Patient, PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOperationalEvent, PilotWhatsAppOutbound,
                      PilotWhatsAppQuarantinedEvent, PilotWhatsAppIdentityProof,
@@ -305,7 +305,10 @@ def _prompt_text(session, *, override=None):
             text = answer.get("text")
             if text:
                 lines.append(f"{key}: {text}")
-        lines.append(f"{prompt} Para confirmar esta versão, responda CONFIRMO {session.recap_version.upper()}.")
+        lines.append(
+            f"{prompt} Se estiver correto, responda CONFIRMO. "
+            "Para corrigir uma resposta, responda CORRIGIR P seguido do número da etapa (por exemplo, CORRIGIR P2)."
+        )
         return "\n".join(lines)[:3500]
     if index == 7:
         prompt += " Nesta etapa não envie arquivos pelo WhatsApp; informe apenas sua decisão."
@@ -1367,7 +1370,11 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
         # use this same authenticated event as interaction evidence.
         return
     if latest_prompt.state == "uncertain":
-        if reply.occurred_at < (latest_prompt.started_at or reply.occurred_at):
+        prompt_started_at = latest_prompt.started_at.replace(microsecond=0) if latest_prompt.started_at else None
+        if (prompt_started_at is not None and (
+                reply.occurred_at < prompt_started_at
+                or reply.recorded_at < latest_prompt.started_at
+        )):
             reply.state = "stale"
             reply.save(update_fields=["state"])
             return
@@ -1424,9 +1431,16 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
                 )
                 kind, override = "question", None
             else:
-                confirmation = re.fullmatch(r"CONFIRMO\s+([A-F0-9]{64})", text.strip(), re.I)
+                confirmation = re.fullmatch(r"CONFIRMO(?:\s+([A-F0-9]{64}))?", text.strip(), re.I)
                 expected = session.recap_version.upper() if session.recap_version else None
-                if confirmation is None or confirmation.group(1).upper() != expected:
+                recap_was_presented = InterviewEvent.objects.filter(
+                    session=session, question_id="P9", channel_outbound=latest_prompt,
+                    kind__in=("present", "prompt_interaction_observed"),
+                    data__recap_version=session.recap_version,
+                ).exists()
+                if (confirmation is None or expected is None
+                        or (confirmation.group(1) is not None and confirmation.group(1).upper() != expected)
+                        or latest_prompt.question_id != "P9" or not recap_was_presented):
                     reply.state = "recorded"
                     reply.save(update_fields=["state"])
                     return

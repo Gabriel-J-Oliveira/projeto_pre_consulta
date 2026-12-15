@@ -2186,3 +2186,73 @@ navegador e impressão PDF ainda dependem de login manual do médico; o dashboar
 página de login estão acessíveis em LAN conforme `docs/deploy.md` seção 21. Nenhum
 login foi automatizado e nenhuma mensagem foi enviada. Evolution e banco clínico
 não foram modificados.
+
+## 41. Consolidação overnight: P9, E5/I2 e Aurora Médica
+
+Branch de trabalho `codex/lume-overnight`, baseada no HEAD da I3.1
+`d809ffa80f8a2d8659f8dd673be724780d8c1505`. Esta entrega não cria migrações.
+
+P9 passa a apresentar uma confirmação simples (`CONFIRMO`) e uma instrução de
+correção por etapa, sem expor ao paciente o hash interno do resumo. O servidor
+associa a confirmação à versão atual e exige evidência persistida de que a
+recapitulação foi apresentada ou observada por resposta autenticada. Códigos de
+versão antigos só são aceitos quando coincidem exatamente com a versão atual.
+Para recibos incertos, uma resposta autenticada posterior pode demonstrar
+interação, sem falsificar o recibo de entrega. Como o timestamp do provedor tem
+precisão de segundos, a validação também compara o horário de recepção no
+servidor com o início exato da tentativa de envio; respostas recebidas antes da
+tentativa permanecem obsoletas mesmo dentro do mesmo segundo do timestamp do
+provedor.
+
+O E5/I2 agora compara esclarecimentos após normalização Unicode, caixa,
+espaçamento e pontuação final. Evidências literais já validadas na mesma etapa
+podem complementar uma resposta parcial posterior; contradições, tópicos fora do
+escopo e propostas sem evidência continuam sem avançar a máquina E3. O benchmark
+offline foi ampliado para incluir múltiplos turnos, repetição, contradição com
+evidência anterior e prompt injection. Os relatórios contêm somente IDs de
+fixture, classes, chaves de campos e tempos, sem texto de entrada/saída.
+
+Triagem dos modelos na workstation, com dados fictícios e o mesmo conjunto de
+30 casos (21 chamadas semânticas; P0/P9 e intenções determinísticas excluídas):
+
+- `qwen3.5:4b-q4_K_M`: 16/21 contratos válidos; fallback 23,8%; 11 classificações
+  exatas, 15 ações coincidentes, 6 conjuntos de chaves exatos e 13 respostas com
+  evidência literal. Houve avanço inesperado no caso de contradição `SEM-02`,
+  latência mediana 5,28 s / p95 14,42 s; caso natural P2 reconhecido. Reprovado
+  pelo avanço indevido.
+- `phi4-mini:3.8b-q4_K_M`: 15/21 contratos válidos; fallback 28,6%; 3
+  classificações exatas, 8 ações coincidentes, 11 conjuntos de chaves exatos e
+  zero avanço inesperado; latência mediana 1,41 s / p95 6,80 s. Não reconheceu o
+  caso natural P2. Reprovado por compreensão insuficiente.
+- `gemma3:4b`: 14/21 contratos válidos; fallback 33,3%; 3 classificações exatas,
+  6 ações coincidentes, 11 conjuntos de chaves exatos e 3 respostas com evidência
+  literal. Reconheceu o caso natural P2, mas teve dois avanços inesperados
+  (`SEM-18` e `I2-CONTRADICTION-P6-prior`); mediana 3,15 s / p95 11,80 s.
+  Reprovado pelo avanço indevido.
+
+Nenhum modelo foi aprovado e `PRECONSULTA_CONVERSATIONAL_AI_ENABLED` permanece
+`false`. A medição foi feita na workstation Windows, não na VM `preconsulta-ai`;
+não houve alteração de recursos do cluster nem transferência de conteúdo clínico
+real a um serviço externo. A IA segue opt-in e sujeita à validação literal,
+schema, versão da sessão e confirmação E3.
+
+A folha de estilo do workspace médico ajusta a ordem mobile para apresentar o
+conteúdo clínico principal antes da coluna auxiliar e evita que rótulos do estado
+quebrem palavra por palavra. Evidências visuais locais, geradas em cópia isolada
+com cadastro e conversa sintéticos, ficam em `artifacts/lume-overnight/` durante
+esta revisão; não são dados do ambiente compartilhado nem parte do deploy.
+
+Validação focal: 47 testes de E9, entrevista e adaptador passaram, com um teste
+PostgreSQL ignorado sob SQLite. A suíte completa passou: 462 testes, com 22
+casos PostgreSQL ignorados no ambiente SQLite. `manage.py check`,
+`makemigrations --check --dry-run` e `git diff --check` passaram. A CI PostgreSQL
+17 passou no run `49443461919` da PR #24. O commit
+`a6d37998a79d0211dfb954f21fb44bac0f501b35` está implantado na imagem
+`preconsulta-e2-app:overnight-a6d3799` em release isolado
+`/opt/preconsulta/releases/overnight-a6d3799`; somente web/worker foram
+atualizados. A migration 0024 já estava aplicada e não havia operações
+pendentes. As contagens 10 pacientes, 10 consultas, 3 entrevistas e 2 documentos
+permaneceram iguais. Evolution manteve o mesmo container e estado `open`; IA
+explicitamente `false`. O PR #24 continua draft, aberto e sem merge. Consulte o
+relatório `docs/reports/LUME_OVERNIGHT_2026-12-15.md` para resultados finais,
+limitações e roteiro de validação. Nenhum envio real foi feito.

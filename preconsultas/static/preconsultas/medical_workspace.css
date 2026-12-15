@@ -178,9 +178,14 @@ body.medical-workspace {
   .patient-heading { align-items: stretch; flex-direction: column; gap: 16px; padding-top: 0; }
   .patient-heading__title { align-items: flex-start; }
   .patient-monogram { width: 48px; height: 48px; flex: 0 0 48px; border-radius: 15px; }
-  .interview-state-card { min-width: 0; }
+  .interview-state-card { min-width: 0; display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; align-items: center; gap: 9px 10px; }
+  .interview-state-card > div { grid-column: 2; min-width: 0; }
+  .interview-state-card strong { overflow-wrap: normal; word-break: normal; }
+  .interview-state-card .preliminary-pill { grid-column: 3; grid-row: 1; }
+  .interview-state-card .print-button { grid-column: 2 / 4; grid-row: 2; justify-self: start; }
   .clinical-grid { grid-template-columns: 1fr; }
-  .clinical-aside { position: static; grid-row: 1; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .clinical-primary { grid-row: 1; }
+  .clinical-aside { position: static; grid-row: 2; grid-template-columns: repeat(2,minmax(0,1fr)); }
   .reason-banner { padding: 20px; }
   .clinical-card { padding: 18px 16px; border-radius: 14px; }
   .fact-grid, .field-list { grid-template-columns: 1fr; }

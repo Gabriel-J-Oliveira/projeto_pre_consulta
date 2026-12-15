@@ -40,9 +40,13 @@ timeout com resultado desconhecido não ocorre retry cego. A próxima pergunta s
 
 P0 exige `ACEITO <código>` ou `RECUSO <código>`. P1–P8 usam E5 e as regras de
 esclarecimento. `PARAR`/`PAUSAR` suspende; `CONTINUAR`/`RETOMAR` restaura o ponto.
-P9 envia recapitulação fiel das respostas registradas e exige
-`CONFIRMO <versão integral atual>`; `CORRIGIR P1`–`CORRIGIR P8` reabre o
-bloco escolhido. P7 informa que anexos não são recebidos nesta etapa. Os limites
+P9 envia recapitulação fiel das respostas registradas e aceita `CONFIRMO` simples
+quando o prompt da versão vigente foi apresentado. A versão continua vinculada
+no servidor ao outbound e ao evento de confirmação; o participante não precisa
+digitar hashes internos. A forma legada `CONFIRMO <versão>` permanece aceita
+somente quando a versão coincide. Uma resposta anterior ao prompt vigente é
+marcada obsoleta. `CORRIGIR P1`–`CORRIGIR P8` reabre apenas o bloco escolhido. P7
+informa que anexos não são recebidos nesta etapa. Os limites
 e formas exatas estão também em [FLOWS.md](FLOWS.md#9-entrevista-pelo-whatsapp--e9).
 
 ## Implantação futura

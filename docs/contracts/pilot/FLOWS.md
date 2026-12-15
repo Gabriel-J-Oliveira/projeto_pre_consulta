@@ -129,8 +129,10 @@ independente. As ações internas de convite e apresentação simulam recibos, e
 recapitulação gerada passa a aceitar confirmação depois da apresentação de P9.
 
 Para o ensaio, o médico atribuído registra a fala fictícia e informa o desfecho
-estruturado dos blocos intermediários. P0 e P9 exigem linguagem explícita e P9
-também exige a versão da recapitulação apresentada. Respostas conservam
+estruturado dos blocos intermediários. P0 e P9 exigem linguagem explícita. P9
+aceita `CONFIRMO` simples depois de apresentar a versão vigente; o servidor vincula
+a confirmação à recapitulação e ao outbound corrente. A forma legada com hash
+permanece validada contra essa versão. Respostas conservam
 referências a eventos privados. A recepção opera e consulta apenas metadados.
 E3 registra uma reserva de esclarecimento e o resultado simulado da tentativa.
 A etapa de avaliação pode ser marcada em curso ou com falha técnica, mantendo
@@ -198,9 +200,11 @@ Cada pergunta, esclarecimento, decisão e recapitulação tem intenção duráve
 saída e chave idempotente. A próxima pergunta só é apresentada ao motor após o
 recibo de aceitação do provedor. Falha de conexão antes do envio pode aguardar
 nova tentativa; timeout depois de possível envio fica `uncertain` e não é repetido
-automaticamente. A confirmação P9 contém a versão integral corrente da
-recapitulação; `CORRIGIR P1` a `CORRIGIR P8` reabre apenas o bloco indicado e
-invalida a recapitulação anterior. P7 registra apenas a decisão; arquivos e
+automaticamente. A confirmação P9 pode ser apenas `CONFIRMO`; o servidor vincula-a
+ao prompt e à versão corrente apresentados, rejeita respostas anteriores/obsoletas
+e mantém a forma legada com hash somente sob igualdade exata. `CORRIGIR P1` a
+`CORRIGIR P8` reabre apenas o bloco indicado e invalida a recapitulação anterior.
+P7 registra apenas a decisão; arquivos e
 anexos enviados pelo WhatsApp são ignorados nesta etapa e continuam no escopo E10.
 
 Entradas e respostas clínicas permanecem no histórico privado da entrevista,

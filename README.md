@@ -188,12 +188,11 @@ Pull Request para `main`, com CI aprovado e revisão do outro desenvolvedor. Con
 [`CONTRIBUTING.md`](CONTRIBUTING.md) para os padrões de branches, revisão e cuidados
 com dados e arquivos locais.
 
-## Aurora funcional
+## Aurora em homologação
 
-A integração funcional das telas aprovadas está em desenvolvimento na branch
-`feature/aurora-functional-integration`, baseada na E9 e ainda sem implantação no
-ambiente compartilhado. A Central, Agenda e Gestão de Pacientes reutilizam o app
-Django `preconsultas`; detalhes e limitações estão no
-[handoff técnico Aurora](docs/planning/aurora-functional-handoff.md), com o estado
-real e os testes no [ROADMAP](docs/planning/ROADMAP.md). A migração 0016 depende
-de E8/E9 integradas; não a aplique ao banco compartilhado antes da sequência de PRs.
+A Central da Recepção e a Aurora Médica estão implantadas no ambiente de homologação
+interno. A agenda médica abre o workspace autorizado; a recepção permanece isolada
+de conteúdo clínico. A operação está documentada em [docs/deploy.md](docs/deploy.md),
+e o estado das PRs empilhadas, testes e limites validados está em
+[docs/planning/ROADMAP.md](docs/planning/ROADMAP.md). A implantação é uma release de
+homologação derivada da cadeia de PRs, não uma integração em `main`.

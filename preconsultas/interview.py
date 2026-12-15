@@ -280,13 +280,17 @@ def record_prompt_interaction_from_reply(session_id, *, actor, expected_revision
     _require(channel_outbound.invite.session_id == session.pk
              and channel_incoming.invite_id == channel_outbound.invite_id, "invalid_input")
     _require(channel_outbound.state == "uncertain" and channel_outbound.started_at is not None
-             and channel_incoming.occurred_at >= channel_outbound.started_at, "invalid_input")
+             and channel_incoming.occurred_at >= channel_outbound.started_at.replace(microsecond=0)
+             and channel_incoming.recorded_at >= channel_outbound.started_at, "invalid_input")
     _require(session.state in {"in_progress", "awaiting_confirmation"}
              and session.current_question == channel_outbound.question_id
              and session.question_state == "not_presented", "stale_revision")
     session.question_state = "awaiting_answer"
+    interaction_data = {"provider_receipt": "uncertain", "evidence": "authenticated_reply_after_send_attempt"}
+    if session.current_question == "P9":
+        interaction_data["recap_version"] = session.recap_version
     _event(session, None, "prompt_interaction_observed", question_id=session.current_question,
-           data={"provider_receipt": "uncertain", "evidence": "authenticated_reply_after_send_attempt"},
+           data=interaction_data,
            origin="whatsapp_evolution", channel_incoming=channel_incoming,
            channel_outbound=channel_outbound)
     return _finish(session)
@@ -441,14 +445,18 @@ def _partial_evidence(session):
     ).order_by("-pk").first()
 
 
+def _normalize_clarification(value):
+    return " ".join(unicodedata.normalize("NFKC", value).casefold().split()).rstrip(".!?")
+
+
 def _distinct_clarification(session, definition, result, previous, fields):
     """Avoid repeating the same prompt; ask about only the still-missing facts."""
-    prior = [item.get("prompt", "").strip().casefold() for item in session.events.filter(
+    prior = [_normalize_clarification(item.get("prompt", "")) for item in session.events.filter(
         kind="response_evaluated", question_id=session.current_question,
     ).values_list("data", flat=True) if item.get("prompt")]
-    prior.append(definition["prompt"].strip().casefold())
+    prior.append(_normalize_clarification(definition["prompt"]))
     current = (result.clarification or "").strip()
-    if current and current.casefold() not in prior:
+    if current and _normalize_clarification(current) not in prior:
         return result
     required = set(definition["required_fields"])
     missing = required - set(previous | fields)
@@ -466,7 +474,7 @@ def _distinct_clarification(session, definition, result, previous, fields):
                   "additional_information": "outra informação que queira registrar"}
         detail = ", ".join(labels.get(name, "a informação solicitada") for name in sorted(missing))
         prompt = f"Não consegui identificar {detail}. Pode explicar com outras palavras?"
-    if prompt.casefold() in prior:
+    if _normalize_clarification(prompt) in prior:
         prompt = "Para eu registrar sua resposta com clareza, pode explicar esse ponto de outra forma?"
     return type(result)(result.classification, result.intent, result.fields, result.routine_visit, prompt)
 
