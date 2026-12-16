@@ -1459,7 +1459,7 @@ convite. Ele é dry-run por padrão e exige um usuário ativo autorizado à cons
 cd /opt/preconsulta/releases/<release-atual>
 docker compose \
   --env-file /opt/preconsulta/.env.e2.local \
-  -f compose.e2.yaml -f compose.e4.yaml -f compose-i6-image.yaml \
+  -f compose.e2.yaml -f compose.e4.yaml -f compose-i61-image.yaml \
   -f compose-lume-homologation.yaml \
   exec web python manage.py cancel_pilot_interview 3 --actor recepcao.demo
 ```
@@ -1471,7 +1471,7 @@ confirme a revisão exibida e o mesmo ID explicitamente:
 ```sh
 docker compose \
   --env-file /opt/preconsulta/.env.e2.local \
-  -f compose.e2.yaml -f compose.e4.yaml -f compose-i6-image.yaml \
+  -f compose.e2.yaml -f compose.e4.yaml -f compose-i61-image.yaml \
   -f compose-lume-homologation.yaml \
   exec web python manage.py cancel_pilot_interview 3 \
   --actor recepcao.demo --execute --confirm-session-id 3 \
