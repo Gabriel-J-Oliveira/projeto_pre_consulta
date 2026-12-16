@@ -2635,24 +2635,38 @@ do clique da recepção na recuperação, não por deploy, polling ou abertura d
 tela. O recibo original permanece incerto mesmo se uma interação posterior
 demonstrar que o participante recebeu algo.
 
-Neste checkpoint local, as regressões focadas passaram em SQLite temporário,
-incluindo `CONFIRMO` P0 após convite incerto, recusa P0, rejeição de sessões
-ambíguas, ação CSRF da recepção que reutiliza vínculo do mesmo paciente,
-reprocessamento de `CONFIRMO` preservado sem código, idempotência e bloqueio em
-produção. A suíte PostgreSQL 17/Redis, a regressão E4/E9/I4 e o E2E completo
-ainda precisam ser executados na validação final; esta alteração não cria
-migration. O teste de apresentação operacional mantém a tentativa de envio
-original como incerta e relata separadamente a resposta autenticada posterior.
+As regressões focadas passaram em SQLite temporário, incluindo `CONFIRMO` P0
+após convite incerto, recusa P0, rejeição de sessões ambíguas, ação CSRF da
+recepção que reutiliza vínculo do mesmo paciente, reprocessamento do evento
+preservado sem código, idempotência e bloqueio em produção. A CI real PostgreSQL
+17/Redis passou no run
+[49860035594](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49860035594):
+checks, migrations, `load_demo` duas vezes, três repetições do E2E I4 e suíte
+Django. Não foi criada migration.
 
-O ambiente compartilhado ainda não foi atualizado neste incremento. A próxima
-etapa é concluir a regressão, publicar os commits autorizados nesta PR #29,
-aguardar CI real, então criar release isolado e acrescentar somente ao overlay
-local `PILOT_WA_TEST_IDENTITY_LINK_ENABLED=true` e a allowlist do paciente
-demonstrativo verificado. Não usar o checkout sujo, reiniciar Evolution, alterar
-volume/banco nem disparar convite. Depois do deploy, a recepção vinculada deverá
-abrir Central → **Corrigir vínculo e continuar** para o evento preservado; essa
-confirmação reprocessa o ACEITO e pode disparar P1. Se não houver sessão de
-recepção autenticada disponível, parar nessa ação humana, sem impersonar usuário.
-Após o primeiro aceite, a sessão antiga P2 do mesmo participante não será
-cancelada nesta entrega; respostas livres sem código poderão ser ambíguas se
-mais de uma entrevista permanecer ativa e exigirão decisão operacional explícita.
+O commit `d17ca2218ee4ae47f82a76385949d4e9ad630ecb` foi implantado em release
+isolado `/opt/preconsulta/releases/i62-d17ca22`, imagem
+`preconsulta-e2-app:i62-d17ca22`. Somente `web` e `worker` foram recriados.
+O checkout sujo `/opt/preconsulta`, os bancos, volumes, document-worker e
+Evolution foram preservados; a Evolution manteve o mesmo container e estado
+saudável. `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false` permanece nos dois
+serviços. Após a implantação, Django check e drift passaram. O banco mantém 11
+consultas, 4 entrevistas e 2 documentos.
+
+Uma consulta read-only com o serviço de listagem da aplicação encontrou um
+único evento recente elegível para a recepção `recepcao.demo`; o evento continua
+pendente, o convite continua `uncertain`, a sessão está em P0 e não há mensagem
+P1 na outbox. A apresentação da Central não alterou nada. O túnel local
+`http://127.0.0.1:18000` respondeu HTTP 200. Falta a ação explícita de um
+operador de recepção autenticado em Central → **Corrigir vínculo e continuar**.
+Esse POST revalida os limites, cria/reutiliza o vínculo auditável e reprocessa
+o evento original pelo inbox/Celery/E3; só então P1 poderá ser enfileirada e
+enviada como consequência do aceite. Nenhum convite foi reenviado, nenhum
+estado foi editado diretamente e nenhuma mensagem foi enviada no deploy.
+
+A recuperação é restrita à homologação, ao paciente demonstrativo explicitamente
+allowlisted e à consulta com autorização de contato. Ela não comprova identidade
+para uso clínico real. Depois do aceite, a entrevista antiga P2 do mesmo
+participante continua preservada; respostas livres sem código podem ser
+ambíguas se mais de uma sessão permanecer ativa e exigem decisão operacional
+explícita.

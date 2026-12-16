@@ -1557,3 +1557,31 @@ Para reverter o opt-in, retire o overlay da composição e recrie apenas `web` e
 `worker`, confirmando `PRECONSULTA_DEPLOYMENT_ENV=production` e
 `PILOT_WA_TEST_AUTOMATION_ENABLED=false`. Não atualize a Evolution, banco,
 Redis, volumes nem worker documental para essa alteração.
+
+### I6.2 — release e estado da recuperação do aceite (16/12/2026)
+
+O commit `d17ca2218ee4ae47f82a76385949d4e9ad630ecb` passou na CI PostgreSQL
+17/Redis, run
+[49860035594](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49860035594),
+e foi construído como `preconsulta-e2-app:i62-d17ca22` no release isolado
+`/opt/preconsulta/releases/i62-d17ca22`. O overlay local de homologação limita
+a funcionalidade ao paciente demonstrativo autorizado e mantém a IA desligada.
+Somente `web` e `worker` foram recriados. Não houve migration; a mais recente
+continua sendo `0024_pilotwhatsappoperationalevent_outbound`. O checkout sujo,
+PostgreSQL, Redis, worker documental, Evolution, sessão, webhook e volumes foram
+preservados.
+
+Pós-deploy: `manage.py check`, `makemigrations --check --dry-run`, health checks
+e login HTTP passaram. `web` e `worker` usam a imagem I6.2 e estão saudáveis;
+Evolution permanece saudável no mesmo container. O banco conservou 11 consultas,
+4 entrevistas e 2 documentos. A consulta demonstrativa alvo continua com a
+entrevista em P0, convite `uncertain`, autorização de contato válida e nenhum
+outbound P1. O serviço de listagem encontrou exatamente um evento recente
+pendente elegível para `recepcao.demo` sem exibir identificadores de remetente.
+
+A recuperação não é automática. Um operador da recepção deve abrir a Central,
+revisar o paciente e a consulta demonstrativa exibidos, e confirmar uma vez
+**Corrigir vínculo e continuar**. O POST revalida clínica, consulta, evento,
+allowlist, autorização, destinatário, prazo e conflitos; grava auditoria e
+reprocessa o evento preservado por inbox/Celery/E3. Só essa confirmação pode
+iniciar o envio de P1. Nenhum convite ou mensagem foi enviado durante o release.
