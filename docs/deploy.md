@@ -1646,7 +1646,9 @@ Central da Recepção, Novo Agendamento, Gestão de Pacientes, Acompanhamento
 Operacional, Dashboard Médico e Workspace Médico. As páginas são HTML
 autocontido, servidas por uma allowlist em `/demo/prototipo/<slug>/`; CSS,
 JavaScript, fontes e ilustrações embutidos permanecem nos arquivos originais.
-Testes SHA-256 impedem alterações visuais acidentais. A lista de versões e
+Testes SHA-256 impedem alterações visuais acidentais. `.gitattributes` desativa
+normalização de fim de linha para esses HTMLs; preserve essa regra para que o
+hash seja idêntico no Windows e no runner Linux. A lista de versões e
 proveniência está em `preconsultas/aurora_original/README.md`.
 
 O portal pede login interno. Os protótipos usam conteúdo fictício e interações
@@ -1668,3 +1670,10 @@ Groq, o gate e a allowlist do worker permanecem independentes e não devem ser
 alterados para exibir o portal. Verifique `/demo/` após login, a ausência de
 mensagens automáticas e o acesso médico pelo workspace autorizado. O release
 atual e seus hashes/capturas são registrados no ROADMAP.
+
+No release de demonstração `aurora-original-70748b5`, a imagem versionada foi
+aplicada somente ao serviço `web`, sem dependências e sem migrations. Worker,
+worker documental, Evolution, PostgreSQL e Redis permaneceram nos containers e
+imagens existentes. A configuração privada do web aponta para uma consulta
+demonstrativa e continua sujeita à autorização médica; não copie esse
+identificador para fixtures ou para a configuração de produção.

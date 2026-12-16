@@ -2750,4 +2750,21 @@ testes focados, e Playwright autenticado desktop/mobile passaram; seis páginas
 retornaram HTTP 200, sem erro de console, falha de rede ou requisição a serviço
 externo. Capturas fictícias foram geradas em `artifacts/aurora-original-*` e
 comparadas em viewport responsivo. CI PostgreSQL 17 e implantação em release
-isolado ainda pendentes neste registro; nenhum merge foi feito.
+isolado foram concluídos após corrigir a normalização de finais de linha no Git.
+A branch é `codex/aurora-original-demo`; commit funcional implantado
+`70748b51793b702014a3e8b264f89263cfe13e9b`; PR #30 continua draft e aberto, sem
+merge. CI PostgreSQL 17/Redis passou no run
+`49913121357` (2m17s), incluindo migrações, carga fictícia idempotente,
+regressão E2E I4 e suíte Django.
+
+Homologação: release isolado `/opt/preconsulta/releases/aurora-original-70748b5`,
+imagem `preconsulta-e2-app:aurora-70748b5` (`sha256:5aed1b5991437ff2cdaafebc54a1ec8aa7c0475c1d9183949172a93f3a7e7ea1`).
+Somente `web` foi recriado; worker, worker documental, Evolution, PostgreSQL,
+Redis, volumes e pareamento foram preservados. Não houve migration pendente.
+Antes e depois da atualização, o banco manteve 11 consultas, 4 entrevistas e 2
+documentos. A consulta demonstrativa configurada existe e permanece acessível
+somente ao médico vinculado. O portal responde pelo túnel em
+`http://127.0.0.1:18000/demo/` e exige login. A tela de login respondeu HTTP 200;
+sem autenticação, `/demo/` redireciona para o login. A avaliação autenticada
+visual já havia passado com Playwright local, desktop e mobile. O túnel SSH
+permaneceu ativo; nenhum WhatsApp foi enviado e nenhum merge foi feito.
