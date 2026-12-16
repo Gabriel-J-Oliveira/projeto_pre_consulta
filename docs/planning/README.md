@@ -779,9 +779,14 @@ e [procedimento de validação](../deploy.md#13-validação-do-motor-da-entrevis
 
 A instância dedicada EvolutionAPI 2.3.7 recebe uma configuração de webhook
 com chave própria e endpoint na rede isolada. O adaptador aceita um único
-convite por sessão e somente respostas explícitas com o código daquela
-sessão vindas do número autorizado. A caixa de entrada registra a resposta
-normalizada e elimina duplicidades antes de responder ao provedor.
+convite por sessão. Convites novos orientam o participante a responder
+`CONFIRMO` ou `RECUSO`, sem código visível. A entrada sem código só pode ser
+associada quando o remetente corresponde exatamente ao destino e há uma única
+sessão elegível na instância. `CONFIRMO` em P0 e P9 é diferenciado pelo estado e
+pela pergunta corrente; código em convites legados continua aceito. Resposta
+antiga, sessão cancelada e correspondência ambígua não avançam o motor. A caixa
+de entrada registra a resposta normalizada e elimina duplicidades antes de
+processá-la.
 
 O Celery consulta o PostgreSQL para localizar os trabalhos pendentes.
 O estado do envio é reservado antes da chamada externa. Repetições cabem
@@ -790,6 +795,14 @@ O comprovante de aceite pelo provedor permite ao motor passar para
 aguardando aceite. A decisão P0 usa a resposta persistida como evidência.
 Após aceite, P1 fica pronta para apresentação. A E4 não interpreta conteúdo
 livre nem envia perguntas seguintes. [Guia de teste](../deploy.md#14-piloto-whatsapp--e4).
+
+A recuperação operacional de um ACEITO autenticado em quarentena, quando o PN
+não pode ser associado automaticamente, é um atalho exclusivamente de
+homologação. Exige allowlist explícita do cadastro fictício, autorização de
+contato para a consulta, recepção vinculada à clínica e ação auditada na Central.
+O procedimento não prova identidade clínica; não faz aproximação nem altera o
+PN recebido. O reprocessamento segue o inbox, worker e E3 normais. Detalhes e
+encerramento do opt-in ficam em [deploy](../deploy.md).
 
 
 ## 25. Avaliação local da entrevista — E5

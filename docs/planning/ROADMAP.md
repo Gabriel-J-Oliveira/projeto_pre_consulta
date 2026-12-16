@@ -2601,3 +2601,58 @@ O fechamento do incremento depende de testes PostgreSQL 17/Redis, regressão E4,
 E9, I4/P9/E8, CI verde no HEAD publicado e verificação do release isolado no
 cluster experimental. Não acessar infraestrutura de produção da Controlsul; não
 fazer merge automático.
+
+## 48. I6.2 — aceite WhatsApp sem código e recuperação da quarentena (16/12/2026)
+
+O trabalho continua na branch existente `codex/i6-pilot-consolidation`, PR #29,
+sem criar PR nova ou integrar branches. A auditoria do atendimento de
+homologação encontrou convite com resultado do provedor `uncertain`, evento
+`MESSAGES_UPSERT` autenticado preservado na quarentena, remetente sem PN exato
+para o telefone canônico, nenhum registro no inbox, nenhuma execução Celery do
+aceite e sessão corrente ainda em P0. Portanto ainda não havia consentimento
+aplicado nem pergunta P1; o aviso de envio refletia o recibo incerto, não uma
+falha do webhook ou do worker.
+
+A associação automática legada não resolveu o evento porque a notificação
+continha mais de um identificador PN e o algoritmo exige uma identidade única;
+além disso, o caminho antigo encerrava a análise ao encontrar vínculo
+preexistente, mesmo quando era do paciente correto. A nova recuperação não usa
+heurística: a ação na Central exige homologação explicitamente habilitada,
+allowlist do cadastro fictício, autorização de contato dessa consulta,
+atendente de recepção da clínica, evento pendente/recente, convite e timestamp
+compatíveis e ausência de vínculo conflitante. Reutiliza vínculos exatos do
+mesmo paciente, grava auditoria, reprocessa o evento original e deixa a transição
+P0 e a fila P1 para os serviços normais.
+
+Convites novos passam a dizer apenas que o participante pode responder
+`CONFIRMO` ou `RECUSO`; o código interno permanece para convites legados, mas
+não é mostrado. A decisão sem código só é roteada a uma única sessão elegível
+para o destino exato. P0 e P9 usam estado/pergunta corrente distintos. Eventos
+antigos, duplicados, sessões canceladas ou sessões simultâneas não podem ser
+escolhidos por aproximação. A CI E2E existente cobre P9 sem código e os novos
+testes focados cobrem P0; o envio P1 ocorre somente como consequência explícita
+do clique da recepção na recuperação, não por deploy, polling ou abertura da
+tela. O recibo original permanece incerto mesmo se uma interação posterior
+demonstrar que o participante recebeu algo.
+
+Neste checkpoint local, as regressões focadas passaram em SQLite temporário,
+incluindo `CONFIRMO` P0 após convite incerto, recusa P0, rejeição de sessões
+ambíguas, ação CSRF da recepção que reutiliza vínculo do mesmo paciente,
+reprocessamento de `CONFIRMO` preservado sem código, idempotência e bloqueio em
+produção. A suíte PostgreSQL 17/Redis, a regressão E4/E9/I4 e o E2E completo
+ainda precisam ser executados na validação final; esta alteração não cria
+migration. O teste de apresentação operacional mantém a tentativa de envio
+original como incerta e relata separadamente a resposta autenticada posterior.
+
+O ambiente compartilhado ainda não foi atualizado neste incremento. A próxima
+etapa é concluir a regressão, publicar os commits autorizados nesta PR #29,
+aguardar CI real, então criar release isolado e acrescentar somente ao overlay
+local `PILOT_WA_TEST_IDENTITY_LINK_ENABLED=true` e a allowlist do paciente
+demonstrativo verificado. Não usar o checkout sujo, reiniciar Evolution, alterar
+volume/banco nem disparar convite. Depois do deploy, a recepção vinculada deverá
+abrir Central → **Corrigir vínculo e continuar** para o evento preservado; essa
+confirmação reprocessa o ACEITO e pode disparar P1. Se não houver sessão de
+recepção autenticada disponível, parar nessa ação humana, sem impersonar usuário.
+Após o primeiro aceite, a sessão antiga P2 do mesmo participante não será
+cancelada nesta entrega; respostas livres sem código poderão ser ambíguas se
+mais de uma entrevista permanecer ativa e exigirão decisão operacional explícita.

@@ -8,7 +8,7 @@
   const csrf = document.querySelector('input[name=csrfmiddlewaretoken]')?.value || '';
   const challengeInMemory = new Map();
   const listUrl = '/recepcao/api/whatsapp/verificacoes-identidade/';
-  const testListUrl = '/recepcao/api/whatsapp/vinculos-identidade-teste/';
+  const testListUrl = '/recepcao/api/whatsapp/aceites-homologacao/';
   let refreshTimer;
   let testRefreshTimer;
 
@@ -70,9 +70,9 @@
     if (item.result === 'reprocessed') {
       const stage = item.current_stage === 'P1' ? 'P1 iniciada' : (item.interview_state || 'aguardando worker');
       const delivery = ({pending:'na fila', sending:'sendo enviada', accepted:'aceita pelo provedor', uncertain:'resultado incerto', failed:'falhou'})[item.first_question_delivery] || 'ainda não enfileirada';
-      return `<article class="identity-item"><div class="identity-person"><div><h3>Evento ${esc(item.correlation)}</h3><p>${esc(item.patient_name)} · ${esc(item.clinic_name)}</p><small>Inbox: ${esc(item.inbox_state || 'registrado')}</small></div></div><div class="identity-content"><div class="identity-outcome"><strong>Evento original reprocessado</strong><p>Entrevista: ${esc(stage)} · primeira pergunta: ${esc(delivery)}.</p></div></div></article>`;
+      return `<article class="identity-item"><div class="identity-person"><div><h3>Evento ${esc(item.correlation)}</h3><p>${esc(item.patient_name)} · ${esc(item.masked_phone)} · ${esc(item.clinic_name)}</p><small>Consulta ${Number(item.consultation)} · recebido ${esc(time)} · inbox ${esc(item.inbox_state || 'registrado')}</small></div></div><div class="identity-content"><div class="identity-outcome"><strong>Resposta preservada reprocessada</strong><p>Entrevista: ${esc(stage)} · P1: ${esc(delivery)}. Aceita pelo provedor não significa entregue ou lida.</p></div></div></article>`;
     }
-    return `<article class="identity-item"><div class="identity-person"><div><h3>Evento ${esc(item.correlation)}</h3><p>${esc(item.clinic_name)} · recebido ${esc(time)}</p><small>PN recebido: ${esc(item.pn_digits)} dígitos; nenhuma alteração automática será feita.</small></div></div><div class="identity-content"><form class="test-identity-link-form" data-event="${Number(item.event)}" data-clinic="${Number(item.clinic)}"><div class="identity-step"><strong>Paciente fictício para associação</strong><label>Selecione o cadastro controlado<select name="patient_id" required><option value="${Number(item.patient)}">${esc(item.patient_name)} · ${esc(item.masked_phone)} · consulta demonstrativa</option></select></label><p>A associação ficará restrita a esta instância e clínica.</p><label class="identity-confirm"><input type="checkbox" name="confirm_fictitious_record" required> Confirmo que este cadastro é fictício e está sob meu controle para o piloto de testes.</label><label>Justificativa do vínculo de teste<textarea name="justification" required minlength="12" maxlength="500" rows="3" placeholder="Descreva por que este vínculo pertence ao cenário fictício controlado"></textarea></label><p class="identity-hint">A operação registra seu usuário e horário, vincula exatamente o PN preservado e reprocessa o evento. Isso pode registrar ACEITO e enfileirar a pergunta P1 para o número cadastrado.</p><button class="primary" type="submit">Vincular identidade e reprocessar</button><span class="identity-error" role="alert"></span></div></form></div></article>`;
+    return `<article class="identity-item"><div class="identity-person"><div><h3>Resposta pendente · ${esc(item.correlation)}</h3><p>${esc(item.patient_name)} · ${esc(item.masked_phone)} · ${esc(item.clinic_name)}</p><small>Consulta ${Number(item.consultation)} · recebida ${esc(time)}</small></div></div><div class="identity-content"><form class="test-identity-link-form" data-event="${Number(item.event)}"><div class="identity-step"><p>O remetente será associado exatamente como recebido ao cadastro permitido deste piloto. A ação fica registrada para seu usuário e pode aplicar o consentimento e enviar a primeira pergunta ao número mascarado.</p><button class="primary" type="submit">Corrigir vínculo e continuar</button><span class="identity-error" role="alert"></span></div></form></div></article>`;
   }
 
   async function loadTest() {
@@ -81,8 +81,12 @@
       const data = await request(testListUrl);
       $('#wa-test-identity-items', testCard).innerHTML = (data.events || []).map(testEventCard).join('');
       testCard.hidden = !data.events?.length && !$('#wa-test-identity-result', testCard).textContent;
-      if (data.events?.some(item => item.result !== 'reprocessed')) clearTimeout(testRefreshTimer);
-      else testRefreshTimer = setTimeout(loadTest, 8000);
+      clearTimeout(testRefreshTimer);
+      const waiting = (data.events || []).some(item => item.result === 'pending'
+        || (item.result === 'reprocessed' && item.current_stage !== 'P1'
+            && !['declined','cancelled','completed'].includes(item.interview_state))
+        || ['pending','sending'].includes(item.first_question_delivery));
+      if (waiting) testRefreshTimer = setTimeout(loadTest, 5000);
     } catch {
       testCard.hidden = true;
       clearTimeout(testRefreshTimer);
@@ -166,16 +170,12 @@
       button.disabled = true;
       errorNode.textContent = '';
       try {
-        const result = await request('/recepcao/api/whatsapp/vinculos-identidade-teste/salvar/', {
-          method:'POST', body:JSON.stringify({
-            event:Number(form.dataset.event), patient:Number(form.elements.patient_id.value), clinic:Number(form.dataset.clinic),
-            confirm_fictitious_record:form.elements.confirm_fictitious_record.checked,
-            justification:form.elements.justification.value.trim(),
-          }),
+        const result = await request('/recepcao/api/whatsapp/aceites-homologacao/continuar/', {
+          method:'POST', body:JSON.stringify({event:Number(form.dataset.event), confirm:true}),
         });
         $('#wa-test-identity-result', testCard).textContent = result.status === 'recorded'
-          ? 'Vínculo de teste auditado. O evento original entrou no inbox e será processado pelo Celery; acompanhe a atualização abaixo.'
-          : 'O evento já estava registrado no inbox. Acompanhe o estado da entrevista abaixo.';
+          ? 'Vínculo operacional registrado. A resposta original foi reprocessada; aguardando o Celery e o estado da P1.'
+          : 'A resposta original já foi reprocessada. Acompanhe o envio da P1 abaixo.';
         await loadTest();
       } catch (error) {
         errorNode.textContent = `Não foi possível vincular: ${error.message}`;

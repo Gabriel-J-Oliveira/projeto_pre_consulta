@@ -1504,10 +1504,14 @@ services:
     environment:
       PRECONSULTA_DEPLOYMENT_ENV: homologation
       PILOT_WA_TEST_AUTOMATION_ENABLED: "true"
+      PILOT_WA_TEST_IDENTITY_LINK_ENABLED: "true"
+      PILOT_WA_TEST_ALLOWED_PATIENT_IDS: "<id-ficticio-explicitamente-autorizado>"
   worker:
     environment:
       PRECONSULTA_DEPLOYMENT_ENV: homologation
       PILOT_WA_TEST_AUTOMATION_ENABLED: "true"
+      PILOT_WA_TEST_IDENTITY_LINK_ENABLED: "true"
+      PILOT_WA_TEST_ALLOWED_PATIENT_IDS: "<id-ficticio-explicitamente-autorizado>"
 ```
 
 Inclua esse overlay depois dos Compose base/E4/imagem em cada comando `docker
@@ -1518,6 +1522,36 @@ ou em envio. Mesmo com o gate ligado, um novo convite depende do checkbox de
 autorização explícita no agendamento; salvar paciente, consulta sem checkbox ou
 editar/reagendar não deve dispará-lo. A flag não cria agendamentos nem enfileira
 mensagens retroativamente.
+
+`PILOT_WA_TEST_IDENTITY_LINK_ENABLED=true` e
+`PILOT_WA_TEST_ALLOWED_PATIENT_IDS` também são necessários para a ação
+**Corrigir vínculo e continuar** na Central da Recepção. Configure um ID local
+de paciente demonstrativo permitido no overlay do release; não copie IDs ou
+telefones pessoais para este arquivo versionado. A ação só lista evento recente
+e pendente cujo convite, clínica, paciente e autorização de contato coincidam,
+e bloqueia produção por padrão. Um clique autenticado pela recepção registra o
+operador, cria/reutiliza o vínculo exato recebido e reprocessa o próprio evento.
+O consentimento é aplicado pelo inbox/Celery/E3; se for `CONFIRMO` em P0, o
+worker prepara e envia P1 como consequência explícita do clique. Isso não é
+prova de identidade para uso clínico nem confirmação de entrega/leitura.
+Nenhuma consulta de estado ou carregamento da tela envia mensagem.
+
+O endpoint de listagem é somente leitura e sanitizado. O POST tem CSRF, aceita
+somente o identificador do evento pendente e confirmação literal `true`,
+revalida allowlist, telefone cadastrado versus convite, clínica, horário,
+estado e identidade conflitante, e é idempotente: evento processado não pode
+ser repetido. O vínculo existente para o mesmo paciente é reutilizado; vínculo
+para outro paciente bloqueia a operação. A implementação não completa nem
+remove dígitos e não modifica recibos de envio.
+
+Convites novos mostram a mensagem simples `CONFIRMO`/`RECUSO`. O token antigo
+segue armazenado para compatibilidade, mas não aparece no texto enviado. Uma
+resposta sem código só é encaminhada se houver uma única sessão elegível para o
+destinatário exato: P0 exige sessão criada/aguardando aceite e P9 exige
+`CONFIRMO` com a sessão aguardando a recapitulação P9. Eventos anteriores ao
+convite, duplicados ou com sessões simultâneas não são atribuídos por tentativa.
+Mensagens livres sem um identificador de sessão continuam ambíguas quando mais
+de uma entrevista da instância para o mesmo destino estiver ativa.
 
 Para reverter o opt-in, retire o overlay da composição e recrie apenas `web` e
 `worker`, confirmando `PRECONSULTA_DEPLOYMENT_ENV=production` e

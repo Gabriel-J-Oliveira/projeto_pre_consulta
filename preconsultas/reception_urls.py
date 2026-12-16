@@ -36,4 +36,10 @@ urlpatterns = [
     path("api/whatsapp/vinculos-identidade-teste/salvar/",
          whatsapp_views.link_test_whatsapp_identity,
          name="whatsapp_test_identity_link"),
+    path("api/whatsapp/aceites-homologacao/",
+         whatsapp_views.whatsapp_homologation_acceptance_operations,
+         name="whatsapp_homologation_acceptance_operations"),
+    path("api/whatsapp/aceites-homologacao/continuar/",
+         whatsapp_views.continue_homologation_acceptance,
+         name="whatsapp_homologation_acceptance_continue"),
 ]
