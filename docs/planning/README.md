@@ -159,6 +159,10 @@ Rotas principais, relativas à URL da instância:
 - `/medico/pre-consultas/demo/`: caso-base pronto.
 - `/medico/pre-consultas/<slug>/`: consulta atribuída e autorizada.
 - `/recepcao/pre-consultas/`: lista operacional e formulário lateral de cadastro.
+- `/demo/`: portal autenticado de demonstração que serve cópias exatas dos seis
+  protótipos originais Astra; interações simuladas ficam no navegador e não
+  gravam no banco. O cartão opcional da entrevista é somente leitura e só aparece
+  para o médico autorizado pela consulta configurada.
 - `/admin/`: gestão técnica restrita.
 
 As telas médicas oferecem visualização de síntese/fontes e registro de notas,

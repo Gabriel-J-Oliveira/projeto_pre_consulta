@@ -26,6 +26,7 @@ Referências oficiais da trilha Pré-IA:
 - [Ensaio de modelo local — E6](docs/deploy.md#16-ensaio-local-de-modelo--e6).
 - [Processamento de documentos fictícios — E7](docs/deploy.md#17-processamento-local-de-documentos--e7).
 - [Publicação versionada e revisão médica — E8](docs/planning/README.md#29-e8--publicação-versionada-e-revisão-médica) e [validação operacional](docs/deploy.md#18-publicação-e-revisão-médica--e8).
+- [Portal de demonstração Aurora original — `/demo/`](docs/deploy.md#23-portal-de-demonstração-aurora-original).
 
 PR 00 é preparação documental. A cadeia empilhada PRs 01–06 implementa partes
 simuladas da trilha, ainda em revisão, sem merge ou IA/WhatsApp reais. Contrato

@@ -1,0 +1,80 @@
+{% load static %}
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aurora · Demonstração Lume Saúde</title>
+  <style>
+    :root{color-scheme:light;--ink:#153e36;--muted:#5e716b;--green:#087565;--line:#d9e5df;--paper:#fffefa;--canvas:#f4f7f3}
+    *{box-sizing:border-box}body{margin:0;background:var(--canvas);color:var(--ink);font:15px/1.5 Inter,Arial,sans-serif}
+    header{background:var(--paper);border-bottom:1px solid var(--line);padding:12px clamp(14px,3vw,36px);display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+    .brand{font-size:17px;font-weight:700;white-space:nowrap}.brand b{color:var(--green)}nav{display:flex;gap:6px;overflow:auto;flex:1}
+    nav button,a{font:inherit}nav button{border:1px solid transparent;background:transparent;border-radius:9px;padding:9px 12px;color:var(--ink);cursor:pointer;white-space:nowrap}
+    nav button[aria-selected=true]{background:#e7f2ed;border-color:#c9e2d8;color:#075b4d;font-weight:650}nav button:focus-visible,a:focus-visible{outline:3px solid #72bca7;outline-offset:2px}
+    .doctor-link{border:1px solid var(--line);border-radius:9px;padding:8px 12px;text-decoration:none;color:var(--green);white-space:nowrap}
+    .notice{padding:10px clamp(14px,3vw,36px);font-size:13px;color:var(--muted);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+    .live{margin:0 clamp(12px,2vw,24px) 12px;padding:12px 16px;border:1px solid #b9d9cc;border-radius:12px;background:#e8f4ee;display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap}
+    .live h2{font-size:14px;margin:0 0 2px}.live p{margin:0;color:#45665b;font-size:13px}.live a{color:#075b4d;font-weight:650;text-decoration:none}
+    main{padding:0 8px 8px}iframe{display:block;width:100%;height:calc(100dvh - 168px);min-height:520px;border:0;border-radius:12px;background:white}
+    .frame[hidden]{display:none}footer{padding:7px 18px 12px;text-align:right;color:#687a73;font-size:11px}
+    @media(max-width:700px){header{gap:8px}nav{order:3;flex-basis:100%}.doctor-link{margin-left:auto}.live{align-items:flex-start}iframe{height:calc(100dvh - 226px);min-height:470px}main{padding:0 5px}}
+    @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand"><b>Lume</b> Saúde · Demonstração Aurora</div>
+    <nav role="tablist" aria-label="Protótipos originais Aurora">
+      {% for page in prototype_pages %}
+      <button type="button" role="tab" id="tab-{{ page.key }}" aria-controls="frame-{{ page.key }}"
+        aria-selected="{% if forloop.first %}true{% else %}false{% endif %}"
+        tabindex="{% if forloop.first %}0{% else %}-1{% endif %}"
+        data-page="{{ page.key }}" data-src="{% url 'aurora_demo:prototype' page.key %}">{{ page.label }}</button>
+      {% endfor %}
+    </nav>
+    <a class="doctor-link" href="{% url 'preconsultas:dashboard' %}">Aplicação atual</a>
+  </header>
+  <div class="notice"><span>As telas abaixo são protótipos originais com dados fictícios. Interações demonstrativas ficam somente nesta aba.</span><span>Se disponível, o cartão separado indica dados reais autorizados. <a href="/recepcao/">Abrir Central para novo atendimento</a> — o convite continua sendo uma ação explícita.</span></div>
+  {% if live_interview %}
+  <section class="live" aria-labelledby="live-title">
+    <div><h2 id="live-title">Entrevista real · somente leitura</h2>
+      <p>{{ live_interview.label }} · Etapa {% if live_interview.stage %}{{ live_interview.stage }}{% else %}não iniciada{% endif %}
+        · {{ live_interview.completed_count }}/{{ live_interview.total_stages }} etapas concluídas · {{ live_interview.percent }}%
+        · revisão {{ live_interview.revision }}</p></div>
+    <a href="{{ live_interview.workspace_url }}">Abrir workspace autorizado →</a>
+  </section>
+  {% endif %}
+  <main>
+    {% for page in prototype_pages %}
+      <section class="frame" id="frame-{{ page.key }}" role="tabpanel" aria-labelledby="tab-{{ page.key }}" {% if not forloop.first %}hidden{% endif %}>
+        {% if forloop.first %}<iframe title="{{ page.label }} — protótipo original" src="{% url 'aurora_demo:prototype' page.key %}" loading="eager"></iframe>{% endif %}
+      </section>
+    {% endfor %}
+  </main>
+  <footer>O workspace real mantém suas próprias permissões. Nenhuma ação simulada altera o PostgreSQL ou envia WhatsApp.</footer>
+  <script>
+    (()=>{
+      const tabs=[...document.querySelectorAll('[role="tab"]')];
+      const panels=new Map(tabs.map(tab=>[tab.dataset.page,document.getElementById(`frame-${tab.dataset.page}`)]));
+      const frames=new Map();
+      const first=tabs[0]; frames.set(first.dataset.page,panels.get(first.dataset.page).querySelector('iframe'));
+      function activate(tab){
+        for(const item of tabs){const selected=item===tab;item.setAttribute('aria-selected',String(selected));item.tabIndex=selected?0:-1;panels.get(item.dataset.page).hidden=!selected;}
+        if(!frames.has(tab.dataset.page)){
+          const iframe=document.createElement('iframe');iframe.title=`${tab.textContent.trim()} — protótipo original`;iframe.src=tab.dataset.src;
+          panels.get(tab.dataset.page).append(iframe);frames.set(tab.dataset.page,iframe);
+        }
+      }
+      tabs.forEach((tab,index)=>{
+        tab.addEventListener('click',()=>activate(tab));
+        tab.addEventListener('keydown',event=>{
+          if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+          event.preventDefault();const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(index+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;
+          tabs[next].focus();activate(tabs[next]);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

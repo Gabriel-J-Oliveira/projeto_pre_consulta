@@ -1626,3 +1626,54 @@ catálogo respondeu HTTP 401, classificado sanitizadamente como chave rejeitada.
 Nenhum conteúdo foi enviado à API. A Groq não foi habilitada na homologação, a
 sessão não foi alterada e nenhum WhatsApp foi enviado. Atualize o arquivo
 secreto fora do Git antes de retomar.
+
+#### Atualização posterior da auditoria — Groq restrita à sessão 4 (16/12/2026)
+
+A observação somente de metadados do release `i64-fe3cc6e` corrigiu o estado
+acima: o gate foi ativado às 16:17:31 (America/Sao_Paulo), quando a consulta
+demonstrativa 20/sessão 4 estava em P2/revisão 6. O worker, e somente ele, ficou
+habilitado pela configuração e allowlist do piloto; a flag no web permaneceu
+desligada. O primeiro processamento aceito pelo validador Python foi em P3 às
+16:28:26, com modelo `qwen/qwen3.8-27b` e latência de 546 ms. Outro evento aceito
+ocorreu em P5 às 16:30:24, com latência de 1.594 ms. Nenhum texto clínico,
+telefone, credencial ou payload foi incluído neste registro. Isso documenta uso
+da sessão autorizada; não aprova o modelo para uso geral.
+
+## 23. Portal de demonstração Aurora original
+
+O endpoint autenticado `/demo/` apresenta seis páginas originais em iframes:
+Central da Recepção, Novo Agendamento, Gestão de Pacientes, Acompanhamento
+Operacional, Dashboard Médico e Workspace Médico. As páginas são HTML
+autocontido, servidas por uma allowlist em `/demo/prototipo/<slug>/`; CSS,
+JavaScript, fontes e ilustrações embutidos permanecem nos arquivos originais.
+Testes SHA-256 impedem alterações visuais acidentais. `.gitattributes` desativa
+normalização de fim de linha para esses HTMLs; preserve essa regra para que o
+hash seja idêntico no Windows e no runner Linux. A lista de versões e
+proveniência está em `preconsultas/aurora_original/README.md`.
+
+O portal pede login interno. Os protótipos usam conteúdo fictício e interações
+locais à aba: não persistem em PostgreSQL, não chamam Evolution/Groq/Celery e
+não preparam nem enviam convites. A única ponte real é um cartão separado,
+somente leitura, para a entrevista configurada. A variável
+`AURORA_DEMO_CONSULTATION_ID` é opcional e lida somente pelo serviço web; a
+autorização reconsulta o vínculo médico/clínica antes de mostrar etapa e
+progresso e reutiliza o workspace médico existente. Staff, recepção, usuário
+anônimo ou médico sem vínculo não recebem o cartão. Defina a variável apenas no
+ambiente privado de homologação para a consulta demonstrativa necessária; deixe-a
+vazia para ocultar a ponte. Não inclua o ID em fixtures ou código.
+
+Não há migration. Para atualizar homologação, prepare um release imutável e uma
+imagem versionada, preserve os env files e overlays operacionais existentes, e
+recrie **somente `web`** com `--no-deps`. Não recrie worker, worker documental,
+Evolution, PostgreSQL ou Redis, nem aplique migrations por causa do portal. A flag
+Groq, o gate e a allowlist do worker permanecem independentes e não devem ser
+alterados para exibir o portal. Verifique `/demo/` após login, a ausência de
+mensagens automáticas e o acesso médico pelo workspace autorizado. O release
+atual e seus hashes/capturas são registrados no ROADMAP.
+
+No release de demonstração `aurora-original-70748b5`, a imagem versionada foi
+aplicada somente ao serviço `web`, sem dependências e sem migrations. Worker,
+worker documental, Evolution, PostgreSQL e Redis permaneceram nos containers e
+imagens existentes. A configuração privada do web aponta para uma consulta
+demonstrativa e continua sujeita à autorização médica; não copie esse
+identificador para fixtures ou para a configuração de produção.

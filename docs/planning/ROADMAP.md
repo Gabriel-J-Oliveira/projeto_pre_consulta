@@ -2718,3 +2718,53 @@ validador recusou as propostas dos casos informal e de início desconhecido,
 que seguem pelo fallback. A faixa das seis chamadas foi 537–1184 ms.
 O worker não transmite relatos anteriores à concessão. A entrevista e as
 evidências continuam preservadas no banco.
+
+## 50. Aurora original como demonstração funcional — em validação
+
+Branch curta `codex/aurora-original-demo`, derivada do HEAD `fe3cc6e` da PR #29.
+Foram recuperadas seis páginas autocontidas do artefato Astra em
+`C:\Users\gabri\.codex\visualizations\2026\09\14\01a0a069-353a-7723-a546-fde993717de6\Lume-E9`.
+As cópias originais de `site/` não foram editadas; hashes SHA-256 são verificados
+por teste. Handoffs e fontes usadas para gerar as versões estão em
+`preconsultas/aurora_original/source/`.
+
+O novo portal `/demo/` serve Central da Recepção, Novo Agendamento, Gestão de
+Pacientes, Acompanhamento Operacional, Dashboard Médico e Workspace Médico.
+As interações das páginas são demonstrações no navegador e não alteram banco,
+entrevista ou transporte. A ponte opcional à consulta demonstrativa usa a
+autorização médica existente e expõe somente etapa/revisão/progresso no cartão;
+o link abre o workspace médico já protegido. `AURORA_DEMO_CONSULTATION_ID` é
+configuração privada opcional restrita ao web. Sem vínculo de médico ativo a
+ponte fica oculta. Não há migration nem motor novo.
+
+O marco de IA registrado no mesmo ciclo foi confirmado por metadados auditados:
+release `i64-fe3cc6e`; gate do worker limitado à consulta 20/sessão 4, ativado em
+16/12/2026 às 16:17:31 (America/Sao_Paulo), no estado P2/revisão 6. O web ficou
+desligado. O primeiro processamento aceito pelo validador foi em P3 às 16:28:26,
+modelo `qwen/qwen3.8-27b`, latência 546 ms; outro ocorreu em P5 às 16:30:24,
+latência 1.594 ms. Nenhum texto clínico ou segredo foi copiado. Essa ativação
+restrita não representa homologação geral do modelo.
+
+Validação local: `manage.py check`, `makemigrations --check --dry-run`, sete
+testes focados, e Playwright autenticado desktop/mobile passaram; seis páginas
+retornaram HTTP 200, sem erro de console, falha de rede ou requisição a serviço
+externo. Capturas fictícias foram geradas em `artifacts/aurora-original-*` e
+comparadas em viewport responsivo. CI PostgreSQL 17 e implantação em release
+isolado foram concluídos após corrigir a normalização de finais de linha no Git.
+A branch é `codex/aurora-original-demo`; commit funcional implantado
+`70748b51793b702014a3e8b264f89263cfe13e9b`; PR #30 continua draft e aberto, sem
+merge. CI PostgreSQL 17/Redis passou no run
+`49913121357` (2m17s), incluindo migrações, carga fictícia idempotente,
+regressão E2E I4 e suíte Django.
+
+Homologação: release isolado `/opt/preconsulta/releases/aurora-original-70748b5`,
+imagem `preconsulta-e2-app:aurora-70748b5` (`sha256:5aed1b5991437ff2cdaafebc54a1ec8aa7c0475c1d9183949172a93f3a7e7ea1`).
+Somente `web` foi recriado; worker, worker documental, Evolution, PostgreSQL,
+Redis, volumes e pareamento foram preservados. Não houve migration pendente.
+Antes e depois da atualização, o banco manteve 11 consultas, 4 entrevistas e 2
+documentos. A consulta demonstrativa configurada existe e permanece acessível
+somente ao médico vinculado. O portal responde pelo túnel em
+`http://127.0.0.1:18000/demo/` e exige login. A tela de login respondeu HTTP 200;
+sem autenticação, `/demo/` redireciona para o login. A avaliação autenticada
+visual já havia passado com Playwright local, desktop e mobile. O túnel SSH
+permaneceu ativo; nenhum WhatsApp foi enviado e nenhum merge foi feito.
