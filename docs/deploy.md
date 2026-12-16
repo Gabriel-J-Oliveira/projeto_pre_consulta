@@ -1677,3 +1677,29 @@ worker documental, Evolution, PostgreSQL e Redis permaneceram nos containers e
 imagens existentes. A configuração privada do web aponta para uma consulta
 demonstrativa e continua sujeita à autorização médica; não copie esse
 identificador para fixtures ou para a configuração de produção.
+
+## 28. I6.6 — Groq automática para contatos fictícios aprovados
+
+Por padrão, a IA externa permanece desligada. A administração pode habilitar
+a política no override privado do worker de homologação que já recebe a chave
+Groq. Use as flags existentes de IA externa e gate. Configure
+`PRECONSULTA_AI_DEMO_POLICY_OPERATOR` com o login de um administrador ativo e
+`PRECONSULTA_AI_DEMO_APPROVED_CONTACTS` com entradas separadas por vírgula no
+formato `paciente:clínica:instância:telefone_canônico`. Registre somente contatos
+que autorizaram o teste e cadastros com conteúdo fictício. Mantenha os valores
+fora do Git. Novas consultas de um mesmo contato aprovado não exigem configuração.
+
+Salve o agendamento com o envio automático desmarcado. Na Central, use
+**Preparar convite WhatsApp** e confirme o envio quando estiver pronto.
+O participante responde `CONFIRMO` em P0. O worker concede a autorização
+individual antes de enfileirar P1 quando o inbox contém identidade verificada
+e a entrevista pertence ao contato aprovado. Um vínculo obtido apenas pelo
+código do convite permite o roteiro local, mas não libera dados à Groq. A IA
+recebe apenas respostas autenticadas e verificadas daquela sessão após a concessão.
+
+Para revogar uma sessão, use o comando auditado de gate existente. Para
+desligar globalmente, altere `PRECONSULTA_AI_SESSION_GATE_ENABLED=false` e
+recrie apenas o worker. A migração 0026 adiciona uma coluna booleana com
+default falso no banco, compatível com a versão anterior. A atualização
+requer web e worker, porque o webhook grava a comprovação que o worker lê.
+Fixe a configuração de imagem web e preserve o override do portal Aurora.

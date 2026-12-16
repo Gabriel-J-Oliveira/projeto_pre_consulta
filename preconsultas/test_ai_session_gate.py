@@ -1,5 +1,6 @@
 """Session-scoped external-AI authorization uses only fictitious fixtures."""
 import os
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -10,20 +11,32 @@ from . import ai_session_gate, interview, whatsapp
 from .models import (InterviewSession, PilotConversationalAISessionGateEvent, PilotWhatsAppIncoming,
                      PilotWhatsAppInvite, PilotWhatsAppOutbound, PilotWhatsAppTestContactAuthorization)
 from .test_interview import DemoActors
+from .test_pilot_whatsapp_e9 import WhatsAppE9Fixture
+from .test_pilot_whatsapp import CONFIG, RECIPIENT
+from .conversational_ai import Interpretation, InterpretationError
 
 
 class ExternalAISessionGateTests(DemoActors, TestCase):
     def setUp(self):
         super().setUp()
         self.operate("invite")
-        self.current = self.respond("Sim, aceito.")
-        self.current = self.operate("present")
         self.session_id = self.current.session_id
         self.invite = PilotWhatsAppInvite.objects.create(
             session_id=self.session_id, operator=self.reception_user, instance="fictional-groq-test",
             recipient="5511999000101", reply_code="A1B2C3D4E5F6", expected_revision=self.current.revision,
             state="accepted", active=True, started_at=timezone.now(),
         )
+        self.case.patient.phone = self.invite.recipient
+        self.case.patient.save(update_fields=["phone"])
+        consent = PilotWhatsAppIncoming.objects.create(
+            invite=self.invite, identity="c" * 64, event_version="test.v1",
+            normalized={}, state="applied", external_ai_identity_verified=True,
+        )
+        self.current = interview.record_whatsapp_agreement(
+            self.session_id, actor=self.reception_user, expected_revision=self.current.revision,
+            source_text="CONFIRMO", accepted=True, channel_event_id=consent.pk, channel_incoming=consent,
+        )
+        self.current = self.operate("present")
         PilotWhatsAppTestContactAuthorization.objects.create(
             consultation=self.case, patient=self.case.patient, clinic=self.clinic,
             instance=self.invite.instance, authorized_by=self.reception_user,
@@ -35,12 +48,11 @@ class ExternalAISessionGateTests(DemoActors, TestCase):
             "PRECONSULTA_CONVERSATIONAL_AI_PROVIDER": "openai_compatible",
             "PRECONSULTA_AI_ALLOW_EXTERNAL_DATA": "true",
             "PRECONSULTA_AI_SESSION_GATE_ENABLED": "true",
-            "PRECONSULTA_AI_DEMO_ALLOWED_SESSION_IDS": str(self.session_id),
-            "PRECONSULTA_AI_DEMO_ALLOWED_CONSULTATION_IDS": str(self.case.pk),
+            "PRECONSULTA_AI_DEMO_POLICY_OPERATOR": self.admin_user.get_username(),
+            "PRECONSULTA_AI_DEMO_APPROVED_CONTACTS": ai_session_gate.contact_policy_entry(self.case, self.invite),
             "PRECONSULTA_AI_BASE_URL": "https://api.groq.com/openai/v1",
             "PRECONSULTA_AI_MODEL": "qwen/qwen3.8-27b",
             "PRECONSULTA_AI_API_KEY": "fictional-test-key",
-            "PILOT_WA_TEST_ALLOWED_PATIENT_IDS": str(self.case.patient_id),
         }
 
     def enable(self, *, session_id=None, actor=None, **kwargs):
@@ -65,16 +77,7 @@ class ExternalAISessionGateTests(DemoActors, TestCase):
             )
             other_session = interview.create_session(other_case.pk, actor=self.reception_user)
             self.assertIsNone(ai_session_gate.active_external_gate_event(other_session.session_id))
-            with patch.dict(os.environ, {
-                "PRECONSULTA_AI_DEMO_ALLOWED_SESSION_IDS": f"{self.session_id},{other_session.session_id}",
-            }):
-                self.assertFalse(ai_session_gate._eligible_fictitious_invite(
-                    InterviewSession.objects.get(pk=other_session.session_id),
-                ))
-                self.assertIsNone(ai_session_gate.active_external_gate_event(other_session.session_id))
-            with patch.dict(os.environ, {
-                "PRECONSULTA_AI_DEMO_ALLOWED_CONSULTATION_IDS": f"{self.case.pk},999999",
-            }):
+            with patch.dict(os.environ, {"PRECONSULTA_AI_DEMO_APPROVED_CONTACTS": ""}):
                 self.assertIsNone(ai_session_gate.active_external_gate_event(self.session_id))
 
             with patch.dict(os.environ, {"PRECONSULTA_CONVERSATIONAL_AI_ENABLED": "false"}):
@@ -112,10 +115,11 @@ class ExternalAISessionGateTests(DemoActors, TestCase):
             self.assertEqual(error.exception.code, "fictitious_data_confirmation_required")
             self.assertFalse(PilotConversationalAISessionGateEvent.objects.exists())
 
-    def test_enable_is_blocked_outside_homologation_or_without_session_allowlist(self):
+    def test_enable_is_blocked_outside_homologation_or_without_policy_operator(self):
         for overrides, expected in (
             ({"PRECONSULTA_DEPLOYMENT_ENV": "production"}, "external_ai_configuration_not_ready"),
-            ({"PRECONSULTA_AI_DEMO_ALLOWED_SESSION_IDS": "999999"}, "external_ai_configuration_not_ready"),
+            ({"PRECONSULTA_AI_DEMO_POLICY_OPERATOR": self.reception_user.get_username()},
+             "external_ai_configuration_not_ready"),
         ):
             with self.subTest(overrides=overrides), patch.dict(os.environ, self.flags), patch.dict(os.environ, overrides):
                 with self.assertRaises(ai_session_gate.AISessionGateError) as error:
@@ -133,7 +137,7 @@ class ExternalAISessionGateTests(DemoActors, TestCase):
         incoming = PilotWhatsAppIncoming.objects.create(
             invite=self.invite, identity="a" * 64, event_version="test.v1",
             normalized={"data": {"content": {"text": "Aconteceu algo fictício que não sei explicar."}}},
-            state="pending", occurred_at=now,
+            state="pending", occurred_at=now, external_ai_identity_verified=True,
         )
         with patch.dict(os.environ, self.flags), patch(
             "preconsultas.conversational_ai.interpret_answer",
@@ -167,7 +171,7 @@ class ExternalAISessionGateTests(DemoActors, TestCase):
             incoming = PilotWhatsAppIncoming.objects.create(
                 invite=self.invite, identity="b" * 64, event_version="test.v1",
                 normalized={"data": {"content": {"text": "Resposta fictícia atual."}}},
-                state="pending", occurred_at=now,
+                state="pending", occurred_at=now, external_ai_identity_verified=True,
             )
             with patch("preconsultas.conversational_ai.interpret_answer", return_value=None) as interpret:
                 whatsapp._semantic_reply_candidate(incoming.pk)
@@ -175,3 +179,151 @@ class ExternalAISessionGateTests(DemoActors, TestCase):
             self.assertEqual(interpret.call_args.kwargs["previous_answers"], [])
             self.assertEqual(interpret.call_args.kwargs["previous_fields"], {})
             self.assertTrue(InterviewEvent.objects.filter(pk=old.pk).exists())
+
+
+class AutomaticGroqTests(WhatsAppE9Fixture, TestCase):
+    def policy(self, *cases):
+        approved = []
+        for case in cases:
+            case.patient.refresh_from_db()
+            approved.append(f"{case.patient_id}:{case.clinic_id}:{CONFIG.instance}:{case.patient.phone}")
+        return patch.dict(os.environ, {
+            "PRECONSULTA_DEPLOYMENT_ENV": "homologation",
+            "PRECONSULTA_CONVERSATIONAL_AI_ENABLED": "true",
+            "PRECONSULTA_CONVERSATIONAL_AI_PROVIDER": "openai_compatible",
+            "PRECONSULTA_AI_ALLOW_EXTERNAL_DATA": "true",
+            "PRECONSULTA_AI_SESSION_GATE_ENABLED": "true",
+            "PRECONSULTA_AI_DEMO_POLICY_OPERATOR": self.admin_user.get_username(),
+            "PRECONSULTA_AI_DEMO_APPROVED_CONTACTS": ",".join(approved),
+            "PRECONSULTA_AI_BASE_URL": "https://api.groq.com/openai/v1",
+            "PRECONSULTA_AI_MODEL": "qwen/qwen3.8-27b",
+            "PRECONSULTA_AI_API_KEY": "fictional-test-key",
+        })
+
+    def another_invite(self, number):
+        models = type(self.case)
+        patient = self.case.patient
+        if number != RECIPIENT:
+            patient = type(patient).objects.create(name="Segundo paciente fictício", phone=number)
+        case = models.objects.create(
+            slug="next-fictional-groq", clinic=self.clinic, doctor=self.doctor,
+            patient=patient, scheduled_for=timezone.now() + timedelta(hours=2),
+        )
+        session_id, invite_id = whatsapp.start_from_consultation(
+            case.pk, actor=self.reception_user, recipient=number, config=CONFIG, send_authorized=True,
+        )
+        whatsapp.drain(self.fake)
+        return case, session_id, invite_id
+
+    def test_first_p1_and_future_consecutive_session_get_individual_grants(self):
+        self.boot_invitation()
+        with self.policy(self.case):
+            self.answer("CONFIRMO", "AUTO-P0")
+            grant = ai_session_gate.active_external_gate_event(self.session_id)
+            self.assertEqual(grant.operator_id, self.admin_user.pk)
+            self.assertEqual(InterviewSession.objects.get(pk=self.session_id).current_question, "P1")
+            text = "Relato da primeira entrevista."
+            with patch("preconsultas.conversational_ai.interpret_answer", return_value=Interpretation(
+                "sufficient", {"reason": text}, None, "fake", "fake", 2,
+                {"reason": [{"turn": "current", "quote": text}]},
+            )) as interpret:
+                self.answer(text, "AUTO-P1")
+            interpret.assert_called_once()
+            session = InterviewSession.objects.get(pk=self.session_id)
+            self.assertEqual(session.current_question, "P2")
+            whatsapp.cancel_interview_session(session.pk, actor=self.reception_user,
+                                              expected_revision=session.revision, reason="Encerrar ensaio fictício.")
+            _, second_id, _ = self.another_invite(RECIPIENT)
+            self.answer("CONFIRMO", "AUTO-NEXT-P0")
+            second_grant = ai_session_gate.active_external_gate_event(second_id)
+            self.assertNotEqual(second_grant.pk, grant.pk)
+            with patch("preconsultas.conversational_ai.interpret_answer", return_value=None) as interpret:
+                self.answer("Motivo fictício para a consulta.", "AUTO-NEXT-P1")
+            self.assertEqual(interpret.call_args.kwargs["previous_answers"], [])
+        self.assertEqual(PilotConversationalAISessionGateEvent.objects.count(), 2)
+
+    def test_two_contacts_have_separate_context_and_revocation_is_respected(self):
+        self.boot_invitation()
+        self.case.patient.refresh_from_db()
+        other_number = "5511987654321"
+        other, second_id, _ = self.another_invite(other_number)
+
+        def second_answer(text, event_id):
+            event = self.event(text, event_id)
+            event["data"]["key"]["remoteJid"] = f"{other_number}@s.whatsapp.net"
+            self.assertEqual(self.post(event).status_code, 202)
+            whatsapp.drain(self.fake)
+
+        with self.policy(self.case, other):
+            self.answer("CONFIRMO", "TWO-P0-A")
+            second_answer("CONFIRMO", "TWO-P0-B")
+            first_grant = ai_session_gate.active_external_gate_event(self.session_id)
+            second_grant = ai_session_gate.active_external_gate_event(second_id)
+            self.assertNotEqual(first_grant.pk, second_grant.pk)
+            with patch("preconsultas.conversational_ai.interpret_answer", return_value=None):
+                self.answer("Motivo fictício para a consulta.", "TWO-P1-A")
+            ai_session_gate.set_external_ai_session_gate(
+                self.session_id, actor=self.admin_user, enabled=False, reason="Revogação de teste por sessão.",
+            )
+            with patch("preconsultas.conversational_ai.interpret_answer",
+                       side_effect=InterpretationError("provider_unavailable")) as interpret:
+                self.answer("Começou ontem e permaneceu igual.", "TWO-P2-A")
+                interpret.assert_not_called()
+                second_answer("Motivo fictício para a consulta.", "TWO-P1-B")
+                interpret.assert_called_once()
+                self.assertEqual(interpret.call_args.kwargs["previous_answers"], [])
+            self.assertEqual(InterviewSession.objects.get(pk=second_id).current_question, "P2")
+            self.assertIsNotNone(ai_session_gate.active_external_gate_event(second_id))
+            with patch.dict(os.environ, {"PRECONSULTA_AI_SESSION_GATE_ENABLED": "false"}):
+                self.assertIsNone(ai_session_gate.active_external_gate_event(second_id))
+
+    def test_unapproved_contact_and_refusal_do_not_grant(self):
+        self.boot_invitation()
+        with self.policy():
+            self.answer("CONFIRMO", "UNAPPROVED-P0")
+            with patch("preconsultas.conversational_ai.interpret_answer") as interpret:
+                self.answer("Motivo fictício para a consulta.", "UNAPPROVED-P1")
+                interpret.assert_not_called()
+        self.assertFalse(PilotConversationalAISessionGateEvent.objects.exists())
+
+    def test_refusal_never_grants_even_for_approved_contact(self):
+        self.boot_invitation()
+        with self.policy(self.case):
+            self.answer("RECUSO", "DECLINED-P0")
+        self.assertFalse(PilotConversationalAISessionGateEvent.objects.exists())
+        self.assertEqual(InterviewSession.objects.get(pk=self.session_id).state, "declined")
+
+    def test_invite_code_only_binding_does_not_authorize_external_ai(self):
+        from .models import PilotWhatsAppIdentityBinding
+        from .whatsapp_identity import identities_from_key, identity_digest
+
+        self.boot_invitation()
+        raw_jid = "12345678901234@lid"
+        identity, = identities_from_key({"remoteJid": raw_jid})
+        PilotWhatsAppIdentityBinding.objects.create(
+            instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
+            identity_kind="lid", identity_digest=identity_digest(CONFIG.instance, identity),
+            provenance="homologation_invite_code",
+        )
+        with self.policy(self.case), patch.dict(os.environ, {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true"}):
+            event = self.event("CONFIRMO", "CODE-ONLY-P0")
+            event["data"]["key"]["remoteJid"] = raw_jid
+            self.assertEqual(self.post(event).status_code, 202)
+            whatsapp.drain(self.fake)
+            reply = self.invite.replies.get()
+            self.assertEqual(reply.state, "applied")
+            self.assertFalse(reply.external_ai_identity_verified)
+            self.assertEqual(InterviewSession.objects.get(pk=self.session_id).current_question, "P1")
+            self.assertIsNone(ai_session_gate.active_external_gate_event(self.session_id))
+        self.assertFalse(PilotConversationalAISessionGateEvent.objects.exists())
+
+    def test_same_contact_blocks_plain_and_tagged_acceptance(self):
+        self.boot_invitation()
+        _, second_id, _ = self.another_invite(RECIPIENT)
+        with self.policy(self.case):
+            for text in ("CONFIRMO", f"ACEITO {self.invite.reply_code}"):
+                response = self.post(self.event(text, f"AMBIGUOUS-{len(text)}"))
+                self.assertEqual(response.json(), {"status": "ignored"})
+        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
+        self.assertFalse(PilotConversationalAISessionGateEvent.objects.exists())
+        self.assertEqual(InterviewSession.objects.get(pk=second_id).state, "awaiting_acceptance")

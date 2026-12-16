@@ -872,6 +872,7 @@ class PilotWhatsAppIncoming(models.Model):
     correlation_digest = models.CharField(max_length=64, blank=True, default="")
     event_version = models.CharField(max_length=64)
     normalized = models.JSONField()
+    external_ai_identity_verified = models.BooleanField(default=False, db_default=False)
     state = models.CharField(max_length=16, default="pending")
     recorded_at = models.DateTimeField(auto_now_add=True)
     occurred_at = models.DateTimeField(default=timezone.now)
