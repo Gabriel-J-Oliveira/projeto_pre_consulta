@@ -565,15 +565,17 @@ def receive_webhook(raw, config):
         invites = candidates
     invites = list(invites)
     if bindings:
-        binding_patient_ids = {item.patient_id for item in bindings}
-        binding_clinic_ids = {item.clinic_id for item in bindings}
+        binding_scopes = {(item.patient_id, item.clinic_id) for item in bindings}
         invites = [item for item in invites
-                   if item.session.consultation.patient_id in binding_patient_ids
-                   and item.session.consultation.clinic_id in binding_clinic_ids]
+                   if (item.session.consultation.patient_id,
+                       item.session.consultation.clinic_id) in binding_scopes]
     candidates = [item for item in invites if _recipient_matches(item, recipient)]
     logger.info("pilot_wa stage=invite_match candidates=%s identity_bindings=%s recipient_matches=%s",
                 len(invites), len(bindings), len(candidates))
     invite = candidates[0] if len(candidates) == 1 else None
+    if invite and invite.active and not ai_session_gate.recipient_route_is_unique(invite):
+        logger.warning("pilot_wa stage=invite_match outcome=rejected reason=ambiguous_active_recipient")
+        return "ignored"
     if invite is None:
         logger.warning("pilot_wa stage=invite_match outcome=rejected tagged_reply=%s plain_consent=%s",
                        bool(tagged), bool(plain_decision))
@@ -598,6 +600,18 @@ def receive_webhook(raw, config):
     # matches this invited patient's phone in this instance and clinic.
     clinic_id = invite.session.consultation.clinic_id
     patient_id = invite.session.consultation.patient_id
+    identity_verified = (
+        any(item.kind == "pn" and item.phone == recipient for item in parsed["identities"])
+        or any(item.patient_id == patient_id and item.clinic_id == clinic_id
+               and item.provenance in {"provider_pair", "independent_voice_call"}
+               for item in bindings)
+        or (test_identity_link_enabled() and any(
+            item.patient_id == patient_id and item.clinic_id == clinic_id
+            and item.provenance == "pilot_test_manual"
+            and item.test_link_audits.filter(fictitious_record_confirmed=True).exists()
+            for item in bindings
+        ))
+    )
     for identity in parsed["identities"]:
         if identity.kind != "lid":
             continue
@@ -629,7 +643,8 @@ def receive_webhook(raw, config):
     known, created = PilotWhatsAppIncoming.objects.get_or_create(
         identity=identity, defaults={"invite": invite, "event_version": event_version,
                                     "correlation_digest": correlation,
-                                    "normalized": event, "occurred_at": occurred},
+                                    "normalized": event, "occurred_at": occurred,
+                                    "external_ai_identity_verified": identity_verified},
     )
     if not created and known.event_version != event_version:
         logger.warning("pilot_wa stage=inbox outcome=rejected reason=event_conflict correlation=%s",
@@ -1621,6 +1636,8 @@ def _semantic_reply_candidate(reply_id):
             return None
         gate_event_id = None
         if ai_session_gate.external_provider_selected():
+            if not reply.external_ai_identity_verified:
+                return None
             gate_event = ai_session_gate.active_external_gate_event(session.pk)
             if gate_event is None:
                 logger.info("pilot_wa stage=semantic_interpretation outcome=blocked reason=session_gate")
@@ -1636,14 +1653,16 @@ def _semantic_reply_candidate(reply_id):
             return None
         question = session.script["questions"][int(session.current_question[1:])]
         previous = interview._partial_evidence(session)
-        history = interview.semantic_history(session, since=gate_event.created_at if gate_event_id else None)
+        history = interview.semantic_history(session, since=gate_event.created_at if gate_event_id else None,
+                                             verified_channel_only=gate_event_id is not None)
         prompts = session.events.filter(
             kind="response_evaluated", question_id=session.current_question,
         )
         if gate_event_id is not None:
             # Partial fields can carry values accumulated before the grant.
             previous = None
-            prompts = prompts.filter(recorded_at__gte=gate_event.created_at)
+            prompts = prompts.filter(recorded_at__gte=gate_event.created_at,
+                                     channel_incoming__external_ai_identity_verified=True)
         previous_fields = previous.data.get("fields", {}) if previous else {}
         previous_answers = [{"question_id": item["question_id"], "text": item["text"]} for item in history]
         prompt_history = list(prompts.order_by("-pk").values_list("data", flat=True)[:2])
@@ -1695,6 +1714,11 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
     match = REPLY.fullmatch(text)
     plain_decision = _plain_consent_decision(text)
     session = InterviewSession.objects.select_for_update().get(pk=invite.session_id)
+    if invite.active and not ai_session_gate.recipient_route_is_unique(invite):
+        reply.state = "recorded"
+        reply.save(update_fields=["state"])
+        logger.warning("pilot_wa stage=inbox_worker outcome=blocked reason=ambiguous_active_recipient")
+        return
     initial_revision = session.revision
     observed_presentation_id = None
     gate_event = None
@@ -1770,6 +1794,7 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
             )
             logger.info("pilot_wa stage=consent outcome=applied correlation=%s", correlation)
             if decision == "ACEITO":
+                ai_session_gate.grant_after_whatsapp_acceptance(session.pk)
                 PilotWhatsAppOperationalEvent.objects.create(
                     consultation_id=session.consultation_id, kind="interview_started",
                 )

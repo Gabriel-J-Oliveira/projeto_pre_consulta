@@ -30,8 +30,6 @@ x-app: &app
     PRECONSULTA_AI_RESPONSE_FORMAT: ${PRECONSULTA_AI_RESPONSE_FORMAT:-json_schema}
     PRECONSULTA_AI_REASONING_EFFORT: ${PRECONSULTA_AI_REASONING_EFFORT:-}
     PRECONSULTA_AI_SESSION_GATE_ENABLED: ${PRECONSULTA_AI_SESSION_GATE_ENABLED:-false}
-    PRECONSULTA_AI_DEMO_ALLOWED_SESSION_IDS: ${PRECONSULTA_AI_DEMO_ALLOWED_SESSION_IDS:-}
-    PRECONSULTA_AI_DEMO_ALLOWED_CONSULTATION_IDS: ${PRECONSULTA_AI_DEMO_ALLOWED_CONSULTATION_IDS:-}
   networks: [app]
   volumes:
     - documents:/var/lib/preconsulta/documents
@@ -102,6 +100,8 @@ services:
     environment:
       <<: *app-environment
       PRECONSULTA_AI_API_KEY: ${PRECONSULTA_AI_API_KEY:-}
+      PRECONSULTA_AI_DEMO_POLICY_OPERATOR: ${PRECONSULTA_AI_DEMO_POLICY_OPERATOR:-}
+      PRECONSULTA_AI_DEMO_APPROVED_CONTACTS: ${PRECONSULTA_AI_DEMO_APPROVED_CONTACTS:-}
     command: ["celery", "-A", "infra.e2.worker:app", "worker", "--beat", "--schedule=/tmp/preconsulta-e2-beat", "--loglevel=WARNING", "--concurrency=1", "--hostname=e2@localhost", "--without-gossip", "--without-mingle"]
     depends_on:
       queue:

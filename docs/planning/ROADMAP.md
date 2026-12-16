@@ -2788,3 +2788,14 @@ Não há dependência, configuração ou migração nova. A implantação utiliz
 procedimento de release isolado já descrito em deploy, atualizando somente o
 worker. Os checks locais e os testes focados usam dados fictícios. A PR deve
 passar pela CI PostgreSQL/Redis antes da implantação.
+
+## I6.6 — Concessão automática da Groq em homologação
+
+`codex/i66-groq-auto` parte da PR #31. A política aprova contatos fictícios por
+paciente, clínica, instância e telefone, sem fixar números de consulta ou sessão.
+O aceite verificado de P0 grava uma concessão individual antes de P1. Revogação
+por sessão e desligamento global permanecem disponíveis. Respostas de identidade
+incerta e históricos de outras entrevistas ficam fora da inferência. Contatos com
+duas entrevistas ativas não são roteados por aproximação. A migração 0026
+acrescenta a comprovação do inbox de modo aditivo. O roteiro local e a Aurora
+original permanecem disponíveis. Veja [operação em homologação](../deploy.md#28-i66--groq-automática-para-contatos-fictícios-aprovados).

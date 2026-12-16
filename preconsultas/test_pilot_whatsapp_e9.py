@@ -21,7 +21,7 @@ from .test_pilot_whatsapp import CONFIG, RECIPIENT
 from .whatsapp_evolution import EvolutionClient
 
 
-class WhatsAppE9Tests(DemoActors, TestCase):
+class WhatsAppE9Fixture(DemoActors):
     def setUp(self):
         super().setUp()
         self.fake = Mock(spec=EvolutionClient)
@@ -71,6 +71,8 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         self.assertEqual(response.status_code, 202)
         whatsapp.drain(self.fake)
 
+
+class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
     def test_semantic_interpreter_resolves_natural_p2_and_queues_p3_without_loop(self):
         self.boot_invitation()
         self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-AI")

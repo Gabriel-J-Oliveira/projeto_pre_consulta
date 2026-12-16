@@ -443,12 +443,14 @@ def _partial_evidence(session):
     ).order_by("-pk").first()
 
 
-def semantic_history(session, *, since=None):
+def semantic_history(session, *, since=None, verified_channel_only=False):
     """Return bounded accepted answers plus current-step attempts for evidence anchoring."""
     sources = {}
     eligible = session.events.all()
     if since is not None:
         eligible = eligible.filter(recorded_at__gte=since)
+    if verified_channel_only:
+        eligible = eligible.filter(channel_incoming__external_ai_identity_verified=True)
     for question_id, answer in session.answers.items():
         if question_id not in {f"P{i}" for i in range(1, 9)} or answer.get("outcome") != "answered":
             continue
@@ -543,7 +545,8 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
     definition = session.script["questions"][int(question_id[1:])]
     previous_event = _partial_evidence(session)
     previous = previous_event.data["fields"] if previous_event is not None else {}
-    prior_turns = semantic_history(session, since=semantic_history_since)
+    prior_turns = semantic_history(session, since=semantic_history_since,
+                                   verified_channel_only=semantic_history_since is not None)
     turn_sources = {f"prior_{index + 1}": item["text"] for index, item in enumerate(prior_turns)}
     turn_sources["current"] = source_text
     result = assess(definition, source_text, command, previous, has_documents=bool(session.documents))
