@@ -2670,3 +2670,40 @@ para uso clínico real. Depois do aceite, a entrevista antiga P2 do mesmo
 participante continua preservada; respostas livres sem código podem ser
 ambíguas se mais de uma sessão permanecer ativa e exigem decisão operacional
 explícita.
+
+## 49. I6.4 — integração Groq e demonstração conversacional (16/12/2026)
+
+Trabalho em andamento em worktree isolado na branch `codex/i64-groq-demo`,
+baseado no HEAD `e99f2a59f2ebf8d06d068c216cbc4a0a5ed29e72` da PR #29. O worktree
+anterior `codex/i6-pilot-consolidation` permanece preservado com sua única
+alteração local não commitada em `preconsultas/answer_evaluation.py`; ela não foi
+copiada nem alterada.
+
+Implementação em revisão: suporte opcional a `reasoning_effort`; schema de saída
+ajustado para o subconjunto estrito documentado da Groq, mantendo evidência
+obrigatória na validação Python; segredo injetado somente no worker; gate
+auditável, reversível e por sessão demonstrativa que exige homologação,
+allowlists, operador ativo, convite aceito e autorização de contato fictício.
+E3 continua controlador, E5 fallback. Foi acrescentada migration aditiva
+`0025_pilot_conversational_ai_session_gate_event`. Nenhum runtime compartilhado,
+Evolution, banco ou entrevista foi alterado.
+
+O catálogo Groq foi consultado sem revelar segredo. A primeira requisição foi
+bloqueada pela borda HTTP; a tentativa com User-Agent explícito alcançou a API,
+que retornou HTTP 401 e foi classificada como chave rejeitada. Nenhuma chamada
+de chat foi feita. Modelo, schema em produção, latência e interpretação ainda
+não estão validados; por isso a IA permanece desligada e o piloto não está
+pronto para a demonstração conversacional. Nenhuma resposta ou mensagem
+WhatsApp foi enviada.
+
+`manage.py check`, `makemigrations --check --dry-run`, testes focados (27) e a
+suíte Django local (523 testes, 24 skips de infraestrutura) passaram em SQLite
+temporário. `git diff --check` passou. CI PostgreSQL 17/Redis e publicação na PR
+#29 ainda pendentes. Este Windows não tem Docker/Compose nem PyYAML para validar
+a composição por execução local. Depois da CI, seguir somente para validação
+Groq com dados fictícios após atualizar o segredo operacional fora do Git;
+manter E5 até contrato, evidências, fallback, latência e isolamento por sessão
+passarem.
+README e `docs/planning/README.md` foram revisados e não requerem mudança nesta
+etapa; arquitetura e operação foram registradas em `docs/ai/incremento-2.md` e
+`docs/deploy.md`.

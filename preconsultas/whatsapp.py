@@ -13,7 +13,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from . import interview, conversational_ai
+from . import interview, conversational_ai, ai_session_gate
 from .answer_evaluation import DECLINE as DECLINE_ANSWERS, UNKNOWN as UNKNOWN_ANSWERS
 from .models import (Consultation, InterviewEvent, InterviewSession, PilotWhatsAppDeliveryAttempt,
                      Patient, PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming, PilotWhatsAppInvite,
@@ -1615,6 +1615,13 @@ def _semantic_reply_candidate(reply_id):
             return None
         if prompt.started_at and reply.occurred_at < prompt.started_at.replace(microsecond=0):
             return None
+        gate_event_id = None
+        if ai_session_gate.external_provider_selected():
+            gate_event = ai_session_gate.active_external_gate_event(session.pk)
+            if gate_event is None:
+                logger.info("pilot_wa stage=semantic_interpretation outcome=blocked reason=session_gate")
+                return None
+            gate_event_id = gate_event.pk
         text = reply.normalized["data"]["content"]["text"]
         command = interview._command(text)
         if (REPLY.fullmatch(text) or _plain_consent_decision(text) or command in interview.STOP_PHRASES
@@ -1646,6 +1653,7 @@ def _semantic_reply_candidate(reply_id):
             "evidence": interpretation.evidence,
             "clarification": interpretation.clarification, "provider": interpretation.provider,
             "model": interpretation.model, "latency_ms": interpretation.latency_ms,
+            "gate_event_id": gate_event_id,
         }
     except conversational_ai.InterpretationError as error:
         logger.warning("pilot_wa stage=semantic_interpretation outcome=fallback reason=%s", str(error))
@@ -1675,6 +1683,14 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
     match = REPLY.fullmatch(text)
     plain_decision = _plain_consent_decision(text)
     session = InterviewSession.objects.select_for_update().get(pk=invite.session_id)
+    if (semantic_candidate and semantic_candidate.get("gate_event_id") is not None
+            and not ai_session_gate.candidate_gate_is_current(
+                session.pk, semantic_candidate["gate_event_id"],
+            )):
+        # A revoked or superseded authorization invalidates an in-flight proposal;
+        # E5 may still handle the reply under its ordinary deterministic rules.
+        semantic_candidate = None
+        logger.info("pilot_wa stage=semantic_interpretation outcome=discarded reason=session_gate_changed")
     plain_p0 = bool(
         plain_decision and session.state in {"created", "awaiting_acceptance"}
         and session.current_question in {None, "P0"} and invite.active
@@ -1871,7 +1887,10 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
                     and semantic_candidate["revision"] == session.revision
                     and semantic_candidate["question_id"] == session.current_question
                     and semantic_candidate["answer_digest"] == hashlib.sha256(text.encode("utf-8")).hexdigest()):
-                semantic_result = semantic_candidate
+                semantic_result = {key: semantic_candidate[key] for key in (
+                    "session_id", "revision", "question_id", "answer_digest", "classification",
+                    "fields", "evidence", "clarification", "provider", "model", "latency_ms",
+                )}
             evaluated = interview.evaluate_response(
                 session.pk, actor=invite.operator, expected_revision=session.revision,
                 question_id=session.current_question, source_text=text, channel_incoming=reply,

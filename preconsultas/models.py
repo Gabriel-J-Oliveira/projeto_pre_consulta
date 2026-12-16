@@ -608,6 +608,49 @@ class AIExecutionSource(models.Model):
         raise ValidationError("Referências técnicas devem ser preservadas.")
 
 
+class PilotConversationalAISessionGateEventQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise ValidationError("O histórico de autorização de IA deve ser preservado.")
+
+    def delete(self):
+        raise ValidationError("O histórico de autorização de IA deve ser preservado.")
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        raise ValidationError("O histórico de autorização de IA deve ser preservado.")
+
+
+class PilotConversationalAISessionGateEvent(models.Model):
+    """Append-only authorization history for external AI on one demo interview."""
+
+    session = models.ForeignKey("InterviewSession", on_delete=models.PROTECT,
+                                related_name="conversational_ai_gate_events")
+    enabled = models.BooleanField()
+    operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                 related_name="conversational_ai_gate_events")
+    reason = models.CharField(max_length=300)
+    fictitious_data_confirmed = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    objects = models.Manager.from_queryset(PilotConversationalAISessionGateEventQuerySet)()
+
+    class Meta:
+        indexes = [models.Index(fields=["session", "id"], name="ai_session_gate_latest")]
+
+    def clean(self):
+        if not self.reason or not self.reason.strip():
+            raise ValidationError({"reason": "Informe o motivo administrativo da alteração."})
+        if self.enabled and not self.fictitious_data_confirmed:
+            raise ValidationError({"fictitious_data_confirmed": "A habilitação exige confirmação de dados fictícios."})
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("O histórico de autorização de IA deve ser preservado.")
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("O histórico de autorização de IA deve ser preservado.")
+
+
 class ClinicalPublication(models.Model):
     """Explicit initial simulated publication; not a signed clinical approval."""
     consultation = models.OneToOneField(Consultation, on_delete=models.PROTECT, related_name="publication")

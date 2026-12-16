@@ -1585,3 +1585,43 @@ revisar o paciente e a consulta demonstrativa exibidos, e confirmar uma vez
 allowlist, autorização, destinatário, prazo e conflitos; grava auditoria e
 reprocessa o evento preservado por inbox/Celery/E3. Só essa confirmação pode
 iniciar o envio de P1. Nenhum convite ou mensagem foi enviado durante o release.
+
+### I6.4 — Groq somente por concessão de sessão (16/12/2026)
+
+O código I6.4 mantém os defaults desligados. A chave `PRECONSULTA_AI_API_KEY`
+deve ser fornecida por arquivo de segredo operacional fora do repositório e
+injetada somente no container `worker`; não use `docker compose config` nem
+`printenv` completo para inspecioná-la. O Compose mantém a configuração normal
+do anchor `x-app` e acrescenta a chave somente ao ambiente do worker.
+
+Não habilite até obter resposta bem-sucedida da Groq para dados fictícios. A
+configuração de demonstração, em overlay local não versionado, exige ambiente
+`homologation`, provedor `openai_compatible`, autorização de dados externos,
+flag global, flag do gate, endpoint/modelo e segredo, além de IDs explícitos da
+consulta, sessão e paciente demonstrativos. A sessão precisa ter convite aceito e
+autorização de contato compatível com a mesma clínica e instância. A chave não
+deve ser copiada para `.env`, `.env.example`, logs ou documentação. Cada allowlist
+deve conter exatamente um ID; listas vazias ou múltiplas bloqueiam a operação.
+
+Depois de validar a API, recrie somente `worker` com o segredo e as flags
+operacionais; não recrie PostgreSQL, Redis, Evolution ou worker documental. Um
+administrador ativo concede ou revoga a sessão com:
+
+```sh
+docker compose exec worker python manage.py set_external_ai_session_gate <SESSION_ID> \
+  --action enable --actor <USUARIO_STAFF> \
+  --reason "Demonstração fictícia autorizada" --confirm-fictitious-data
+```
+
+Para voltar ao fallback E5, revogue primeiro o gate e desligue a flag global
+`PRECONSULTA_CONVERSATIONAL_AI_ENABLED` no ambiente operacional; recrie apenas
+`worker`. Preserve a entrevista e seus registros. A flag de IA permanece falsa
+por padrão e a sessão precisa continuar na allowlist. Não aplique a migração de
+auditoria antes da validação local e CI; ela cria somente
+`PilotConversationalAISessionGateEvent`.
+
+A validação de 16/12/2026 parou antes de uma chamada de chat: o endpoint de
+catálogo respondeu HTTP 401, classificado sanitizadamente como chave rejeitada.
+Nenhum conteúdo foi enviado à API. A Groq não foi habilitada na homologação, a
+sessão não foi alterada e nenhum WhatsApp foi enviado. Atualize o arquivo
+secreto fora do Git antes de retomar.

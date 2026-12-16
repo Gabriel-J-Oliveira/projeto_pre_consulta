@@ -248,3 +248,28 @@ avança a revisão. Não amplia o prazo nem introduz sleep fixo. A primeira CI
 identificou uma igualdade de revisão indevida no helper; a condição foi ajustada
 e só será considerada validada quando o run posterior passar nas três
 repetições e na suíte completa.
+
+### I6.4 — integração Groq restrita (16/12/2026)
+
+A implementação adiciona o `reasoning_effort` opcional ao adaptador compatível
+com OpenAI, remove `minItems` do schema enviado em modo estrito (a evidência
+continua obrigatória pelo validador Python), e define cabeçalhos HTTP explícitos.
+O Compose injeta a chave somente no worker. A autorização externa requer
+simultaneamente configuração de homologação, flags explícitas, consulta, sessão
+e paciente fictícios em allowlists, convite aceito, autorização do contato e concessão
+auditável por operador ativo. A concessão é por sessão, append-only e revogável;
+uma proposta em voo perde validade se o gate mudar. E3 segue como único dono das
+transições e E5 permanece fallback. Cada allowlist aceita exatamente um ID para
+consulta, sessão e paciente, restringindo a execução a um único atendimento.
+
+O prompt transmitido limita-se à pergunta, campos permitidos, resposta atual e
+contexto limitado da própria sessão; não inclui nome, telefone, documentos nem
+IDs de paciente/consulta. A confirmação de dados fictícios é explícita e o
+operador precisa conceder o gate somente depois de verificar o atendimento.
+Detalhes operacionais e reversão estão em [`deploy.md`](../deploy.md).
+
+Validação externa real não foi concluída: a consulta ao catálogo da Groq foi
+rejeitada com HTTP 401 (`invalid_key`/`key_rejected`), antes de qualquer chamada
+de chat. Não habilitar a IA nem declarar a demonstração pronta até configurar uma
+chave válida fora do Git e validar uma chamada fictícia, contrato, fallback e
+latência. A entrevista e o envio WhatsApp não foram acionados por esta alteração.

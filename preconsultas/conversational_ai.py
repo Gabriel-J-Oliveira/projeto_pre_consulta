@@ -199,7 +199,7 @@ class OpenAICompatibleProvider(ChatProvider):
     name = "openai_compatible"
 
     def __init__(self, endpoint: str, model: str, api_key: str, timeout: int = MAX_SECONDS,
-                 response_format: str = "json_schema"):
+                 response_format: str = "json_schema", reasoning_effort: str | None = None):
         if not IDENTIFIER.fullmatch(model) or not api_key:
             raise InterpretationError("provider_not_configured")
         if urlsplit(endpoint).scheme != "https":
@@ -210,7 +210,10 @@ class OpenAICompatibleProvider(ChatProvider):
         self.timeout = min(max(int(timeout), 1), MAX_SECONDS)
         if response_format not in {"json_schema", "json_object"}:
             raise InterpretationError("unsupported_response_format")
+        if reasoning_effort not in {None, "none", "minimal", "low", "medium", "high", "xhigh", "max"}:
+            raise InterpretationError("unsupported_reasoning_effort")
         self.response_format = response_format
+        self.reasoning_effort = reasoning_effort
 
     def complete(self, *, system: str, user: dict, schema: dict) -> tuple[str, str]:
         if self.response_format == "json_schema":
@@ -220,14 +223,19 @@ class OpenAICompatibleProvider(ChatProvider):
         else:
             response_format = {"type": "json_object"}
             system = system + "\nRetorne JSON conforme este schema; o backend valida tudo: " + json.dumps(schema)
-        payload = json.dumps({
+        payload = {
             "model": self.model, "temperature": 0,
             "response_format": response_format,
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": json.dumps(user, ensure_ascii=False)}],
-        }).encode("utf-8")
+        }
+        if self.reasoning_effort is not None:
+            payload["reasoning_effort"] = self.reasoning_effort
+        payload = json.dumps(payload).encode("utf-8")
         request = Request(self.endpoint + "/chat/completions", data=payload,
-                          headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.api_key},
+                          headers={"Content-Type": "application/json", "Accept": "application/json",
+                                   "User-Agent": "LumePreConsulta/1.0",
+                                   "Authorization": "Bearer " + self.api_key},
                           method="POST")
         try:
             with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=self.timeout) as response:
@@ -303,7 +311,9 @@ def _schema(allowed_fields, prior_turns=()):
                 "properties": {
                     "key": {"type": "string", "enum": list(allowed_fields)},
                     "value": {"type": "string"},
-                    "evidence": {"type": "array", "minItems": 1, "items": {
+                    # Groq's strict-schema subset does not document minItems;
+                    # validate non-empty evidence in Python below instead.
+                    "evidence": {"type": "array", "items": {
                         "type": "object", "additionalProperties": False,
                         "properties": {"turn": {"type": "string", "enum": turn_names},
                                        "quote": {"type": "string"}},
@@ -334,7 +344,9 @@ def _configured_provider():
         if not endpoint or not model or not api_key:
             raise InterpretationError("provider_not_configured")
         response_format = os.getenv("PRECONSULTA_AI_RESPONSE_FORMAT", "json_schema").casefold()
-        return OpenAICompatibleProvider(endpoint, model, api_key, response_format=response_format)
+        reasoning_effort = os.getenv("PRECONSULTA_AI_REASONING_EFFORT", "").strip().casefold() or None
+        return OpenAICompatibleProvider(endpoint, model, api_key, response_format=response_format,
+                                        reasoning_effort=reasoning_effort)
     raise InterpretationError("unsupported_provider")
 
 
