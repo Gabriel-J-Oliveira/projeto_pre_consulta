@@ -1606,12 +1606,16 @@ def _semantic_reply_candidate(reply_id):
         session = InterviewSession.objects.filter(pk=invite.session_id).first()
         if (session is None or invite.state != "accepted" or session.state != "in_progress"
                 or session.current_question not in {f"P{i}" for i in range(1, 9)}
-                or session.question_state not in {"awaiting_answer", "awaiting_clarification"}):
+                or session.question_state not in {"not_presented", "awaiting_answer", "awaiting_clarification"}):
             return None
         prompt = invite.outbound_messages.filter(question_id=session.current_question).order_by(
             "-revision", "-pk",
         ).first()
         if prompt is None or prompt.state not in {"accepted", "uncertain"}:
+            return None
+        recover_presentation = session.question_state == "not_presented"
+        if recover_presentation and (prompt.state != "uncertain" or prompt.started_at is None
+                                     or reply.recorded_at < prompt.started_at):
             return None
         if prompt.started_at and reply.occurred_at < prompt.started_at.replace(microsecond=0):
             return None
@@ -1632,22 +1636,14 @@ def _semantic_reply_candidate(reply_id):
             return None
         question = session.script["questions"][int(session.current_question[1:])]
         previous = interview._partial_evidence(session)
-        history = interview.semantic_history(session)
+        history = interview.semantic_history(session, since=gate_event.created_at if gate_event_id else None)
         prompts = session.events.filter(
             kind="response_evaluated", question_id=session.current_question,
         )
         if gate_event_id is not None:
-            # Do not export pre-grant history. Keep the complete turn list or none
-            # so that prior_N still identifies the same source in the E3 validator.
-            eligible = session.events.filter(recorded_at__gte=gate_event.created_at)
-            eligible_ids = set(eligible.filter(
-                pk__in=[item["event_id"] for item in history],
-            ).values_list("pk", flat=True))
-            if len(eligible_ids) != len(history):
-                history = []
             # Partial fields can carry values accumulated before the grant.
             previous = None
-            prompts = prompts.none()
+            prompts = prompts.filter(recorded_at__gte=gate_event.created_at)
         previous_fields = previous.data.get("fields", {}) if previous else {}
         previous_answers = [{"question_id": item["question_id"], "text": item["text"]} for item in history]
         prompt_history = list(prompts.order_by("-pk").values_list("data", flat=True)[:2])
@@ -1669,6 +1665,7 @@ def _semantic_reply_candidate(reply_id):
             "clarification": interpretation.clarification, "provider": interpretation.provider,
             "model": interpretation.model, "latency_ms": interpretation.latency_ms,
             "gate_event_id": gate_event_id,
+            "presentation_outbound_id": prompt.pk if recover_presentation else None,
         }
     except conversational_ai.InterpretationError as error:
         logger.warning("pilot_wa stage=semantic_interpretation outcome=fallback reason=%s", str(error))
@@ -1698,6 +1695,9 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
     match = REPLY.fullmatch(text)
     plain_decision = _plain_consent_decision(text)
     session = InterviewSession.objects.select_for_update().get(pk=invite.session_id)
+    initial_revision = session.revision
+    observed_presentation_id = None
+    gate_event = None
     if (semantic_candidate and semantic_candidate.get("gate_event_id") is not None
             and not ai_session_gate.candidate_gate_is_current(
                 session.pk, semantic_candidate["gate_event_id"],
@@ -1706,6 +1706,8 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
         # E5 may still handle the reply under its ordinary deterministic rules.
         semantic_candidate = None
         logger.info("pilot_wa stage=semantic_interpretation outcome=discarded reason=session_gate_changed")
+    if semantic_candidate and semantic_candidate.get("gate_event_id") is not None:
+        gate_event = ai_session_gate.active_external_gate_event(session.pk)
     plain_p0 = bool(
         plain_decision and session.state in {"created", "awaiting_acceptance"}
         and session.current_question in {None, "P0"} and invite.active
@@ -1829,6 +1831,7 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
                 reply.save(update_fields=["state"])
                 return
             session.refresh_from_db()
+            observed_presentation_id = latest_prompt.pk
             PilotWhatsAppOperationalEvent.objects.create(
                 consultation_id=session.consultation_id, kind="outbound_response_observed", outbound=latest_prompt,
             )
@@ -1898,18 +1901,22 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
             kind, override = "question", None
         else:
             semantic_result = None
+            presentation_id = semantic_candidate.get("presentation_outbound_id") if semantic_candidate else None
             if (semantic_candidate and semantic_candidate["session_id"] == session.pk
-                    and semantic_candidate["revision"] == session.revision
+                    and semantic_candidate["revision"] == initial_revision
+                    and presentation_id == observed_presentation_id
+                    and session.revision == initial_revision + int(observed_presentation_id is not None)
                     and semantic_candidate["question_id"] == session.current_question
                     and semantic_candidate["answer_digest"] == hashlib.sha256(text.encode("utf-8")).hexdigest()):
                 semantic_result = {key: semantic_candidate[key] for key in (
                     "session_id", "revision", "question_id", "answer_digest", "classification",
                     "fields", "evidence", "clarification", "provider", "model", "latency_ms",
                 )}
+                semantic_result["revision"] = session.revision
             evaluated = interview.evaluate_response(
                 session.pk, actor=invite.operator, expected_revision=session.revision,
                 question_id=session.current_question, source_text=text, channel_incoming=reply,
-                semantic_result=semantic_result,
+                semantic_result=semantic_result, semantic_history_since=gate_event.created_at if gate_event else None,
             )
             progress = evaluated.progress
             kind = "clarification" if evaluated.prompt_kind == "clarification" else "decision" if evaluated.prompt_kind == "decision" else "question"

@@ -443,15 +443,18 @@ def _partial_evidence(session):
     ).order_by("-pk").first()
 
 
-def semantic_history(session):
+def semantic_history(session, *, since=None):
     """Return bounded accepted answers plus current-step attempts for evidence anchoring."""
     sources = {}
+    eligible = session.events.all()
+    if since is not None:
+        eligible = eligible.filter(recorded_at__gte=since)
     for question_id, answer in session.answers.items():
         if question_id not in {f"P{i}" for i in range(1, 9)} or answer.get("outcome") != "answered":
             continue
         for reference in answer.get("references", []):
             event_id = reference.get("source_id")
-            event = session.events.filter(pk=event_id, question_id=question_id,
+            event = eligible.filter(pk=event_id, question_id=question_id,
                                           kind__in=("response", "response_evaluated")).first()
             if event and event.data.get("source_text"):
                 sources[event.pk] = {"event_id": event.pk, "question_id": question_id,
@@ -461,7 +464,7 @@ def semantic_history(session):
         boundary = events.filter(kind__in=("response", "correction_requested")).order_by("-pk").first()
         if boundary is not None:
             events = events.filter(pk__gt=boundary.pk)
-        for event in events.filter(kind="response_evaluated").order_by("pk"):
+        for event in eligible.filter(pk__in=events, kind="response_evaluated").order_by("pk"):
             if event.data.get("source_text"):
                 sources[event.pk] = {"event_id": event.pk, "question_id": event.question_id,
                                      "text": event.data["source_text"]}
@@ -516,7 +519,7 @@ def _distinct_clarification(session, definition, result, previous, fields):
 
 @transaction.atomic
 def evaluate_response(session_id, *, actor, expected_revision, question_id, source_text, recap_version=None,
-                      channel_incoming=None, semantic_result=None):
+                      channel_incoming=None, semantic_result=None, semantic_history_since=None):
     """Apply a free-text answer in the fictitious pilot using the local evaluator."""
     session, actor = _locked(session_id, actor, expected_revision, doctor_only=channel_incoming is None)
     source_text = _text(source_text)
@@ -540,14 +543,22 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
     definition = session.script["questions"][int(question_id[1:])]
     previous_event = _partial_evidence(session)
     previous = previous_event.data["fields"] if previous_event is not None else {}
-    prior_turns = semantic_history(session)
+    prior_turns = semantic_history(session, since=semantic_history_since)
     turn_sources = {f"prior_{index + 1}": item["text"] for index, item in enumerate(prior_turns)}
     turn_sources["current"] = source_text
     result = assess(definition, source_text, command, previous, has_documents=bool(session.documents))
+    negative_field = {"P5": "medication_use", "P6": "allergies"}.get(question_id)
+    contextual_negative = (not previous and result.intent == "answer"
+                           and conversational_ai.contextual_negative(negative_field, source_text))
+    if contextual_negative:
+        result = type(result)("sufficient", fields={negative_field: source_text.strip()})
+    if question_id == "P5" and "medication_use" in previous and result.intent in {"unknown", "decline"}:
+        # The patient declined or did not know the optional detail, not the already reported use.
+        result = type(result)("sufficient")
     # Preserve deterministic control decisions. A language model is permitted
     # to interpret free text, but it cannot turn an E5-detected off-topic or
     # contradictory answer into a completed clinical step.
-    if (result.classification in {"off_topic", "contradictory"}
+    if (result.intent != "answer" or result.conflict or result.classification in {"off_topic", "contradictory"}
             or command.startswith("corrigindo:") and result.classification == "sufficient"):
         semantic_result = None
     interpreter = None
@@ -569,7 +580,8 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                     or any(type(value) is not str or not value or len(value) > 500
                            for value in fields.values())):
                 raise ValueError("invalid semantic proposal")
-            conversational_ai.validate_anchored_fields(fields, semantic_result["evidence"], turn_sources)
+            conversational_ai.validate_anchored_fields(fields, semantic_result["evidence"], turn_sources,
+                                                       previous_fields=previous)
             conflicts = {key for key, value in fields.items()
                          if key in previous and not conversational_ai.same_normalized_value(previous[key], value)}
             explicit_correction = (
@@ -585,7 +597,15 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                 result = type(result)("off_topic", clarification=semantic_result.get("clarification") or definition["prompt"])
             else:
                 combined = previous | fields
-                if set(definition["required_fields"]) <= combined.keys():
+                medication_detail_needed = (
+                    question_id == "P5" and "medication_use" in fields and "medication_name" not in combined
+                    and "medication_use" not in previous and not contextual_negative
+                    and result.classification != "sufficient"
+                )
+                if medication_detail_needed:
+                    result = type(result)("partial", fields=fields,
+                                          clarification="Quais medicamentos você usa, se souber?")
+                elif set(definition["required_fields"]) <= combined.keys():
                     result = type(result)("sufficient", fields=fields)
                 elif fields:
                     result = type(result)("partial", fields=fields,
@@ -608,6 +628,10 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
         except (KeyError, TypeError, ValueError):
             # A malformed or stale model proposal never changes the deterministic E5 result.
             interpreter = {"provider": "rejected", "evidence": "fallback_e5"}
+    if (question_id == "P5" and result.classification == "partial" and result.intent == "answer"
+            and "medication_use" in result.fields and "medication_name" not in (previous | result.fields)):
+        result = type(result)("partial", fields=result.fields,
+                              clarification="Quais medicamentos você usa, se souber?")
     if result.classification != "sufficient" and result.intent == "answer":
         result = _distinct_clarification(session, definition, result, previous, result.fields)
     prompt = prompt_kind = None
