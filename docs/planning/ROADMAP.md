@@ -2698,12 +2698,16 @@ WhatsApp foi enviada.
 
 `manage.py check`, `makemigrations --check --dry-run`, testes focados (27) e a
 suíte Django local (523 testes, 24 skips de infraestrutura) passaram em SQLite
-temporário. `git diff --check` passou. CI PostgreSQL 17/Redis e publicação na PR
-#29 ainda pendentes. Este Windows não tem Docker/Compose nem PyYAML para validar
-a composição por execução local. Depois da CI, seguir somente para validação
-Groq com dados fictícios após atualizar o segredo operacional fora do Git;
-manter E5 até contrato, evidências, fallback, latência e isolamento por sessão
-passarem.
+temporário. `git diff --check` passou. O commit `2e59897ad5ed3f97e169408b0e6bad8d96abd244`
+foi enviado por fast-forward para a branch já ligada à PR #29. CI PostgreSQL
+17/Redis passou no run [49876376226](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49876376226),
+incluindo checks, migration, carga demo idempotente, três repetições do E2E I4
+e suíte Django. A PR #29 permanece draft e aberta; não houve implantação porque
+a API rejeitou a chave antes de uma chamada de chat. Este Windows não tem
+Docker/Compose nem PyYAML para validar a composição por execução local. Próximo
+passo: corrigir o segredo operacional fora do Git e validar a Groq com dados
+fictícios; manter E5 até contrato, evidências, fallback, latência e isolamento
+por sessão passarem.
 README e `docs/planning/README.md` foram revisados e não requerem mudança nesta
 etapa; arquitetura e operação foram registradas em `docs/ai/incremento-2.md` e
 `docs/deploy.md`.

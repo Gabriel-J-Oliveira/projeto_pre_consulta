@@ -1617,7 +1617,8 @@ Para voltar ao fallback E5, revogue primeiro o gate e desligue a flag global
 `PRECONSULTA_CONVERSATIONAL_AI_ENABLED` no ambiente operacional; recrie apenas
 `worker`. Preserve a entrevista e seus registros. A flag de IA permanece falsa
 por padrão e a sessão precisa continuar na allowlist. Não aplique a migração de
-auditoria antes da validação local e CI; ela cria somente
+auditoria no banco compartilhado até validar a chave, a chamada fictícia e o
+gate operacional; ela cria somente
 `PilotConversationalAISessionGateEvent`.
 
 A validação de 16/12/2026 parou antes de uma chamada de chat: o endpoint de
