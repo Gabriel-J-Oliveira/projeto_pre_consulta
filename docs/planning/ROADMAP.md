@@ -2495,3 +2495,61 @@ atualizados, sem migration, mantendo IA desligada e os serviços de canal/dados
 inalterados. A PR #28 continua draft, aberta, baseada na PR #27 e sem merge.
 Detalhes e métricas estão em
 [`docs/reports/LUME_I5_2_2026-12-15.md`](../reports/LUME_I5_2_2026-12-15.md).
+
+## 46. I6 — consolidação funcional do piloto (16/12/2026)
+
+Implementação iniciada na branch `codex/i6-pilot-consolidation`, derivada do
+HEAD `effb644b36c066be24117245097ca268c2f6b3f3` da PR #28. A cadeia remota
+#19–#28 continua aberta e empilhada; nenhuma base foi alterada e nenhum merge foi
+realizado. A PR draft desta etapa será baseada na branch da PR #28. CI remota,
+revisão e implantação são gates posteriores e ainda não devem ser declarados
+concluídos.
+
+O trabalho I6 melhora a redação determinística do roteiro para novas sessões
+(`generic-2`), com exemplos, texto livre preservado e esclarecimentos específicos
+por etapa. E3 continua controlando transições; respostas originais e sessões
+existentes permanecem versionadas, sem reinterpretação retroativa. O limite de
+esclarecimentos e o fluxo de resposta parcial/decisão explícita existentes são
+mantidos. A melhoria de E8 harmoniza a página médica de revisão/publicação com o
+shell Aurora, usa rótulos legíveis e mantém proveniência sob demanda; a versão
+publicada não é repetida como se fosse um candidato novo. Não houve mudança em
+modelos, migrações, regras de publicação, permissões ou serviços externos.
+
+Validação local inicial no worktree isolado: `manage.py check` aprovado;
+`makemigrations --check --dry-run` sem alterações; suíte Django com SQLite
+isolado, 499 testes aprovados e 23 ignorados por requisitos de ambiente/backend;
+regressão específica da tela E8 aprovada e `git diff --check` limpo. A validação
+visual autenticada Playwright usou somente dados fictícios e banco SQLite
+temporário: login, agenda médica, workspace, revisão/publicação, Central da
+Recepção, layout desktop/mobile e bloqueio HTTP 403 da recepção ao conteúdo
+clínico. Capturas locais ficam em `artifacts/i6-visual/` e não são versionadas.
+Os testes PostgreSQL 17/Redis, E2E repetido e CI GitHub ainda dependem da execução
+da PR desta branch. Não houve implantação neste estado inicial; a VM e os volumes
+compartilhados não foram modificados.
+
+`AGENTS.md`, CONTRIBUTING, conceito e deploy foram revisados. HANDOFF e FLOWS
+foram ajustados para refletir a versão do roteiro e a preservação do snapshot.
+Não é necessária alteração operacional em `docs/deploy.md`: não há dependências,
+configurações ou migrações novas. README e planejamento geral não precisam de
+duplicação adicional.
+
+**Estado da IA:** preparada para futura integração arquitetural, mas desabilitada;
+Qwen2.5 1.5B foi reprovado na I5.2 e não participa do runtime operacional. Nenhum
+novo experimento de modelo, prompt, hardware ou quantização foi iniciado.
+
+**Integração proposta (sem executar merges):** integrar #8 à `main`; atualizar e
+revalidar #9–#14 em ordem (#9, #10, #11, #12, #13, #14), mantendo #15 como o
+merge de E7 já incorporado em `chore/pre-ai-handoff`; então atualizar a base de
+#16 para `main` e integrar #16, #17, #18, #19, #20, #21, #22, #23, #24, #25,
+#26, #27, #28 e I6 em sequência. Antes de cada merge: CI verde no HEAD e na base
+atualizada, sem conflitos, revisão humana vigente e aprovação exigida pela
+proteção. Não integrar uma pilha inteira sem revalidar aprovações após cada
+atualização de base.
+
+**Rollback de homologação:** manter a imagem e o release anterior identificados
+por tag/digest; em falha, reverter apenas web/worker para essa imagem, sem reset
+do checkout sujo, sem remoção de volumes, sem rollback destrutivo de dados. I6
+não adiciona migration. Próximos gates: revisar diff e arquivos staged, publicar
+PR draft sobre #28, aguardar CI PostgreSQL 17/Redis real e somente então avaliar
+release isolado no cluster experimental de desktops. Nunca usar infraestrutura
+de produção da Controlsul.

@@ -1,17 +1,17 @@
-"""Stable generic-1 script shared by the pilot engine and the E1 contract examples."""
+"""Versioned deterministic interview script shared by the pilot engine and contracts."""
 
-SCRIPT = {"script_id": "generic", "version": "generic-1"}
+SCRIPT = {"script_id": "generic", "version": "generic-2"}
 PROMPTS = (
     "Esta é uma demonstração com dados fictícios. Concorda em participar?",
-    "Qual é o motivo desta consulta fictícia?",
-    "Quando isso começou e como evoluiu?",
-    "Isso afetou alguma atividade do dia a dia?",
-    "Há alguma condição, cirurgia ou internação anterior que queira informar?",
-    "Utiliza algum medicamento? Se souber, informe nome, dose e frequência.",
-    "Tem alguma alergia conhecida?",
-    "Deseja enviar um exame ou documento fictício?",
-    "Há mais alguma informação que deseja acrescentar?",
-    "Deseja corrigir alguma informação ou confirmar o encerramento?",
+    "O que motivou esta consulta fictícia? Conte do seu jeito. Ex.: uma consulta de rotina ou algo que queira conversar com o médico.",
+    "Quando você percebeu isso pela primeira vez e o que mudou desde então? Ex.: começou há três dias e piorou ontem.",
+    "Como isso afetou suas atividades do dia a dia? Ex.: sono, trabalho ou caminhada. Se não afetou, pode dizer isso também.",
+    "Há alguma condição de saúde, cirurgia ou internação anterior que queira contar? Se não souber ou preferir não responder, diga isso.",
+    "Você usa algum medicamento? Se souber, informe nome, dose e frequência. Ex.: nome e horário em que costuma tomar.",
+    "Você tem alguma alergia conhecida? Se não tiver ou não souber, pode dizer isso.",
+    "Você pretende enviar algum exame ou documento fictício? Por este canal, responda apenas sim ou não; não envie arquivos.",
+    "Há outra informação que você queira registrar antes do encerramento? Pode responder livremente ou dizer que não deseja acrescentar.",
+    "Confira a recapitulação: deseja corrigir alguma resposta ou confirmar o encerramento?",
 )
 FIELDS = (
     ("acceptance",), ("reason",), ("onset", "evolution"), ("impact",), ("history",),

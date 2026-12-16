@@ -96,7 +96,7 @@
     "data": {
       "script": {
         "script_id": "generic",
-        "version": "generic-1"
+        "version": "generic-2"
       },
       "scope": "project_demo",
       "questions": [
@@ -119,7 +119,7 @@
         },
         {
           "question_id": "P1",
-          "prompt": "Qual é o motivo desta consulta fictícia?",
+          "prompt": "O que motivou esta consulta fictícia? Conte do seu jeito. Ex.: uma consulta de rotina ou algo que queira conversar com o médico.",
           "allowed_fields": [
             "reason"
           ],
@@ -136,7 +136,7 @@
         },
         {
           "question_id": "P2",
-          "prompt": "Quando isso começou e como evoluiu?",
+          "prompt": "Quando você percebeu isso pela primeira vez e o que mudou desde então? Ex.: começou há três dias e piorou ontem.",
           "allowed_fields": [
             "onset",
             "evolution"
@@ -155,7 +155,7 @@
         },
         {
           "question_id": "P3",
-          "prompt": "Isso afetou alguma atividade do dia a dia?",
+          "prompt": "Como isso afetou suas atividades do dia a dia? Ex.: sono, trabalho ou caminhada. Se não afetou, pode dizer isso também.",
           "allowed_fields": [
             "impact"
           ],
@@ -172,7 +172,7 @@
         },
         {
           "question_id": "P4",
-          "prompt": "Há alguma condição, cirurgia ou internação anterior que queira informar?",
+          "prompt": "Há alguma condição de saúde, cirurgia ou internação anterior que queira contar? Se não souber ou preferir não responder, diga isso.",
           "allowed_fields": [
             "history"
           ],
@@ -189,7 +189,7 @@
         },
         {
           "question_id": "P5",
-          "prompt": "Utiliza algum medicamento? Se souber, informe nome, dose e frequência.",
+          "prompt": "Você usa algum medicamento? Se souber, informe nome, dose e frequência. Ex.: nome e horário em que costuma tomar.",
           "allowed_fields": [
             "medication_use",
             "medication_name",
@@ -209,7 +209,7 @@
         },
         {
           "question_id": "P6",
-          "prompt": "Tem alguma alergia conhecida?",
+          "prompt": "Você tem alguma alergia conhecida? Se não tiver ou não souber, pode dizer isso.",
           "allowed_fields": [
             "allergies"
           ],
@@ -226,7 +226,7 @@
         },
         {
           "question_id": "P7",
-          "prompt": "Deseja enviar um exame ou documento fictício?",
+          "prompt": "Você pretende enviar algum exame ou documento fictício? Por este canal, responda apenas sim ou não; não envie arquivos.",
           "allowed_fields": [
             "documents_decision"
           ],
@@ -243,7 +243,7 @@
         },
         {
           "question_id": "P8",
-          "prompt": "Há mais alguma informação que deseja acrescentar?",
+          "prompt": "Há outra informação que você queira registrar antes do encerramento? Pode responder livremente ou dizer que não deseja acrescentar.",
           "allowed_fields": [
             "additional_information"
           ],
@@ -260,7 +260,7 @@
         },
         {
           "question_id": "P9",
-          "prompt": "Deseja corrigir alguma informação ou confirmar o encerramento?",
+          "prompt": "Confira a recapitulação: deseja corrigir alguma resposta ou confirmar o encerramento?",
           "allowed_fields": [
             "confirmation"
           ],
@@ -287,7 +287,7 @@
     "data": {
       "script": {
         "script_id": "generic",
-        "version": "generic-1"
+        "version": "generic-2"
       },
       "state": "in_progress",
       "resume_state": null,
@@ -313,7 +313,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "cba04c888733f2c0fbacda68538dde7062254075ad7addebdb9c91a42c17bec1",
+      "context_id": "070b067e4e8d3819b4cfc3544d9d5c74ea373eb271c41cd7b587045d1f20ddcc",
       "participation": {
         "evidence_id": 10,
         "version": "demo-1",
@@ -322,11 +322,11 @@
       },
       "script": {
         "script_id": "generic",
-        "version": "generic-1"
+        "version": "generic-2"
       },
       "question": {
         "question_id": "P5",
-        "prompt": "Utiliza algum medicamento? Se souber, informe nome, dose e frequência.",
+        "prompt": "Você usa algum medicamento? Se souber, informe nome, dose e frequência. Ex.: nome e horário em que costuma tomar.",
         "allowed_fields": [
           "medication_use",
           "medication_name",
@@ -369,7 +369,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "cba04c888733f2c0fbacda68538dde7062254075ad7addebdb9c91a42c17bec1",
+      "context_id": "070b067e4e8d3819b4cfc3544d9d5c74ea373eb271c41cd7b587045d1f20ddcc",
       "result": {
         "classification": "sufficient",
         "intent": "answer",
@@ -405,7 +405,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "90445aadeab930c3ff76e7d68b9210a6ddafae62e6235e0fb2144097c33509fd",
+      "context_id": "36ca199e3f717f3b5b0265b5fe87e5b91f2f1e892e54c0846eec259e5cd8b0fc",
       "participation": {
         "evidence_id": 10,
         "version": "demo-1",
@@ -414,11 +414,11 @@
       },
       "script": {
         "script_id": "generic",
-        "version": "generic-1"
+        "version": "generic-2"
       },
       "question": {
         "question_id": "P5",
-        "prompt": "Utiliza algum medicamento? Se souber, informe nome, dose e frequência.",
+        "prompt": "Você usa algum medicamento? Se souber, informe nome, dose e frequência. Ex.: nome e horário em que costuma tomar.",
         "allowed_fields": [
           "medication_use",
           "medication_name",
@@ -461,7 +461,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "90445aadeab930c3ff76e7d68b9210a6ddafae62e6235e0fb2144097c33509fd",
+      "context_id": "36ca199e3f717f3b5b0265b5fe87e5b91f2f1e892e54c0846eec259e5cd8b0fc",
       "result": {
         "question_id": "P5",
         "question": "Consegue informar o nome do medicamento fictício?",
@@ -481,7 +481,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "c0cdd4a2add07f4ddd8bc1ec69f346453dc3c9c5afe399d919f97581c1c8b758",
+      "context_id": "728b4a06ffbfa5b974a72d337779b2dbdbccd86fd604b93e75ce1fb2190c4d15",
       "participation": {
         "evidence_id": 10,
         "version": "demo-1",
@@ -490,7 +490,7 @@
       },
       "script": {
         "script_id": "generic",
-        "version": "generic-1"
+        "version": "generic-2"
       },
       "question": null,
       "prior_answers": [],
@@ -518,7 +518,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "c0cdd4a2add07f4ddd8bc1ec69f346453dc3c9c5afe399d919f97581c1c8b758",
+      "context_id": "728b4a06ffbfa5b974a72d337779b2dbdbccd86fd604b93e75ce1fb2190c4d15",
       "result": {
         "items": [
           {
@@ -543,7 +543,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "3a63dc90e3e3e3957a10cb612d4e37f238c44618abbae2be8b15e8fd010d2765",
+      "context_id": "290c588ccd8559ce68afb10bd43271b252b56e86f74c260fee4efa606468fd75",
       "participation": {
         "evidence_id": 10,
         "version": "demo-1",
@@ -552,7 +552,7 @@
       },
       "script": {
         "script_id": "generic",
-        "version": "generic-1"
+        "version": "generic-2"
       },
       "question": null,
       "prior_answers": [],
@@ -580,7 +580,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "3a63dc90e3e3e3957a10cb612d4e37f238c44618abbae2be8b15e8fd010d2765",
+      "context_id": "290c588ccd8559ce68afb10bd43271b252b56e86f74c260fee4efa606468fd75",
       "result": {
         "items": [
           {
@@ -659,7 +659,7 @@
       "participant_ref": "participant-demo",
       "question_id": "P5",
       "purpose": "question",
-      "text": "Utiliza algum medicamento? Se souber, informe nome, dose e frequência.",
+      "text": "Você usa algum medicamento? Se souber, informe nome, dose e frequência. Ex.: nome e horário em que costuma tomar.",
       "clarification_slot": null,
       "attempt": 1
     }

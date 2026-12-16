@@ -215,7 +215,7 @@ def create_session(consultation_id, *, actor, previous_session_id=None):
     else:
         _require(previous_session_id is None, "invalid_previous_session")
     script = validate({
-        "contract_version": "interview.v1", "operation": "define", "request_id": "generic-1",
+        "contract_version": "interview.v1", "operation": "define", "request_id": SCRIPT["version"],
         "session_id": None, "expected_revision": None,
         "data": {"script": SCRIPT, "scope": "project_demo", "questions": [question(i) for i in range(10)]},
     })["data"]
@@ -491,12 +491,24 @@ def _distinct_clarification(session, definition, result, previous, fields):
         else:
             prompt = "Desde que começou, o que mudou na situação?"
     else:
-        labels = {"reason": "o motivo da consulta", "impact": "o impacto na rotina", "history": "o histórico mencionado",
-                  "medication_use": "o uso de medicamentos", "medication_name": "o nome do medicamento, se souber",
-                  "allergies": "a informação sobre alergias", "documents_decision": "se pretende enviar documentos",
-                  "additional_information": "outra informação que queira registrar"}
-        detail = ", ".join(labels.get(name, "a informação solicitada") for name in sorted(missing))
-        prompt = f"Não consegui identificar {detail}. Pode explicar com outras palavras?"
+        specific = {
+            "P1": "Ainda não identifiquei o motivo. É uma consulta de rotina ou há algo específico que queira conversar com o médico?",
+            "P3": "Qual atividade ficou mais difícil ou mudou? Pode ser, por exemplo, dormir, trabalhar ou caminhar.",
+            "P4": "O que você lembra sobre alguma condição de saúde, cirurgia ou internação anterior? Se não souber, pode registrar isso.",
+            "P5": "Você usa algum medicamento atualmente? Se sim, diga o nome e, se souber, a dose ou o horário. Se não usa, diga isso.",
+            "P6": "Você tem alguma alergia conhecida? Se não souber ou não tiver, diga qual dessas opções descreve melhor sua resposta.",
+            "P7": "Você pretende enviar um documento fictício ou prefere não enviar? Não envie arquivos por este canal.",
+            "P8": "Que outra informação você gostaria de deixar registrada? Se não houver, pode dizer que não deseja acrescentar.",
+        }
+        if session.script.get("script", {}).get("version") == "generic-2" and session.current_question in specific:
+            prompt = specific[session.current_question]
+        else:
+            labels = {"reason": "o motivo da consulta", "impact": "o impacto na rotina", "history": "o histórico mencionado",
+                      "medication_use": "o uso de medicamentos", "medication_name": "o nome do medicamento, se souber",
+                      "allergies": "a informação sobre alergias", "documents_decision": "se pretende enviar documentos",
+                      "additional_information": "outra informação que queira registrar"}
+            detail = ", ".join(labels.get(name, "a informação solicitada") for name in sorted(missing))
+            prompt = f"Não consegui identificar {detail}. Pode explicar com outras palavras?"
     if _normalize_clarification(prompt) in prior:
         prompt = "Para eu registrar sua resposta com clareza, pode explicar esse ponto de outra forma?"
     return type(result)(result.classification, result.intent, result.fields, result.routine_visit, prompt)

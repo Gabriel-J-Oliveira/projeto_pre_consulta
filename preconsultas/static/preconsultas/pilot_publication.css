@@ -1,0 +1,82 @@
+.medical-publication-page {
+  color: var(--med-ink);
+  background: var(--med-canvas);
+  font-family: Inter, "Segoe UI", sans-serif;
+}
+
+.publication-main { padding-top: 28px; }
+.publication-main > p:first-child { margin: 0 0 16px; }
+.publication-main > p:first-child a { color: var(--med-green); }
+.publication-main .agenda-card {
+  margin-bottom: 18px;
+  padding: clamp(18px, 3vw, 28px);
+  border-color: var(--med-border);
+  border-radius: 17px;
+  background: var(--med-paper);
+  box-shadow: var(--med-shadow);
+}
+.publication-main .agenda-card__heading h1,
+.publication-main > .agenda-card > h2 {
+  margin: 0;
+  color: var(--med-ink);
+  font: 500 clamp(25px, 3vw, 34px)/1.2 Georgia, "Times New Roman", serif;
+}
+.publication-main h2,
+.publication-main h3 { color: var(--med-ink); }
+.publication-main h3 { margin-top: 25px; font-size: 16px; }
+.publication-main p,
+.publication-main label { color: #425b55; line-height: 1.6; }
+.publication-main small,
+.publication-main code { overflow-wrap: anywhere; }
+.publication-main form { margin-block: 14px; }
+.publication-main form label { display: block; margin: 12px 0; }
+.publication-main input:not([type="checkbox"]),
+.publication-main select,
+.publication-main textarea {
+  max-width: 100%;
+  border: 1px solid var(--med-border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  color: var(--med-ink);
+  background: #fff;
+  font: inherit;
+}
+.publication-main textarea { width: min(100%, 720px); min-height: 96px; }
+.publication-main :is(button, a, input, select, textarea):focus-visible {
+  outline: 3px solid #4b9b83;
+  outline-offset: 3px;
+}
+.publication-main .filter-button { min-height: 42px; border-radius: 10px; background: var(--med-green); }
+.publication-main .summary-item {
+  border-color: var(--med-border);
+  border-radius: 11px;
+  background: #fff;
+}
+.publication-main .server-messages { padding: 10px 14px; border-radius: 10px; color: #175642; background: #e8f5ee; }
+
+@media (max-width: 640px) {
+  .publication-main { padding: 20px 14px 40px; }
+  .publication-main .agenda-card__heading { align-items: start; }
+  .publication-main .agenda-card__heading > div { min-width: 0; }
+  .publication-main form button { width: 100%; }
+}
+
+@media print {
+  .medical-publication-page { background: #fff; }
+  .medical-publication-page .medical-topbar,
+  .publication-main > p:first-child,
+  .publication-main form,
+  .publication-main .filter-button { display: none !important; }
+  .publication-main { max-width: none; padding: 0; }
+  .publication-main .agenda-card { break-inside: avoid; box-shadow: none; }
+  .publication-main .summary-item { break-inside: avoid; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .medical-publication-page *, .medical-publication-page *::before, .medical-publication-page *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}

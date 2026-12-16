@@ -592,6 +592,53 @@ def publish(request, slug):
     return redirect("preconsultas:detail", slug=slug)
 
 
+def _publication_display(content):
+    """Human-readable E8 projection; internal IDs and fingerprints stay in the audit record."""
+    question_labels = {
+        "P0": "Participação", "P1": "Motivo da consulta", "P2": "Início e evolução",
+        "P3": "Impacto na rotina", "P4": "Histórico informado", "P5": "Medicamentos",
+        "P6": "Alergias", "P7": "Documentos", "P8": "Informações adicionais",
+        "P9": "Confirmação do encerramento",
+    }
+    outcome_labels = {
+        "answered": "Resposta registrada", "partial": "Informação parcial",
+        "unknown": "Paciente não soube informar", "declined": "Paciente preferiu não responder",
+        "not_applicable": "Não se aplica",
+    }
+    field_labels = {
+        "acceptance": "Participação", "reason": "Motivo relatado", "onset": "Quando começou",
+        "evolution": "Como evoluiu", "impact": "Impacto relatado", "history": "Histórico informado",
+        "medication_use": "Uso de medicamentos", "medication_name": "Medicamento informado",
+        "dose": "Dose informada", "frequency": "Frequência informada", "allergies": "Alergias informadas",
+        "documents_decision": "Decisão sobre documentos", "additional_information": "Informação adicional",
+        "confirmation": "Confirmação",
+    }
+    state_labels = {
+        "received": "Recebido", "queued": "Na fila", "processing": "Em processamento",
+        "succeeded": "Processado", "failed": "Falha no processamento", "rejected": "Não aceito",
+    }
+    answers = []
+    for answer in content.get("answers", []):
+        fields = []
+        for key, value in answer.get("structured_fields", {}).items():
+            if key == "documents_decision":
+                value = {"none": "Não enviará documentos", "finished": "Encerrou o envio"}.get(value, value)
+            fields.append({"label": field_labels.get(key, "Informação registrada"), "value": value})
+        answers.append({
+            "label": question_labels.get(answer.get("question_id"), "Resposta do paciente"),
+            "outcome_label": outcome_labels.get(answer.get("outcome"), "Registrado"),
+            "text": answer.get("text"),
+            "fields": fields,
+            "source_count": len(answer.get("references", [])),
+        })
+    documents = [{"number": index, "state_label": state_labels.get(document.get("state"), "Estado registrado"),
+                  "pages": document.get("pages", []), "limitations": document.get("limitations", [])}
+                 for index, document in enumerate(content.get("documents", []), start=1)]
+    comparisons = [{"label": question_labels.get(item.get("question_id"), "Relato do paciente")}
+                   for item in content.get("comparisons", [])]
+    return {"answers": answers, "documents": documents, "comparisons": comparisons}
+
+
 @login_required
 @require_GET
 def pilot_publication(request, session_id):
@@ -599,20 +646,42 @@ def pilot_publication(request, session_id):
     workspace = pilot_publication_service.publication_workspace(session_id, actor=request.user)
     content = (workspace["candidate"].content if workspace["candidate"] else
                workspace["publication"].content_snapshot if workspace["publication"] else {})
+    question_labels = {"P0": "Participação", "P1": "Motivo da consulta", "P2": "Início e evolução",
+                       "P3": "Impacto na rotina", "P4": "Histórico informado", "P5": "Medicamentos",
+                       "P6": "Alergias", "P7": "Documentos", "P8": "Informações adicionais",
+                       "P9": "Confirmação do encerramento"}
+    field_labels = {"reason": "motivo relatado", "onset": "início", "evolution": "evolução",
+                    "impact": "impacto na rotina", "history": "histórico informado",
+                    "medication_use": "uso de medicamentos", "medication_name": "medicamento informado",
+                    "dose": "dose informada", "frequency": "frequência informada", "allergies": "alergias",
+                    "documents_decision": "decisão sobre documentos",
+                    "additional_information": "informação adicional"}
     correction_items = []
     for answer in content.get("answers", []):
         question_id = answer.get("question_id")
-        correction_items.append({"key": f"answer:{question_id}", "label": f"Resposta {question_id}"})
+        correction_items.append({"key": f"answer:{question_id}",
+                                 "label": question_labels.get(question_id, "Resposta do paciente")})
         for field in answer.get("structured_fields", {}):
             correction_items.append({"key": f"answer_field:{question_id}:{field}",
-                                     "label": f"{question_id} · {field}"})
-    for doc in content.get("documents", []):
+                                     "label": f"{question_labels.get(question_id, 'Resposta')} · {field_labels.get(field, 'informação registrada')}"})
+    for document_number, doc in enumerate(content.get("documents", []), start=1):
         for page in doc.get("pages", []):
             correction_items.append({"key": f"document:{doc['document_id']}:{page['number']}",
-                                     "label": f"Documento {doc['document_id']} · página {page['number']}"})
+                                     "label": f"Documento {document_number} · página {page['number']}"})
+    correction_labels = {item["key"]: item["label"] for item in correction_items}
+    for correction in workspace.get("corrections", []):
+        correction.display_item = correction_labels.get(correction.item_key, "Informação revisada")
     return render(request, "preconsultas/pilot_publication.html", {
         **workspace,
         "correction_items": correction_items,
+        "show_candidate": bool(workspace["candidate"] and (
+            not workspace["publication"]
+            or workspace["candidate"].pk != workspace["publication"].candidate_id
+        )),
+        "candidate_display": _publication_display(workspace["candidate"].content)
+        if workspace["candidate"] else None,
+        "published_display": _publication_display(workspace["publication"].content_snapshot)
+        if workspace["publication"] else None,
         "workspace_url": reverse("preconsultas:pilot_publication", args=[session_id]),
     })
 
