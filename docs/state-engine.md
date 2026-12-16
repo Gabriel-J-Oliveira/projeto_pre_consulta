@@ -222,3 +222,22 @@ tem uma revisão médica independente e correções append-only com proveniênci
 O serviço reutiliza a sessão do piloto como primeiro lock, seguindo E7. A migração
 E8 é aditiva, não altera o grafo de transições e não backfilla registros antigos.
 Detalhes do contrato e rotas: [conceito E8](planning/README.md#29-e8--publicação-versionada-e-revisão-médica).
+
+### Encerramento de entrevista ligada ao WhatsApp
+
+Use `preconsultas.whatsapp.cancel_interview_session()` para cancelar pelo E3 e
+desativar o convite na mesma transação. A autorização e a revisão são
+revalidadas pelo serviço da entrevista. Convites e mensagens pendentes são
+desativados/cancelados; recibos aceitos e resultados incertos permanecem
+imutáveis. Um convite ou outbound em `sending` bloqueia o cancelamento sem
+alterações: aguarde o resultado ou a reconciliação do worker e repita com a
+revisão vigente. A repetição depois de cancelado retorna `already_cancelled`.
+
+A ordem de locks é convite, outbound e sessão, compatível com o finalizador de
+envio. Sem convite existente, o serviço trava a sessão e verifica novamente se
+uma fila concorrente criou um convite; nesse caso retorna para nova tentativa em
+vez de inverter a ordem. O comando
+`manage.py cancel_pilot_interview <id> --actor <usuário>` é somente diagnóstico
+por padrão. Execução exige `--execute`, confirmação do mesmo ID, revisão atual e
+justificativa. Nenhum estado de entrevista deve ser alterado diretamente no
+banco.

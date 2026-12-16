@@ -1449,3 +1449,77 @@ Document-worker, Evolution (mesmo container/ID), PostgreSQL, Redis, sessão,
 webhook e volumes permaneceram sem recriação. Nenhuma mensagem WhatsApp foi
 enviada. A CI do HEAD do release repetiu três vezes o E2E I4 (todas passaram) e
 executou 496 testes com 3 ignorados.
+
+## 27. Cancelamento seguro e override operacional I6.1
+
+Use o comando de diagnóstico antes de encerrar uma entrevista vinculada a um
+convite. Ele é dry-run por padrão e exige um usuário ativo autorizado à consulta:
+
+```sh
+cd /opt/preconsulta/releases/<release-atual>
+docker compose \
+  --env-file /opt/preconsulta/.env.e2.local \
+  -f compose.e2.yaml -f compose.e4.yaml -f compose-i6-image.yaml \
+  -f compose-lume-homologation.yaml \
+  exec web python manage.py cancel_pilot_interview 3 --actor recepcao.demo
+```
+
+O relatório mostra consulta, paciente, clínica, profissional, telefone mascarado,
+convite, revisão e estados das mensagens. Para uma operação posterior autorizada,
+confirme a revisão exibida e o mesmo ID explicitamente:
+
+```sh
+docker compose \
+  --env-file /opt/preconsulta/.env.e2.local \
+  -f compose.e2.yaml -f compose.e4.yaml -f compose-i6-image.yaml \
+  -f compose-lume-homologation.yaml \
+  exec web python manage.py cancel_pilot_interview 3 \
+  --actor recepcao.demo --execute --confirm-session-id 3 \
+  --expected-revision <revisao-atual> --reason "Encerrar atendimento fictício para novo teste"
+```
+
+O serviço valida novamente autorização/revisão, grava o evento E3 e desativa o
+convite e saídas pendentes numa transação. Recibos aceitos/incertos são
+preservados. Se houver requisição em `sending`, não há alteração: aguarde o
+worker finalizar ou marcar o resultado como incerto, execute o dry-run novamente
+e só então decida. O serviço é idempotente para sessão já cancelada. Isso não
+cancela a consulta e não envia mensagens.
+
+### Flags de homologação WhatsApp
+
+Os defaults de aplicação e Compose continuam seguros (`production` e automação
+`false`). No release I6 atual, a inspeção dos rótulos Docker mostrou apenas
+`compose.e2.yaml`, `compose.e4.yaml` e `compose-i6-image.yaml`, com
+`.env.e2.local`; nenhum override de homologação era carregado. As flags não
+estavam definidas nos env files usados, então o Compose usou os defaults da
+base. Uma flag em arquivo avulso dentro de `.local` ou de outro release não tem
+efeito se não for incluída explicitamente na composição.
+
+Para um piloto exclusivamente fictício, crie no diretório do novo release um
+arquivo operacional `compose-lume-homologation.yaml` (não contém segredos):
+
+```yaml
+services:
+  web:
+    environment:
+      PRECONSULTA_DEPLOYMENT_ENV: homologation
+      PILOT_WA_TEST_AUTOMATION_ENABLED: "true"
+  worker:
+    environment:
+      PRECONSULTA_DEPLOYMENT_ENV: homologation
+      PILOT_WA_TEST_AUTOMATION_ENABLED: "true"
+```
+
+Inclua esse overlay depois dos Compose base/E4/imagem em cada comando `docker
+compose` daquele release e recrie somente `web` e `worker` com `--no-deps`.
+Confirme `printenv` de ambos os processos após a recriação. Antes de ativar,
+confirme que não há autorizações demonstrativas associadas a convites pendentes
+ou em envio. Mesmo com o gate ligado, um novo convite depende do checkbox de
+autorização explícita no agendamento; salvar paciente, consulta sem checkbox ou
+editar/reagendar não deve dispará-lo. A flag não cria agendamentos nem enfileira
+mensagens retroativamente.
+
+Para reverter o opt-in, retire o overlay da composição e recrie apenas `web` e
+`worker`, confirmando `PRECONSULTA_DEPLOYMENT_ENV=production` e
+`PILOT_WA_TEST_AUTOMATION_ENABLED=false`. Não atualize a Evolution, banco,
+Redis, volumes nem worker documental para essa alteração.

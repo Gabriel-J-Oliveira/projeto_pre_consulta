@@ -2569,3 +2569,35 @@ não adiciona migration. PR #29 aguarda revisão humana; a CI PostgreSQL 17/Redi
 do HEAD atual precisa permanecer aprovada após quaisquer novos commits. A
 implantação isolada descrita acima ocorreu após CI verde. Nunca usar
 infraestrutura de produção da Controlsul.
+
+## 47. I6.1 — cancelamento transacional para homologação (16/12/2026)
+
+Na branch `codex/i6-pilot-consolidation`, esta correção acrescenta um serviço
+reutilizável que cancela a entrevista via E3 e desativa atomicamente convite e
+saídas pendentes. Recibos aceitos e incertos são preservados; qualquer convite
+ou mensagem ainda em `sending` bloqueia a operação, sem mascarar um POST externo
+em curso. O caminho verifica ator autorizado e revisão corrente. O diagnóstico
+`cancel_pilot_interview` é somente leitura por padrão; execução requer ID
+confirmado, revisão atual e justificativa. Não há migration.
+
+A homologação deve carregar um overlay Compose específico para `web` e `worker`
+com `PRECONSULTA_DEPLOYMENT_ENV=homologation` e
+`PILOT_WA_TEST_AUTOMATION_ENABLED=true`. O I6 implantado não carregava o override
+porque sua composição continha apenas Compose base/E4/imagem; os env files
+presentes não definiam as flags e a aplicação usou corretamente os defaults
+seguros. A alteração operacional não modifica defaults nem contém credenciais.
+
+A sessão fictícia 3 não deve ser cancelada nesta etapa sem autorização posterior
+expressa. Também não se cria consulta, entrevista ou mensagem automaticamente.
+Depois do encerramento autorizado, a recepção pode cadastrar uma nova consulta
+para o mesmo paciente/clínica/médica e, se for o teste controlado, marcar a
+autorização explícita de convite. E9 cria nova sessão `generic-2`; eventos
+anteriores à abertura do novo convite são rejeitados. Mensagens livres tardias
+que cheguem depois do início da nova entrevista são indistinguíveis da sessão
+atual sem identificador de sessão no protocolo; essa limitação permanece visível
+e não será mascarada por heurística de identidade.
+
+O fechamento do incremento depende de testes PostgreSQL 17/Redis, regressão E4,
+E9, I4/P9/E8, CI verde no HEAD publicado e verificação do release isolado no
+cluster experimental. Não acessar infraestrutura de produção da Controlsul; não
+fazer merge automático.

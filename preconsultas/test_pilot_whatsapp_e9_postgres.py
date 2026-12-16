@@ -3,7 +3,7 @@ import importlib
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 import time
 from unittest.mock import Mock, patch
 
@@ -11,7 +11,7 @@ from django.db import close_old_connections
 from django.test import Client, TransactionTestCase, skipUnlessDBFeature
 from django.utils import timezone
 
-from . import whatsapp
+from . import interview, whatsapp
 from .models import (InterviewEvent, InterviewSession, PilotWhatsAppDeliveryAttempt,
                      PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOutbound, PilotWhatsAppQuarantinedEvent)
@@ -23,6 +23,81 @@ from .whatsapp_identity import event_digest, identity_digest, identities_from_ke
 
 class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
     reset_sequences = True
+
+    @skipUnlessDBFeature("has_select_for_update")
+    def test_cancellation_during_external_send_refuses_then_preserves_final_receipt(self):
+        self.case.patient.phone = RECIPIENT
+        self.case.patient.save(update_fields=["phone"])
+        invite_id = whatsapp.queue_invite(
+            self.current.session_id, actor=self.reception_user,
+            expected_revision=self.current.revision, recipient=RECIPIENT, config=CONFIG,
+        )
+        self.assertIsNotNone(whatsapp._claim(invite_id, CONFIG))
+        whatsapp._finalize(invite_id, "accepted", message_id="PG-FAKE-INVITE")
+        invite = PilotWhatsAppInvite.objects.get(pk=invite_id)
+        session = InterviewSession.objects.get(pk=self.current.session_id)
+        progress = interview.record_whatsapp_agreement(
+            session.pk, actor=self.doctor_user, expected_revision=session.revision,
+            source_text="aceito", accepted=True, channel_event_id=None,
+        )
+        outbound_id = whatsapp._queue_outbound(invite, progress)
+        entered_provider = Event()
+        finish_provider = Event()
+        client = Mock(spec=EvolutionClient)
+        client.config = CONFIG
+        client.state.return_value = "open"
+
+        def blocked_send(_recipient, _text):
+            entered_provider.set()
+            if not finish_provider.wait(timeout=10):
+                raise TimeoutError("fake provider release timed out")
+            return "PG-FAKE-P1-RECEIPT"
+
+        client.send_text.side_effect = blocked_send
+
+        def dispatch():
+            close_old_connections()
+            try:
+                whatsapp._dispatch_outbound(outbound_id, client)
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(dispatch)
+            self.assertTrue(entered_provider.wait(timeout=5), "fake transport was not reached")
+            session.refresh_from_db()
+            with self.assertRaisesMessage(whatsapp.ChannelError, "dispatch_in_progress"):
+                whatsapp.cancel_interview_session(
+                    session.pk, actor=self.reception_user, expected_revision=session.revision,
+                    reason="Concorrência fictícia durante envio.",
+                )
+            session.refresh_from_db()
+            invite.refresh_from_db()
+            sending = PilotWhatsAppOutbound.objects.get(pk=outbound_id)
+            self.assertEqual((session.state, invite.state, invite.active, sending.state),
+                             ("in_progress", "accepted", True, "sending"))
+            self.assertFalse(InterviewEvent.objects.filter(session=session, kind="cancel").exists())
+
+            finish_provider.set()
+            task.result(timeout=10)
+
+        session.refresh_from_db()
+        invite.refresh_from_db()
+        outbound = PilotWhatsAppOutbound.objects.get(pk=outbound_id)
+        self.assertEqual((outbound.state, outbound.provider_message_id),
+                         ("accepted", "PG-FAKE-P1-RECEIPT"))
+        cancelled = whatsapp.cancel_interview_session(
+            session.pk, actor=self.reception_user, expected_revision=session.revision,
+            reason="Encerramento após o resultado conhecido do worker.",
+        )
+        invite.refresh_from_db()
+        outbound.refresh_from_db()
+        session.refresh_from_db()
+        self.assertEqual((cancelled["status"], session.state), ("cancelled", "cancelled"))
+        self.assertEqual((invite.state, invite.active, invite.provider_message_id),
+                         ("accepted", False, "PG-FAKE-INVITE"))
+        self.assertEqual((outbound.state, outbound.provider_message_id),
+                         ("accepted", "PG-FAKE-P1-RECEIPT"))
 
     @skipUnlessDBFeature("has_select_for_update")
     def test_recovered_uncertain_acceptance_runs_through_postgres_inbox_and_celery_worker(self):

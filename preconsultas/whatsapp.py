@@ -249,6 +249,88 @@ def start_from_consultation(consultation_id, *, actor, recipient, config, send_a
     return progress.session_id, invite_id
 
 
+def preview_interview_cancellation(session_id, *, actor):
+    """Read-only, authorization-scoped snapshot for the controlled cancel command."""
+    session, _ = interview._session(session_id, actor)
+    invite = PilotWhatsAppInvite.objects.filter(session_id=session.pk).first()
+    outbound_counts = {}
+    if invite:
+        for state in PilotWhatsAppOutbound.objects.filter(invite=invite).values_list("state", flat=True):
+            outbound_counts[state] = outbound_counts.get(state, 0) + 1
+    return {
+        "session_id": session.pk,
+        "state": session.state,
+        "revision": session.revision,
+        "question_id": session.current_question,
+        "consultation": session.consultation,
+        "invite_id": invite.pk if invite else None,
+        "invite_state": invite.state if invite else None,
+        "invite_active": invite.active if invite else False,
+        "recipient": invite.recipient if invite else None,
+        "outbound_counts": outbound_counts,
+        "conflicting_active_sessions": InterviewSession.objects.filter(
+            consultation__patient_id=session.consultation.patient_id,
+            consultation__clinic_id=session.consultation.clinic_id,
+            state__in=("created", "awaiting_acceptance", "in_progress", "awaiting_confirmation", "paused"),
+        ).exclude(pk=session.pk).count(),
+    }
+
+
+@transaction.atomic
+def cancel_interview_session(session_id, *, actor, expected_revision, reason):
+    """Cancel E3 and deactivate its WhatsApp invite atomically, preserving receipts.
+
+    Lock order follows workers: invite, outbound, session. When a session has no
+    invite, its row is locked first and the invite is rechecked; a racing queue
+    operation causes a clean retry rather than an inverted lock acquisition.
+    An invite or outbound already in ``sending`` makes cancellation fail closed;
+    the caller can retry after that external request has a known or uncertain result.
+    """
+    invite_id = PilotWhatsAppInvite.objects.filter(session_id=session_id).values_list("pk", flat=True).first()
+    invite = (PilotWhatsAppInvite.objects.select_for_update().filter(pk=invite_id).first()
+              if invite_id is not None else None)
+    outbounds = list(PilotWhatsAppOutbound.objects.select_for_update().filter(
+        invite_id=invite_id,
+    ).order_by("pk")) if invite_id is not None else []
+    session, authorized_actor = interview._session(session_id, actor, lock=True)
+    if invite_id is None and PilotWhatsAppInvite.objects.filter(session_id=session_id).exists():
+        raise ChannelError("invite_changed_retry")
+
+    if ((invite and invite.state == "sending")
+            or any(item.state == "sending" for item in outbounds)):
+        raise ChannelError("dispatch_in_progress")
+
+    if session.state == "cancelled":
+        progress = interview._progress(session)
+        result_state = "already_cancelled"
+    else:
+        if session.state in interview.FINAL_STATES:
+            raise ChannelError("session_terminal")
+        if type(expected_revision) is not int or expected_revision != session.revision:
+            raise interview.InterviewError("A revisão da entrevista mudou.", code="stale_revision")
+        progress = interview.operate(
+            session.pk, actor=authorized_actor, expected_revision=expected_revision,
+            action="cancel", reason=reason,
+        )
+        result_state = "cancelled"
+
+    if invite:
+        invite.active = False
+        if invite.state == "pending":
+            invite.state, invite.failure_code = "cancelled", "session_cancelled"
+        invite.save(update_fields=["active", "state", "failure_code"])
+    outbounds_cancelled = 0
+    for outbound in outbounds:
+        if outbound.state == "pending":
+            outbound.state, outbound.failure_code = "cancelled", "session_cancelled"
+            outbound.save(update_fields=["state", "failure_code"])
+            outbounds_cancelled += 1
+
+    return {"status": result_state, "progress": progress,
+            "invite_state": invite.state if invite else None,
+            "outbounds_cancelled": outbounds_cancelled}
+
+
 @transaction.atomic
 def recover_uncertain_invite(consultation_id, *, actor, config, send_authorized=False):
     """Authorize one manual retry on the same invite after the patient contact is corrected."""
