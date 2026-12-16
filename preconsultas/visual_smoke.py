@@ -17,6 +17,7 @@ from django.test import override_settings
 from .models import Clinic, Consultation, ReceptionProfile
 from .ai_orchestration import execute
 from .test_pre_ai_integration import completed_case
+from .test_interview import DemoActors
 from .traceability import materialize_message
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -76,3 +77,36 @@ class MedicalVisualSmokes(StaticLiveServerTestCase):
                      SMOKE_PATIENT_NAME=case.patient.name, SMOKE_PATIENT_PHONE=case.patient.phone,
                      SMOKE_PATIENT_ID=str(case.patient_id), SMOKE_DOCTOR_ID=str(case.doctor_id),
                      SMOKE_CLINIC_ID=str(case.clinic_id))
+
+
+class AuroraOriginalDemoVisualSmokes(DemoActors, StaticLiveServerTestCase):
+    def test_original_demo_desktop_mobile_and_real_interview_projection(self):
+        self.start()  # E3 test fixture only; no WhatsApp/provider is invoked.
+        credential = uuid4().hex + uuid4().hex
+        self.doctor_user.set_password(credential)
+        self.doctor_user.save(update_fields=["password"])
+        output = ROOT / "artifacts" / ("aurora-original-" + uuid4().hex)
+        output.mkdir(parents=True, exist_ok=False)
+        node = os.environ.get("SMOKE_NODE_BINARY") or shutil.which("node")
+        self.assertTrue(node and Path(node).is_file(), "Node unavailable; browser smoke not executed.")
+        env = {
+            **os.environ,
+            "SMOKE_BASE_URL": self.live_server_url,
+            "SMOKE_USERNAME": self.doctor_user.username,
+            "SMOKE_PASSWORD": credential,
+            "SMOKE_OUTPUT_DIR": str(output),
+        }
+        with override_settings(AURORA_DEMO_CONSULTATION_ID=str(self.case.pk)):
+            result = subprocess.run(
+                [node, str(ROOT / "scripts" / "aurora_original_demo_smoke.cjs")],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+        stdout = result.stdout.replace(credential, "[redacted]")
+        stderr = result.stderr.replace(credential, "[redacted]")
+        self.assertEqual(result.returncode, 0, stderr + "\n" + stdout)
+        print(stdout)
+        print(f"Capturas Aurora fictícias: {output}")

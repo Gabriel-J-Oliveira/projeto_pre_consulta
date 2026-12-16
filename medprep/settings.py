@@ -97,3 +97,4 @@ CSRF_COOKIE_NAME = os.getenv("DJANGO_CSRF_COOKIE_NAME", "csrftoken")
 
 media_root_value = os.getenv("DEMO_MEDIA_ROOT", "demo_media")
 DEMO_MEDIA_ROOT = (BASE_DIR / media_root_value).resolve()
+AURORA_DEMO_CONSULTATION_ID = os.getenv("AURORA_DEMO_CONSULTATION_ID", "").strip()

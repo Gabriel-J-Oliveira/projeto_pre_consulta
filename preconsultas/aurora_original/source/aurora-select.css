@@ -1,0 +1,32 @@
+/* Lume · seleção de opções em formulários */
+select:where(:not([multiple]):is(:not([size]),[size="1"])){font:450 13px/1.45 Inter,sans-serif;padding:10px 14px;border:1px solid #cfdcd3;border-radius:10px;background:#fff;cursor:pointer;color:#1c4137;border-color:#cfdcd3;transition:border-color .16s,box-shadow .16s;accent-color:var(--g,#11654f)}
+select:where(:not([multiple]):is(:not([size]),[size="1"])):hover{border-color:#84aa9a}
+select:where(:not([multiple]):is(:not([size]),[size="1"])):focus-visible,select:where(:not([multiple]):is(:not([size]),[size="1"])):open{outline:none;border-color:var(--g,#11654f);box-shadow:0 0 0 3px #11654f20}
+@supports (appearance:base-select){
+ select:where(:not([multiple]):is(:not([size]),[size="1"])),select:where(:not([multiple]):is(:not([size]),[size="1"]))::picker(select){appearance:base-select}
+ select:where(:not([multiple]):is(:not([size]),[size="1"])){align-items:center;padding:11px 14px;line-height:1.45}
+ select:where(:not([multiple]):is(:not([size]),[size="1"]))::picker-icon{content:"";width:7px;height:7px;margin:-4px 3px 0 12px;border:solid var(--g,#11654f);border-width:0 1.7px 1.7px 0;transform:rotate(45deg);transition:transform .18s}
+ select:where(:not([multiple]):is(:not([size]),[size="1"])):open::picker-icon{transform:translateY(4px) rotate(225deg)}
+ select:where(:not([multiple]):is(:not([size]),[size="1"]))::picker(select){min-width:min(200px,90vw);margin-block:6px;padding:5px;border:1px solid #d5e1d8;border-radius:14px;background:#fffefa;color:#193831;box-shadow:0 12px 30px #153d331c,0 2px 6px #153d330c;max-height:min(270px,45dvh);overflow:auto;overscroll-behavior:contain;font:450 13px/1.45 Inter,sans-serif}
+ select:where(:not([multiple]):is(:not([size]),[size="1"])) option{display:flex;align-items:center;min-height:39px;padding:9px 10px;border-radius:9px;cursor:pointer;transition:background .14s}
+ select:where(:not([multiple]):is(:not([size]),[size="1"])) option+option{margin-top:2px}
+ select:where(:not([multiple]):is(:not([size]),[size="1"])) option:hover{background:#f0f4ed}
+ select:where(:not([multiple]):is(:not([size]),[size="1"])) option:checked{background:#e3f2e9;color:#0d634d;font-weight:600}
+ select:where(:not([multiple]):is(:not([size]),[size="1"])) option:checked:hover{background:#d8ecdf}
+ select:where(:not([multiple]):is(:not([size]),[size="1"])) option:focus-visible{outline:2px solid #538b78;outline-offset:-2px}
+ select:where(:not([multiple]):is(:not([size]),[size="1"])) option::checkmark{content:"";order:1;margin-left:auto;margin-right:4px;width:6px;height:11px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg)}
+}
+@media(prefers-reduced-motion:reduce){select:where(:not([multiple]):is(:not([size]),[size="1"]))::picker-icon{transition:none}}
+
+/* O filtro compacto mantém o ícone e o texto do cabeçalho. */
+.pick:focus-within{outline:none;box-shadow:0 0 0 2px var(--g,#11654f)}
+@supports (appearance:base-select){
+ .pick select,.pick select:focus-visible,.pick select:open{
+  opacity:1;color:transparent;background:transparent;box-shadow:none;
+  border:0;padding:0;margin:0;width:100%;min-width:0;height:100%;
+ }
+ .pick select::picker-icon{display:none}
+ .pick select::picker(select){color:#193831;opacity:1}
+ .pick option:not(:checked){color:#193831}
+ .pick:has(select:open)>svg:last-of-type{transform:rotate(180deg)}
+}

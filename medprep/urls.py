@@ -23,6 +23,7 @@ urlpatterns = [
          name="pilot_whatsapp_identity_proof_review_details"),
     path("favicon.ico", RedirectView.as_view(url="/static/preconsultas/favicon.svg", permanent=False)),
     path("accounts/", include("accounts.urls")),
+    path("demo/", include("preconsultas.demo_urls")),
     path("admin/login/", InternalLoginView.as_view(), name="admin-login"),
     path("admin/", admin.site.urls),
     path("medico/", include("preconsultas.urls")),

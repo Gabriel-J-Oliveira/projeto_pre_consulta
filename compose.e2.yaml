@@ -79,6 +79,9 @@ services:
 
   web:
     <<: *app
+    environment:
+      <<: *app-environment
+      AURORA_DEMO_CONSULTATION_ID: ${AURORA_DEMO_CONSULTATION_ID:-}
     build:
       context: .
       dockerfile: infra/e2/Dockerfile
