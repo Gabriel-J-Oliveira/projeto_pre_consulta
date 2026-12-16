@@ -2501,10 +2501,13 @@ Detalhes e métricas estão em
 Branch `codex/i6-pilot-consolidation`, derivada do HEAD
 `effb644b36c066be24117245097ca268c2f6b3f3` da PR #28. PR draft #29 aberta sobre
 #28, HEAD funcional `0bf48ab8241b7f0b35076462868519a5279d6ed4`; nenhuma base foi
-alterada e nenhum merge foi realizado. A CI do HEAD passou no run
-[49785065322](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49785065322):
-E2E I4 repetido sobre PostgreSQL 17.12/Redis aprovado e 499 testes aprovados,
-3 ignorados. Revisão humana ainda pendente.
+alterada e nenhum merge foi realizado. A CI do código funcional passou no run
+[49785065322](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49785065322).
+Após o registro operacional em commit documental `29547a86f52ac38141c5ea0e17654e8e25805f98`,
+a CI do HEAD também passou no run
+[49787355244](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49787355244):
+E2E I4 repetido sobre PostgreSQL 17.12/Redis e 499 testes aprovados, 3 ignorados.
+Revisão humana ainda pendente.
 
 O trabalho I6 melhora a redação determinística do roteiro para novas sessões
 (`generic-2`), com exemplos, texto livre preservado e esclarecimentos específicos
