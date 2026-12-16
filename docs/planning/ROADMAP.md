@@ -2498,12 +2498,13 @@ Detalhes e métricas estão em
 
 ## 46. I6 — consolidação funcional do piloto (16/12/2026)
 
-Implementação iniciada na branch `codex/i6-pilot-consolidation`, derivada do
-HEAD `effb644b36c066be24117245097ca268c2f6b3f3` da PR #28. A cadeia remota
-#19–#28 continua aberta e empilhada; nenhuma base foi alterada e nenhum merge foi
-realizado. A PR draft desta etapa será baseada na branch da PR #28. CI remota,
-revisão e implantação são gates posteriores e ainda não devem ser declarados
-concluídos.
+Branch `codex/i6-pilot-consolidation`, derivada do HEAD
+`effb644b36c066be24117245097ca268c2f6b3f3` da PR #28. PR draft #29 aberta sobre
+#28, HEAD funcional `0bf48ab8241b7f0b35076462868519a5279d6ed4`; nenhuma base foi
+alterada e nenhum merge foi realizado. A CI do HEAD passou no run
+[49785065322](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49785065322):
+E2E I4 repetido sobre PostgreSQL 17.12/Redis aprovado e 499 testes aprovados,
+3 ignorados. Revisão humana ainda pendente.
 
 O trabalho I6 melhora a redação determinística do roteiro para novas sessões
 (`generic-2`), com exemplos, texto livre preservado e esclarecimentos específicos
@@ -2515,17 +2516,27 @@ shell Aurora, usa rótulos legíveis e mantém proveniência sob demanda; a vers
 publicada não é repetida como se fosse um candidato novo. Não houve mudança em
 modelos, migrações, regras de publicação, permissões ou serviços externos.
 
-Validação local inicial no worktree isolado: `manage.py check` aprovado;
+Validação local no worktree isolado: `manage.py check` aprovado;
 `makemigrations --check --dry-run` sem alterações; suíte Django com SQLite
-isolado, 499 testes aprovados e 23 ignorados por requisitos de ambiente/backend;
+temporário isolado, 499 testes aprovados e 23 ignorados por requisitos de ambiente/backend;
 regressão específica da tela E8 aprovada e `git diff --check` limpo. A validação
 visual autenticada Playwright usou somente dados fictícios e banco SQLite
 temporário: login, agenda médica, workspace, revisão/publicação, Central da
 Recepção, layout desktop/mobile e bloqueio HTTP 403 da recepção ao conteúdo
 clínico. Capturas locais ficam em `artifacts/i6-visual/` e não são versionadas.
-Os testes PostgreSQL 17/Redis, E2E repetido e CI GitHub ainda dependem da execução
-da PR desta branch. Não houve implantação neste estado inicial; a VM e os volumes
-compartilhados não foram modificados.
+
+Após a CI, o commit `0bf48ab8241b7f0b35076462868519a5279d6ed4` foi implantado
+no cluster experimental de desktops por release isolado
+`/opt/preconsulta/releases/i6-0bf48ab`, imagem
+`preconsulta-e2-app:i6-0bf48ab` (`sha256:d234438c485f7759ad5e89bc58193a3add74d37ddc6f2f51b6dcbb4027ddc03c`).
+Somente `web` e `worker` foram recriados. O checkout sujo `/opt/preconsulta`
+permaneceu intacto. Não foi executada migração: `0024` já estava aplicada e
+`makemigrations --check --dry-run` não encontrou drift. `manage.py check`, Celery
+`pong` e HTTP 200 no login passaram. Web e worker estão saudáveis na imagem I6;
+document-worker, Evolution, PostgreSQL e Redis mantiveram seus containers. A
+Evolution manteve o ID anterior. A flag de IA segue `false` em web e worker.
+Contagens somente de leitura após deploy: 10 consultas, 3 entrevistas e 2
+documentos. Nenhuma mensagem foi enviada nem os volumes/dados alterados.
 
 `AGENTS.md`, CONTRIBUTING, conceito e deploy foram revisados. HANDOFF e FLOWS
 foram ajustados para refletir a versão do roteiro e a preservação do snapshot.
@@ -2543,13 +2554,15 @@ merge de E7 já incorporado em `chore/pre-ai-handoff`; então atualizar a base d
 #16 para `main` e integrar #16, #17, #18, #19, #20, #21, #22, #23, #24, #25,
 #26, #27, #28 e I6 em sequência. Antes de cada merge: CI verde no HEAD e na base
 atualizada, sem conflitos, revisão humana vigente e aprovação exigida pela
-proteção. Não integrar uma pilha inteira sem revalidar aprovações após cada
-atualização de base.
+proteção. #15 já está incorporada em `chore/pre-ai-handoff`; #14 é o handoff
+dessa base, e sua revisão/CI também precisam ser confirmadas antes de integrá-la.
+Não integrar uma pilha inteira sem revalidar aprovações após cada atualização de
+base.
 
 **Rollback de homologação:** manter a imagem e o release anterior identificados
 por tag/digest; em falha, reverter apenas web/worker para essa imagem, sem reset
 do checkout sujo, sem remoção de volumes, sem rollback destrutivo de dados. I6
-não adiciona migration. Próximos gates: revisar diff e arquivos staged, publicar
-PR draft sobre #28, aguardar CI PostgreSQL 17/Redis real e somente então avaliar
-release isolado no cluster experimental de desktops. Nunca usar infraestrutura
-de produção da Controlsul.
+não adiciona migration. PR #29 aguarda revisão humana; a CI PostgreSQL 17/Redis
+do HEAD atual precisa permanecer aprovada após quaisquer novos commits. A
+implantação isolada descrita acima ocorreu após CI verde. Nunca usar
+infraestrutura de produção da Controlsul.
