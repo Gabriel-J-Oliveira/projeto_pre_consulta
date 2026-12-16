@@ -2768,3 +2768,23 @@ somente ao médico vinculado. O portal responde pelo túnel em
 sem autenticação, `/demo/` redireciona para o login. A avaliação autenticada
 visual já havia passado com Playwright local, desktop e mobile. O túnel SSH
 permaneceu ativo; nenhum WhatsApp foi enviado e nenhum merge foi feito.
+
+## I6.5 — Contexto da entrevista e refinamento Groq
+
+A branch `codex/i65-semantic-refinement` parte da PR #30. Na sessão 4, as
+primeiras respostas de P3, P5 e P6 coincidiram com recibos incertos: o worker
+tentava interpretar antes de registrar a evidência de apresentação. O E5
+registrou as três como ambíguas. Os complementos de P3 e P5 tiveram propostas
+Groq aceitas. A alteração permite aplicar a proposta vinculada ao mesmo envio
+quando a única revisão intermediária registra a interação autenticada.
+
+P5 e P6 aceitam negativas curtas citadas por inteiro, preservando desconhecimento
+e recusa. Em P5, a informação de uso é guardada e o nome pode ser pedido como
+complemento. Dose e frequência continuam opcionais. O contexto reutiliza os
+turnos autorizados da sessão e os números de referência são revalidados sob
+bloqueio. O contrato preserva as citações literais e a decisão de transição no E3.
+
+Não há dependência, configuração ou migração nova. A implantação utiliza o
+procedimento de release isolado já descrito em deploy, atualizando somente o
+worker. Os checks locais e os testes focados usam dados fictícios. A PR deve
+passar pela CI PostgreSQL/Redis antes da implantação.

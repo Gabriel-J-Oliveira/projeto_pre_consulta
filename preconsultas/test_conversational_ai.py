@@ -94,6 +94,28 @@ class ConversationalAIContractTests(TestCase):
             interpret_answer(question(6), "Não tenho alergias.", provider=provider)
         self.assertEqual(error.exception.code, "negation_not_preserved")
 
+    def test_contextual_negative_uses_the_entire_current_answer_as_evidence(self):
+        for answer in ("Não.", "Não possuo.", "N tenho.", "Nenhum."):
+            with self.subTest(answer=answer):
+                provider = FakeProvider({
+                    "classification": "sufficient", "clarification": None,
+                    "extracted": [{"key": "medication_use", "value": "não",
+                                   "evidence": [{"turn": "current", "quote": answer}]}],
+                })
+                self.assertEqual(interpret_answer(question(5), answer, provider=provider).fields,
+                                 {"medication_use": answer})
+
+    def test_unknown_and_contradiction_cannot_be_reduced_to_a_short_negative(self):
+        for answer in ("Não sei.", "Não quero responder.", "Não, mas tomo Alfa."):
+            with self.subTest(answer=answer):
+                provider = FakeProvider({
+                    "classification": "sufficient", "clarification": None,
+                    "extracted": [{"key": "medication_use", "value": "Não",
+                                   "evidence": [{"turn": "current", "quote": "Não"}]}],
+                })
+                with self.assertRaises(InterpretationError):
+                    interpret_answer(question(5), answer, provider=provider)
+
     def test_ambiguous_case_may_not_propose_diagnosis_or_treatment(self):
         provider = FakeProvider({
             "classification": "ambiguous", "extracted": [],

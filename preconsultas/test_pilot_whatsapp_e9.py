@@ -119,6 +119,71 @@ class WhatsAppE9Tests(DemoActors, TestCase):
         self.assertIn("era uma dor fraca e agora", response.data["fields"]["evolution"].casefold())
         self.assertTrue(PilotWhatsAppOutbound.objects.filter(invite=self.invite, question_id="P3").exists())
 
+    def test_interpretation_reuses_prior_impact_after_uncertain_prompt(self):
+        from .whatsapp_evolution import TransportError
+
+        self.boot_invitation()
+        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-I65")
+        impact = "mal consigo dormir nem ficar em pé"
+        self.answer(f"Dor fictícia, {impact}.", "IN-P1-I65")
+        self.fake.send_text.side_effect = TransportError("provider_unavailable")
+        self.answer(FIXTURE_ANSWERS["P2"][0], "IN-P2-I65")
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual((state.current_question, state.question_state), ("P3", "not_presented"))
+        self.fake.send_text.side_effect = None
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer", return_value=Interpretation(
+            "sufficient", {"impact": impact}, None, "fake", "fake-model", 1,
+            {"impact": [{"turn": "prior_1", "quote": impact}]},
+        )) as model:
+            self.answer("Como já contei.", "IN-P3-I65")
+        model.assert_called_once()
+        state.refresh_from_db()
+        self.assertEqual(state.current_question, "P4")
+        event = state.events.get(kind="response", question_id="P3")
+        self.assertEqual(event.data["interpreter"]["anchors"][0]["source_event_id"],
+                         state.events.get(kind="response", question_id="P1").pk)
+        self.assertEqual(state.events.get(kind="prompt_interaction_observed", question_id="P3")
+                         .channel_outbound.state, "uncertain")
+
+    def test_medication_clarification_keeps_use_and_accepts_name_without_dose(self):
+        self.boot_invitation()
+        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-MED")
+        for index in range(1, 5):
+            self.answer(FIXTURE_ANSWERS[f"P{index}"][0], f"IN-P{index}-MED")
+        use = "Tomo remédios controlados."
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer", return_value=Interpretation(
+            "sufficient", {"medication_use": use}, None, "fake", "fake-model", 1,
+            {"medication_use": [{"turn": "current", "quote": use}]},
+        )):
+            self.answer(use, "IN-P5-PARTIAL-MED")
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual((state.current_question, state.question_state), ("P5", "awaiting_clarification"))
+        self.assertIn("Quais medicamentos", self.invite.outbound_messages.latest("pk").text)
+        self.answer("O nome é Alfa.", "IN-P5-FINAL-MED")
+        state.refresh_from_db()
+        self.assertEqual(state.current_question, "P6")
+        self.assertEqual(state.events.get(kind="response", question_id="P5").data["fields"],
+                         {"medication_use": use, "medication_name": "Alfa"})
+        self.answer("N tenho.", "IN-P6-MED")
+        state.refresh_from_db()
+        self.assertEqual(state.current_question, "P7")
+        self.assertEqual(state.events.get(kind="response", question_id="P6").data["fields"],
+                         {"allergies": "N tenho."})
+
+    def test_short_negative_and_unknown_remain_distinct(self):
+        self.boot_invitation()
+        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-NEG")
+        for index in range(1, 5):
+            self.answer(FIXTURE_ANSWERS[f"P{index}"][0], f"IN-P{index}-NEG")
+        self.answer("Não.", "IN-P5-NEG")
+        self.answer("Não sei.", "IN-P6-UNKNOWN")
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual(state.current_question, "P7")
+        self.assertEqual(state.events.get(kind="response", question_id="P5").data["fields"],
+                         {"medication_use": "Não."})
+        self.assertEqual(state.answers["P6"]["outcome"], "unknown")
+        self.assertEqual(state.events.get(kind="response", question_id="P6").data["fields"], {})
+
     def test_reuses_existing_consultation_and_processes_fictional_p0_to_p9(self):
         self.assertEqual(Patient.objects.count(), self.patient_count)
         self.assertEqual(Consultation.objects.count(), self.consultation_count)
