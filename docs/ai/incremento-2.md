@@ -266,6 +266,8 @@ O prompt transmitido limita-se à pergunta, campos permitidos, resposta atual e
 contexto limitado da própria sessão; não inclui nome, telefone, documentos nem
 IDs de paciente/consulta. A confirmação de dados fictícios é explícita e o
 operador precisa conceder o gate somente depois de verificar o atendimento.
+O contexto externo não reutiliza relatos anteriores à concessão. Os registros
+originais continuam disponíveis ao E3 na aplicação.
 Detalhes operacionais e reversão estão em [`deploy.md`](../deploy.md).
 
 Validação externa real não foi concluída: a consulta ao catálogo da Groq foi

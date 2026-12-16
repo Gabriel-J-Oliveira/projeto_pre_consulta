@@ -1621,6 +1621,8 @@ def _semantic_reply_candidate(reply_id):
             if gate_event is None:
                 logger.info("pilot_wa stage=semantic_interpretation outcome=blocked reason=session_gate")
                 return None
+            if reply.occurred_at.replace(microsecond=0) < gate_event.created_at.replace(microsecond=0):
+                return None
             gate_event_id = gate_event.pk
         text = reply.normalized["data"]["content"]["text"]
         command = interview._command(text)
@@ -1630,12 +1632,25 @@ def _semantic_reply_candidate(reply_id):
             return None
         question = session.script["questions"][int(session.current_question[1:])]
         previous = interview._partial_evidence(session)
-        previous_fields = previous.data.get("fields", {}) if previous else {}
-        previous_answers = [{"question_id": item["question_id"], "text": item["text"]}
-                            for item in interview.semantic_history(session)]
-        prompt_history = list(session.events.filter(
+        history = interview.semantic_history(session)
+        prompts = session.events.filter(
             kind="response_evaluated", question_id=session.current_question,
-        ).order_by("-pk").values_list("data", flat=True)[:2])
+        )
+        if gate_event_id is not None:
+            # Do not export pre-grant history. Keep the complete turn list or none
+            # so that prior_N still identifies the same source in the E3 validator.
+            eligible = session.events.filter(recorded_at__gte=gate_event.created_at)
+            eligible_ids = set(eligible.filter(
+                pk__in=[item["event_id"] for item in history],
+            ).values_list("pk", flat=True))
+            if len(eligible_ids) != len(history):
+                history = []
+            # Partial fields can carry values accumulated before the grant.
+            previous = None
+            prompts = prompts.none()
+        previous_fields = previous.data.get("fields", {}) if previous else {}
+        previous_answers = [{"question_id": item["question_id"], "text": item["text"]} for item in history]
+        prompt_history = list(prompts.order_by("-pk").values_list("data", flat=True)[:2])
         prompt_history = [item.get("prompt", "") for item in reversed(prompt_history) if item.get("prompt")]
         interpretation = conversational_ai.interpret_answer(
             question, text, previous_fields=previous_fields, previous_prompts=prompt_history,

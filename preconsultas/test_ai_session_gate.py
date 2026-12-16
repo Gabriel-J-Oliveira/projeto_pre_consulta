@@ -149,3 +149,29 @@ class ExternalAISessionGateTests(DemoActors, TestCase):
         ).latest("pk")
         self.assertEqual(evaluation.data["classification"], "ambiguous")
         self.assertNotIn("interpreter", evaluation.data)
+
+    def test_external_provider_does_not_receive_pregrant_history(self):
+        from .models import InterviewEvent
+
+        with patch.dict(os.environ, self.flags):
+            old = InterviewEvent.objects.create(
+                session_id=self.session_id, kind="response_evaluated", question_id="P1",
+                data={"source_text": "Relato fictício prévio.", "fields": {"complaint": "relato"}},
+            )
+            self.enable()
+            now = timezone.now()
+            PilotWhatsAppOutbound.objects.create(
+                invite=self.invite, idempotency_key="gate-history-p1", revision=self.current.revision,
+                question_id="P1", kind="question", text="Pergunta fictícia?", state="accepted", started_at=now,
+            )
+            incoming = PilotWhatsAppIncoming.objects.create(
+                invite=self.invite, identity="b" * 64, event_version="test.v1",
+                normalized={"data": {"content": {"text": "Resposta fictícia atual."}}},
+                state="pending", occurred_at=now,
+            )
+            with patch("preconsultas.conversational_ai.interpret_answer", return_value=None) as interpret:
+                whatsapp._semantic_reply_candidate(incoming.pk)
+            interpret.assert_called_once()
+            self.assertEqual(interpret.call_args.kwargs["previous_answers"], [])
+            self.assertEqual(interpret.call_args.kwargs["previous_fields"], {})
+            self.assertTrue(InterviewEvent.objects.filter(pk=old.pk).exists())

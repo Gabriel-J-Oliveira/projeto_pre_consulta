@@ -2711,3 +2711,10 @@ por sessão passarem.
 README e `docs/planning/README.md` foram revisados e não requerem mudança nesta
 etapa; arquitetura e operação foram registradas em `docs/ai/incremento-2.md` e
 `docs/deploy.md`.
+
+Na retomada, a credencial passou no catálogo. O Qwen 3.8 27B passou no caso P2
+principal (537 ms) e nos casos de resposta parcial, complemento e negação. O
+validador recusou as propostas dos casos informal e de início desconhecido,
+que seguem pelo fallback. A faixa das seis chamadas foi 537–1184 ms.
+O worker não transmite relatos anteriores à concessão. A entrevista e as
+evidências continuam preservadas no banco.
