@@ -222,3 +222,43 @@ tem uma revisão médica independente e correções append-only com proveniênci
 O serviço reutiliza a sessão do piloto como primeiro lock, seguindo E7. A migração
 E8 é aditiva, não altera o grafo de transições e não backfilla registros antigos.
 Detalhes do contrato e rotas: [conceito E8](planning/README.md#29-e8--publicação-versionada-e-revisão-médica).
+
+### Encerramento de entrevista ligada ao WhatsApp
+
+Use `preconsultas.whatsapp.cancel_interview_session()` para cancelar pelo E3 e
+desativar o convite na mesma transação. A autorização e a revisão são
+revalidadas pelo serviço da entrevista. Convites e mensagens pendentes são
+desativados/cancelados; recibos aceitos e resultados incertos permanecem
+imutáveis. Um convite ou outbound em `sending` bloqueia o cancelamento sem
+alterações: aguarde o resultado ou a reconciliação do worker e repita com a
+revisão vigente. A repetição depois de cancelado retorna `already_cancelled`.
+
+A ordem de locks é convite, outbound e sessão, compatível com o finalizador de
+envio. Sem convite existente, o serviço trava a sessão e verifica novamente se
+uma fila concorrente criou um convite; nesse caso retorna para nova tentativa em
+vez de inverter a ordem. O comando
+`manage.py cancel_pilot_interview <id> --actor <usuário>` é somente diagnóstico
+por padrão. Execução exige `--execute`, confirmação do mesmo ID, revisão atual e
+justificativa. Nenhum estado de entrevista deve ser alterado diretamente no
+banco.
+
+### Decisão de consentimento no canal WhatsApp
+
+O serviço de convite envia `CONFIRMO`/`RECUSO` sem código visível. O valor
+aleatório antigo continua no registro para compatibilidade com respostas de
+convites já enviados. O webhook associa resposta sem código apenas a uma sessão
+única, do destino exato, com timestamp posterior ao início do convite. Em P0,
+`CONFIRMO` ou `RECUSO` são aplicados pelo worker por
+`interview.record_whatsapp_agreement`; `CONFIRMO` em P9 é outra ação e exige que
+a recapitulação da revisão atual tenha sido apresentada. Eventos de outras
+etapas, antigos ou ambíguos não mudam o estado. Isso não altera o grafo de
+`Consultation.status`, não publica a consulta e não promove o consentimento do
+ensaio a comprovação clínica real.
+
+A ação de recuperação de identidade da recepção existe apenas com opt-in de
+homologação, allowlist explícita do paciente fictício, autorização de contato
+para aquela consulta e vínculo de recepção à clínica. Ela grava auditoria,
+reutiliza somente uma identidade exata já vinculada ao mesmo paciente ou a
+registra no escopo da instância/clínica, e reprocessa o evento em quarentena.
+Não altera diretamente a sessão nem prova identidade para uso clínico; o fluxo
+independente de verificação por voz continua disponível.

@@ -779,9 +779,14 @@ e [procedimento de validação](../deploy.md#13-validação-do-motor-da-entrevis
 
 A instância dedicada EvolutionAPI 2.3.7 recebe uma configuração de webhook
 com chave própria e endpoint na rede isolada. O adaptador aceita um único
-convite por sessão e somente respostas explícitas com o código daquela
-sessão vindas do número autorizado. A caixa de entrada registra a resposta
-normalizada e elimina duplicidades antes de responder ao provedor.
+convite por sessão. Convites novos orientam o participante a responder
+`CONFIRMO` ou `RECUSO`, sem código visível. A entrada sem código só pode ser
+associada quando o remetente corresponde exatamente ao destino e há uma única
+sessão elegível na instância. `CONFIRMO` em P0 e P9 é diferenciado pelo estado e
+pela pergunta corrente; código em convites legados continua aceito. Resposta
+antiga, sessão cancelada e correspondência ambígua não avançam o motor. A caixa
+de entrada registra a resposta normalizada e elimina duplicidades antes de
+processá-la.
 
 O Celery consulta o PostgreSQL para localizar os trabalhos pendentes.
 O estado do envio é reservado antes da chamada externa. Repetições cabem
@@ -790,6 +795,14 @@ O comprovante de aceite pelo provedor permite ao motor passar para
 aguardando aceite. A decisão P0 usa a resposta persistida como evidência.
 Após aceite, P1 fica pronta para apresentação. A E4 não interpreta conteúdo
 livre nem envia perguntas seguintes. [Guia de teste](../deploy.md#14-piloto-whatsapp--e4).
+
+A recuperação operacional de um ACEITO autenticado em quarentena, quando o PN
+não pode ser associado automaticamente, é um atalho exclusivamente de
+homologação. Exige allowlist explícita do cadastro fictício, autorização de
+contato para a consulta, recepção vinculada à clínica e ação auditada na Central.
+O procedimento não prova identidade clínica; não faz aproximação nem altera o
+PN recebido. O reprocessamento segue o inbox, worker e E3 normais. Detalhes e
+encerramento do opt-in ficam em [deploy](../deploy.md).
 
 
 ## 25. Avaliação local da entrevista — E5
@@ -1100,3 +1113,23 @@ O código I5 foi implantado após CI em release isolado
 [diagnóstico I5](../ai/incremento-2.md#i5--valores-normalizados-com-evidência-ancorada),
 [deploy](../deploy.md#24-i5--evidência-semântica-e-release-de-homologação) e
 [ROADMAP](ROADMAP.md).
+
+## 38. Cancelamento transacional de sessão WhatsApp (I6.1)
+
+O cancelamento de uma entrevista iniciada por WhatsApp é uma operação de domínio
+única: valida ator e revisão pelo E3, grava o evento de cancelamento e desativa
+o convite. Intenções ainda pendentes são canceladas; recibos aceitos e envios
+incertos continuam no histórico. Se o convite ou uma mensagem estiver em
+`sending`, a operação recusa sem alterar registros para não encobrir o resultado
+de uma requisição externa em andamento. Repetir um cancelamento já concluído é
+idempotente. A operação mantém o bloqueio clínico por médico/clínica e não
+promove consultas nem altera seus agendamentos.
+
+O diagnóstico operacional é dry-run por padrão; execução requer ID confirmado,
+ator autorizado, revisão atual e motivo. Não é criada uma consulta ou sessão pela
+rotina de cancelamento. Para uma nova consulta do mesmo paciente, E9 cria outra
+entrevista `generic-2`, sem reaproveitar a sessão encerrada. Mensagens antigas
+anteriores ao começo do novo convite são recusadas pela marca temporal. Texto
+livre não marcado enviado tardiamente depois do começo da nova entrevista não
+contém identificador suficiente para distinguir a sessão antiga da atual; não
+há heurística de identidade para contornar essa limitação.

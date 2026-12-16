@@ -1449,3 +1449,180 @@ Document-worker, Evolution (mesmo container/ID), PostgreSQL, Redis, sessão,
 webhook e volumes permaneceram sem recriação. Nenhuma mensagem WhatsApp foi
 enviada. A CI do HEAD do release repetiu três vezes o E2E I4 (todas passaram) e
 executou 496 testes com 3 ignorados.
+
+## 27. Cancelamento seguro e override operacional I6.1
+
+Use o comando de diagnóstico antes de encerrar uma entrevista vinculada a um
+convite. Ele é dry-run por padrão e exige um usuário ativo autorizado à consulta:
+
+```sh
+cd /opt/preconsulta/releases/<release-atual>
+docker compose \
+  --env-file /opt/preconsulta/.env.e2.local \
+  -f compose.e2.yaml -f compose.e4.yaml -f compose-i61-image.yaml \
+  -f compose-lume-homologation.yaml \
+  exec web python manage.py cancel_pilot_interview 3 --actor recepcao.demo
+```
+
+O relatório mostra consulta, paciente, clínica, profissional, telefone mascarado,
+convite, revisão e estados das mensagens. Para uma operação posterior autorizada,
+confirme a revisão exibida e o mesmo ID explicitamente:
+
+```sh
+docker compose \
+  --env-file /opt/preconsulta/.env.e2.local \
+  -f compose.e2.yaml -f compose.e4.yaml -f compose-i61-image.yaml \
+  -f compose-lume-homologation.yaml \
+  exec web python manage.py cancel_pilot_interview 3 \
+  --actor recepcao.demo --execute --confirm-session-id 3 \
+  --expected-revision <revisao-atual> --reason "Encerrar atendimento fictício para novo teste"
+```
+
+O serviço valida novamente autorização/revisão, grava o evento E3 e desativa o
+convite e saídas pendentes numa transação. Recibos aceitos/incertos são
+preservados. Se houver requisição em `sending`, não há alteração: aguarde o
+worker finalizar ou marcar o resultado como incerto, execute o dry-run novamente
+e só então decida. O serviço é idempotente para sessão já cancelada. Isso não
+cancela a consulta e não envia mensagens.
+
+### Flags de homologação WhatsApp
+
+Os defaults de aplicação e Compose continuam seguros (`production` e automação
+`false`). No release I6 atual, a inspeção dos rótulos Docker mostrou apenas
+`compose.e2.yaml`, `compose.e4.yaml` e `compose-i6-image.yaml`, com
+`.env.e2.local`; nenhum override de homologação era carregado. As flags não
+estavam definidas nos env files usados, então o Compose usou os defaults da
+base. Uma flag em arquivo avulso dentro de `.local` ou de outro release não tem
+efeito se não for incluída explicitamente na composição.
+
+Para um piloto exclusivamente fictício, crie no diretório do novo release um
+arquivo operacional `compose-lume-homologation.yaml` (não contém segredos):
+
+```yaml
+services:
+  web:
+    environment:
+      PRECONSULTA_DEPLOYMENT_ENV: homologation
+      PILOT_WA_TEST_AUTOMATION_ENABLED: "true"
+      PILOT_WA_TEST_IDENTITY_LINK_ENABLED: "true"
+      PILOT_WA_TEST_ALLOWED_PATIENT_IDS: "<id-ficticio-explicitamente-autorizado>"
+  worker:
+    environment:
+      PRECONSULTA_DEPLOYMENT_ENV: homologation
+      PILOT_WA_TEST_AUTOMATION_ENABLED: "true"
+      PILOT_WA_TEST_IDENTITY_LINK_ENABLED: "true"
+      PILOT_WA_TEST_ALLOWED_PATIENT_IDS: "<id-ficticio-explicitamente-autorizado>"
+```
+
+Inclua esse overlay depois dos Compose base/E4/imagem em cada comando `docker
+compose` daquele release e recrie somente `web` e `worker` com `--no-deps`.
+Confirme `printenv` de ambos os processos após a recriação. Antes de ativar,
+confirme que não há autorizações demonstrativas associadas a convites pendentes
+ou em envio. Mesmo com o gate ligado, um novo convite depende do checkbox de
+autorização explícita no agendamento; salvar paciente, consulta sem checkbox ou
+editar/reagendar não deve dispará-lo. A flag não cria agendamentos nem enfileira
+mensagens retroativamente.
+
+`PILOT_WA_TEST_IDENTITY_LINK_ENABLED=true` e
+`PILOT_WA_TEST_ALLOWED_PATIENT_IDS` também são necessários para a ação
+**Corrigir vínculo e continuar** na Central da Recepção. Configure um ID local
+de paciente demonstrativo permitido no overlay do release; não copie IDs ou
+telefones pessoais para este arquivo versionado. A ação só lista evento recente
+e pendente cujo convite, clínica, paciente e autorização de contato coincidam,
+e bloqueia produção por padrão. Um clique autenticado pela recepção registra o
+operador, cria/reutiliza o vínculo exato recebido e reprocessa o próprio evento.
+O consentimento é aplicado pelo inbox/Celery/E3; se for `CONFIRMO` em P0, o
+worker prepara e envia P1 como consequência explícita do clique. Isso não é
+prova de identidade para uso clínico nem confirmação de entrega/leitura.
+Nenhuma consulta de estado ou carregamento da tela envia mensagem.
+
+O endpoint de listagem é somente leitura e sanitizado. O POST tem CSRF, aceita
+somente o identificador do evento pendente e confirmação literal `true`,
+revalida allowlist, telefone cadastrado versus convite, clínica, horário,
+estado e identidade conflitante, e é idempotente: evento processado não pode
+ser repetido. O vínculo existente para o mesmo paciente é reutilizado; vínculo
+para outro paciente bloqueia a operação. A implementação não completa nem
+remove dígitos e não modifica recibos de envio.
+
+Convites novos mostram a mensagem simples `CONFIRMO`/`RECUSO`. O token antigo
+segue armazenado para compatibilidade, mas não aparece no texto enviado. Uma
+resposta sem código só é encaminhada se houver uma única sessão elegível para o
+destinatário exato: P0 exige sessão criada/aguardando aceite e P9 exige
+`CONFIRMO` com a sessão aguardando a recapitulação P9. Eventos anteriores ao
+convite, duplicados ou com sessões simultâneas não são atribuídos por tentativa.
+Mensagens livres sem um identificador de sessão continuam ambíguas quando mais
+de uma entrevista da instância para o mesmo destino estiver ativa.
+
+Para reverter o opt-in, retire o overlay da composição e recrie apenas `web` e
+`worker`, confirmando `PRECONSULTA_DEPLOYMENT_ENV=production` e
+`PILOT_WA_TEST_AUTOMATION_ENABLED=false`. Não atualize a Evolution, banco,
+Redis, volumes nem worker documental para essa alteração.
+
+### I6.2 — release e estado da recuperação do aceite (16/12/2026)
+
+O commit `d17ca2218ee4ae47f82a76385949d4e9ad630ecb` passou na CI PostgreSQL
+17/Redis, run
+[49860035594](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49860035594),
+e foi construído como `preconsulta-e2-app:i62-d17ca22` no release isolado
+`/opt/preconsulta/releases/i62-d17ca22`. O overlay local de homologação limita
+a funcionalidade ao paciente demonstrativo autorizado e mantém a IA desligada.
+Somente `web` e `worker` foram recriados. Não houve migration; a mais recente
+continua sendo `0024_pilotwhatsappoperationalevent_outbound`. O checkout sujo,
+PostgreSQL, Redis, worker documental, Evolution, sessão, webhook e volumes foram
+preservados.
+
+Pós-deploy: `manage.py check`, `makemigrations --check --dry-run`, health checks
+e login HTTP passaram. `web` e `worker` usam a imagem I6.2 e estão saudáveis;
+Evolution permanece saudável no mesmo container. O banco conservou 11 consultas,
+4 entrevistas e 2 documentos. A consulta demonstrativa alvo continua com a
+entrevista em P0, convite `uncertain`, autorização de contato válida e nenhum
+outbound P1. O serviço de listagem encontrou exatamente um evento recente
+pendente elegível para `recepcao.demo` sem exibir identificadores de remetente.
+
+A recuperação não é automática. Um operador da recepção deve abrir a Central,
+revisar o paciente e a consulta demonstrativa exibidos, e confirmar uma vez
+**Corrigir vínculo e continuar**. O POST revalida clínica, consulta, evento,
+allowlist, autorização, destinatário, prazo e conflitos; grava auditoria e
+reprocessa o evento preservado por inbox/Celery/E3. Só essa confirmação pode
+iniciar o envio de P1. Nenhum convite ou mensagem foi enviado durante o release.
+
+### I6.4 — Groq somente por concessão de sessão (16/12/2026)
+
+O código I6.4 mantém os defaults desligados. A chave `PRECONSULTA_AI_API_KEY`
+deve ser fornecida por arquivo de segredo operacional fora do repositório e
+injetada somente no container `worker`; não use `docker compose config` nem
+`printenv` completo para inspecioná-la. O Compose mantém a configuração normal
+do anchor `x-app` e acrescenta a chave somente ao ambiente do worker.
+
+Não habilite até obter resposta bem-sucedida da Groq para dados fictícios. A
+configuração de demonstração, em overlay local não versionado, exige ambiente
+`homologation`, provedor `openai_compatible`, autorização de dados externos,
+flag global, flag do gate, endpoint/modelo e segredo, além de IDs explícitos da
+consulta, sessão e paciente demonstrativos. A sessão precisa ter convite aceito e
+autorização de contato compatível com a mesma clínica e instância. A chave não
+deve ser copiada para `.env`, `.env.example`, logs ou documentação. Cada allowlist
+deve conter exatamente um ID; listas vazias ou múltiplas bloqueiam a operação.
+
+Depois de validar a API, recrie somente `worker` com o segredo e as flags
+operacionais; não recrie PostgreSQL, Redis, Evolution ou worker documental. Um
+administrador ativo concede ou revoga a sessão com:
+
+```sh
+docker compose exec worker python manage.py set_external_ai_session_gate <SESSION_ID> \
+  --action enable --actor <USUARIO_STAFF> \
+  --reason "Demonstração fictícia autorizada" --confirm-fictitious-data
+```
+
+Para voltar ao fallback E5, revogue primeiro o gate e desligue a flag global
+`PRECONSULTA_CONVERSATIONAL_AI_ENABLED` no ambiente operacional; recrie apenas
+`worker`. Preserve a entrevista e seus registros. A flag de IA permanece falsa
+por padrão e a sessão precisa continuar na allowlist. Não aplique a migração de
+auditoria no banco compartilhado até validar a chave, a chamada fictícia e o
+gate operacional; ela cria somente
+`PilotConversationalAISessionGateEvent`.
+
+A validação de 16/12/2026 parou antes de uma chamada de chat: o endpoint de
+catálogo respondeu HTTP 401, classificado sanitizadamente como chave rejeitada.
+Nenhum conteúdo foi enviado à API. A Groq não foi habilitada na homologação, a
+sessão não foi alterada e nenhum WhatsApp foi enviado. Atualize o arquivo
+secreto fora do Git antes de retomar.

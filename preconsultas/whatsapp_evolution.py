@@ -128,11 +128,10 @@ class EvolutionClient:
     def start_pairing(self):
         return self._request(f"/instance/connect/{self.config.instance}")
 
-    def send_invite(self, recipient, reply_code):
+    def send_invite(self, recipient, reply_code=None):
         return self.send_text(recipient, (
-            "Convite para um teste interno de pré-consulta com dados fictícios. "
-            f"Responda ACEITO {reply_code} ou RECUSO {reply_code}. "
-            "Por favor, não envie informações de saúde nem documentos."
+            "Esta é uma pré-consulta de demonstração da Lume Saúde, com dados fictícios. "
+            "Para participar, responda CONFIRMO. Para não participar, responda RECUSO."
         ))
 
     def send_text(self, recipient, text):

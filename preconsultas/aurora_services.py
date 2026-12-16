@@ -594,6 +594,12 @@ def operational_timeline(consultation, *, clinics):
         if event.kind == "delivery_attention" and event.outbound_id in interaction_outbounds:
             continue
         label = dict(PilotWhatsAppOperationalEvent.KIND_CHOICES).get(event.kind, "Atualização da pré-consulta")
+        if (event.kind == "delivery_attention" and event.outbound_id is None
+                and events.filter(kind__in=("inbound_processed", "interview_started"),
+                                  occurred_at__gt=event.occurred_at).exists()):
+            # A later authenticated response resolves the active follow-up, but
+            # does not change or upgrade the original provider receipt.
+            label = "Envio incerto; resposta posterior recebida"
         result.append({"label": label, "occurred_at": _json_time(event.occurred_at)})
     result.sort(key=lambda item: item["occurred_at"] or "", reverse=True)
     return result[:30]

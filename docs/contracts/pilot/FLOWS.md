@@ -122,7 +122,9 @@ Nenhuma dessas decisões é evidência de compatibilidade já executada.
 
 ## 6. Recorte implementado em E3
 
-A sessão persiste uma definição validada do roteiro generic-1 desde a criação.
+A sessão persiste uma definição validada e versionada do roteiro desde a criação.
+Novas sessões usam generic-2, com redação mais clara e exemplos; sessões antigas
+continuam usando o snapshot original generic-1, sem alteração retroativa.
 O serviço cria uma sessão ativa por consulta e exige vínculo explícito para uma
 nova coleta após um estado terminal. O estado operacional da consulta permanece
 independente. As ações internas de convite e apresentação simulam recibos, e a

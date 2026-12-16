@@ -2495,3 +2495,226 @@ atualizados, sem migration, mantendo IA desligada e os serviços de canal/dados
 inalterados. A PR #28 continua draft, aberta, baseada na PR #27 e sem merge.
 Detalhes e métricas estão em
 [`docs/reports/LUME_I5_2_2026-12-15.md`](../reports/LUME_I5_2_2026-12-15.md).
+
+## 46. I6 — consolidação funcional do piloto (16/12/2026)
+
+Branch `codex/i6-pilot-consolidation`, derivada do HEAD
+`effb644b36c066be24117245097ca268c2f6b3f3` da PR #28. PR draft #29 aberta sobre
+#28, HEAD funcional `0bf48ab8241b7f0b35076462868519a5279d6ed4`; nenhuma base foi
+alterada e nenhum merge foi realizado. A CI do código funcional passou no run
+[49785065322](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49785065322).
+Após o registro operacional em commit documental `29547a86f52ac38141c5ea0e17654e8e25805f98`,
+a CI do HEAD também passou no run
+[49787355244](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49787355244):
+E2E I4 repetido sobre PostgreSQL 17.12/Redis e 499 testes aprovados, 3 ignorados.
+Revisão humana ainda pendente.
+
+O trabalho I6 melhora a redação determinística do roteiro para novas sessões
+(`generic-2`), com exemplos, texto livre preservado e esclarecimentos específicos
+por etapa. E3 continua controlando transições; respostas originais e sessões
+existentes permanecem versionadas, sem reinterpretação retroativa. O limite de
+esclarecimentos e o fluxo de resposta parcial/decisão explícita existentes são
+mantidos. A melhoria de E8 harmoniza a página médica de revisão/publicação com o
+shell Aurora, usa rótulos legíveis e mantém proveniência sob demanda; a versão
+publicada não é repetida como se fosse um candidato novo. Não houve mudança em
+modelos, migrações, regras de publicação, permissões ou serviços externos.
+
+Validação local no worktree isolado: `manage.py check` aprovado;
+`makemigrations --check --dry-run` sem alterações; suíte Django com SQLite
+temporário isolado, 499 testes aprovados e 23 ignorados por requisitos de ambiente/backend;
+regressão específica da tela E8 aprovada e `git diff --check` limpo. A validação
+visual autenticada Playwright usou somente dados fictícios e banco SQLite
+temporário: login, agenda médica, workspace, revisão/publicação, Central da
+Recepção, layout desktop/mobile e bloqueio HTTP 403 da recepção ao conteúdo
+clínico. Capturas locais ficam em `artifacts/i6-visual/` e não são versionadas.
+
+Após a CI, o commit `0bf48ab8241b7f0b35076462868519a5279d6ed4` foi implantado
+no cluster experimental de desktops por release isolado
+`/opt/preconsulta/releases/i6-0bf48ab`, imagem
+`preconsulta-e2-app:i6-0bf48ab` (`sha256:d234438c485f7759ad5e89bc58193a3add74d37ddc6f2f51b6dcbb4027ddc03c`).
+Somente `web` e `worker` foram recriados. O checkout sujo `/opt/preconsulta`
+permaneceu intacto. Não foi executada migração: `0024` já estava aplicada e
+`makemigrations --check --dry-run` não encontrou drift. `manage.py check`, Celery
+`pong` e HTTP 200 no login passaram. Web e worker estão saudáveis na imagem I6;
+document-worker, Evolution, PostgreSQL e Redis mantiveram seus containers. A
+Evolution manteve o ID anterior. A flag de IA segue `false` em web e worker.
+Contagens somente de leitura após deploy: 10 consultas, 3 entrevistas e 2
+documentos. Nenhuma mensagem foi enviada nem os volumes/dados alterados.
+
+`AGENTS.md`, CONTRIBUTING, conceito e deploy foram revisados. HANDOFF e FLOWS
+foram ajustados para refletir a versão do roteiro e a preservação do snapshot.
+Não é necessária alteração operacional em `docs/deploy.md`: não há dependências,
+configurações ou migrações novas. README e planejamento geral não precisam de
+duplicação adicional.
+
+**Estado da IA:** preparada para futura integração arquitetural, mas desabilitada;
+Qwen2.5 1.5B foi reprovado na I5.2 e não participa do runtime operacional. Nenhum
+novo experimento de modelo, prompt, hardware ou quantização foi iniciado.
+
+**Integração proposta (sem executar merges):** integrar #8 à `main`; atualizar e
+revalidar #9–#14 em ordem (#9, #10, #11, #12, #13, #14), mantendo #15 como o
+merge de E7 já incorporado em `chore/pre-ai-handoff`; então atualizar a base de
+#16 para `main` e integrar #16, #17, #18, #19, #20, #21, #22, #23, #24, #25,
+#26, #27, #28 e I6 em sequência. Antes de cada merge: CI verde no HEAD e na base
+atualizada, sem conflitos, revisão humana vigente e aprovação exigida pela
+proteção. #15 já está incorporada em `chore/pre-ai-handoff`; #14 é o handoff
+dessa base, e sua revisão/CI também precisam ser confirmadas antes de integrá-la.
+Não integrar uma pilha inteira sem revalidar aprovações após cada atualização de
+base.
+
+**Rollback de homologação:** manter a imagem e o release anterior identificados
+por tag/digest; em falha, reverter apenas web/worker para essa imagem, sem reset
+do checkout sujo, sem remoção de volumes, sem rollback destrutivo de dados. I6
+não adiciona migration. PR #29 aguarda revisão humana; a CI PostgreSQL 17/Redis
+do HEAD atual precisa permanecer aprovada após quaisquer novos commits. A
+implantação isolada descrita acima ocorreu após CI verde. Nunca usar
+infraestrutura de produção da Controlsul.
+
+## 47. I6.1 — cancelamento transacional para homologação (16/12/2026)
+
+Na branch `codex/i6-pilot-consolidation`, esta correção acrescenta um serviço
+reutilizável que cancela a entrevista via E3 e desativa atomicamente convite e
+saídas pendentes. Recibos aceitos e incertos são preservados; qualquer convite
+ou mensagem ainda em `sending` bloqueia a operação, sem mascarar um POST externo
+em curso. O caminho verifica ator autorizado e revisão corrente. O diagnóstico
+`cancel_pilot_interview` é somente leitura por padrão; execução requer ID
+confirmado, revisão atual e justificativa. Não há migration.
+
+A homologação deve carregar um overlay Compose específico para `web` e `worker`
+com `PRECONSULTA_DEPLOYMENT_ENV=homologation` e
+`PILOT_WA_TEST_AUTOMATION_ENABLED=true`. O I6 implantado não carregava o override
+porque sua composição continha apenas Compose base/E4/imagem; os env files
+presentes não definiam as flags e a aplicação usou corretamente os defaults
+seguros. A alteração operacional não modifica defaults nem contém credenciais.
+
+A sessão fictícia 3 não deve ser cancelada nesta etapa sem autorização posterior
+expressa. Também não se cria consulta, entrevista ou mensagem automaticamente.
+Depois do encerramento autorizado, a recepção pode cadastrar uma nova consulta
+para o mesmo paciente/clínica/médica e, se for o teste controlado, marcar a
+autorização explícita de convite. E9 cria nova sessão `generic-2`; eventos
+anteriores à abertura do novo convite são rejeitados. Mensagens livres tardias
+que cheguem depois do início da nova entrevista são indistinguíveis da sessão
+atual sem identificador de sessão no protocolo; essa limitação permanece visível
+e não será mascarada por heurística de identidade.
+
+O fechamento do incremento depende de testes PostgreSQL 17/Redis, regressão E4,
+E9, I4/P9/E8, CI verde no HEAD publicado e verificação do release isolado no
+cluster experimental. Não acessar infraestrutura de produção da Controlsul; não
+fazer merge automático.
+
+## 48. I6.2 — aceite WhatsApp sem código e recuperação da quarentena (16/12/2026)
+
+O trabalho continua na branch existente `codex/i6-pilot-consolidation`, PR #29,
+sem criar PR nova ou integrar branches. A auditoria do atendimento de
+homologação encontrou convite com resultado do provedor `uncertain`, evento
+`MESSAGES_UPSERT` autenticado preservado na quarentena, remetente sem PN exato
+para o telefone canônico, nenhum registro no inbox, nenhuma execução Celery do
+aceite e sessão corrente ainda em P0. Portanto ainda não havia consentimento
+aplicado nem pergunta P1; o aviso de envio refletia o recibo incerto, não uma
+falha do webhook ou do worker.
+
+A associação automática legada não resolveu o evento porque a notificação
+continha mais de um identificador PN e o algoritmo exige uma identidade única;
+além disso, o caminho antigo encerrava a análise ao encontrar vínculo
+preexistente, mesmo quando era do paciente correto. A nova recuperação não usa
+heurística: a ação na Central exige homologação explicitamente habilitada,
+allowlist do cadastro fictício, autorização de contato dessa consulta,
+atendente de recepção da clínica, evento pendente/recente, convite e timestamp
+compatíveis e ausência de vínculo conflitante. Reutiliza vínculos exatos do
+mesmo paciente, grava auditoria, reprocessa o evento original e deixa a transição
+P0 e a fila P1 para os serviços normais.
+
+Convites novos passam a dizer apenas que o participante pode responder
+`CONFIRMO` ou `RECUSO`; o código interno permanece para convites legados, mas
+não é mostrado. A decisão sem código só é roteada a uma única sessão elegível
+para o destino exato. P0 e P9 usam estado/pergunta corrente distintos. Eventos
+antigos, duplicados, sessões canceladas ou sessões simultâneas não podem ser
+escolhidos por aproximação. A CI E2E existente cobre P9 sem código e os novos
+testes focados cobrem P0; o envio P1 ocorre somente como consequência explícita
+do clique da recepção na recuperação, não por deploy, polling ou abertura da
+tela. O recibo original permanece incerto mesmo se uma interação posterior
+demonstrar que o participante recebeu algo.
+
+As regressões focadas passaram em SQLite temporário, incluindo `CONFIRMO` P0
+após convite incerto, recusa P0, rejeição de sessões ambíguas, ação CSRF da
+recepção que reutiliza vínculo do mesmo paciente, reprocessamento do evento
+preservado sem código, idempotência e bloqueio em produção. A CI real PostgreSQL
+17/Redis passou no run
+[49860035594](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49860035594):
+checks, migrations, `load_demo` duas vezes, três repetições do E2E I4 e suíte
+Django. Não foi criada migration.
+
+O commit `d17ca2218ee4ae47f82a76385949d4e9ad630ecb` foi implantado em release
+isolado `/opt/preconsulta/releases/i62-d17ca22`, imagem
+`preconsulta-e2-app:i62-d17ca22`. Somente `web` e `worker` foram recriados.
+O checkout sujo `/opt/preconsulta`, os bancos, volumes, document-worker e
+Evolution foram preservados; a Evolution manteve o mesmo container e estado
+saudável. `PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false` permanece nos dois
+serviços. Após a implantação, Django check e drift passaram. O banco mantém 11
+consultas, 4 entrevistas e 2 documentos.
+
+Uma consulta read-only com o serviço de listagem da aplicação encontrou um
+único evento recente elegível para a recepção `recepcao.demo`; o evento continua
+pendente, o convite continua `uncertain`, a sessão está em P0 e não há mensagem
+P1 na outbox. A apresentação da Central não alterou nada. O túnel local
+`http://127.0.0.1:18000` respondeu HTTP 200. Falta a ação explícita de um
+operador de recepção autenticado em Central → **Corrigir vínculo e continuar**.
+Esse POST revalida os limites, cria/reutiliza o vínculo auditável e reprocessa
+o evento original pelo inbox/Celery/E3; só então P1 poderá ser enfileirada e
+enviada como consequência do aceite. Nenhum convite foi reenviado, nenhum
+estado foi editado diretamente e nenhuma mensagem foi enviada no deploy.
+
+A recuperação é restrita à homologação, ao paciente demonstrativo explicitamente
+allowlisted e à consulta com autorização de contato. Ela não comprova identidade
+para uso clínico real. Depois do aceite, a entrevista antiga P2 do mesmo
+participante continua preservada; respostas livres sem código podem ser
+ambíguas se mais de uma sessão permanecer ativa e exigem decisão operacional
+explícita.
+
+## 49. I6.4 — integração Groq e demonstração conversacional (16/12/2026)
+
+Trabalho em andamento em worktree isolado na branch `codex/i64-groq-demo`,
+baseado no HEAD `e99f2a59f2ebf8d06d068c216cbc4a0a5ed29e72` da PR #29. O worktree
+anterior `codex/i6-pilot-consolidation` permanece preservado com sua única
+alteração local não commitada em `preconsultas/answer_evaluation.py`; ela não foi
+copiada nem alterada.
+
+Implementação em revisão: suporte opcional a `reasoning_effort`; schema de saída
+ajustado para o subconjunto estrito documentado da Groq, mantendo evidência
+obrigatória na validação Python; segredo injetado somente no worker; gate
+auditável, reversível e por sessão demonstrativa que exige homologação,
+allowlists, operador ativo, convite aceito e autorização de contato fictício.
+E3 continua controlador, E5 fallback. Foi acrescentada migration aditiva
+`0025_pilot_conversational_ai_session_gate_event`. Nenhum runtime compartilhado,
+Evolution, banco ou entrevista foi alterado.
+
+O catálogo Groq foi consultado sem revelar segredo. A primeira requisição foi
+bloqueada pela borda HTTP; a tentativa com User-Agent explícito alcançou a API,
+que retornou HTTP 401 e foi classificada como chave rejeitada. Nenhuma chamada
+de chat foi feita. Modelo, schema em produção, latência e interpretação ainda
+não estão validados; por isso a IA permanece desligada e o piloto não está
+pronto para a demonstração conversacional. Nenhuma resposta ou mensagem
+WhatsApp foi enviada.
+
+`manage.py check`, `makemigrations --check --dry-run`, testes focados (27) e a
+suíte Django local (523 testes, 24 skips de infraestrutura) passaram em SQLite
+temporário. `git diff --check` passou. O commit `2e59897ad5ed3f97e169408b0e6bad8d96abd244`
+foi enviado por fast-forward para a branch já ligada à PR #29. CI PostgreSQL
+17/Redis passou no run [49876376226](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/49876376226),
+incluindo checks, migration, carga demo idempotente, três repetições do E2E I4
+e suíte Django. A PR #29 permanece draft e aberta; não houve implantação porque
+a API rejeitou a chave antes de uma chamada de chat. Este Windows não tem
+Docker/Compose nem PyYAML para validar a composição por execução local. Próximo
+passo: corrigir o segredo operacional fora do Git e validar a Groq com dados
+fictícios; manter E5 até contrato, evidências, fallback, latência e isolamento
+por sessão passarem.
+README e `docs/planning/README.md` foram revisados e não requerem mudança nesta
+etapa; arquitetura e operação foram registradas em `docs/ai/incremento-2.md` e
+`docs/deploy.md`.
+
+Na retomada, a credencial passou no catálogo. O Qwen 3.8 27B passou no caso P2
+principal (537 ms) e nos casos de resposta parcial, complemento e negação. O
+validador recusou as propostas dos casos informal e de início desconhecido,
+que seguem pelo fallback. A faixa das seis chamadas foi 537–1184 ms.
+O worker não transmite relatos anteriores à concessão. A entrevista e as
+evidências continuam preservadas no banco.

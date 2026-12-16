@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from .pilot_contracts import PilotContractError, bind_context, fingerprint, loads, validate, validate_pair
 from .pilot_contracts.examples import document, evaluation_cases, examples, negative_examples, reference
+from .pilot_contracts.roster import PROMPTS, SCRIPT, question
 from .pilot_contracts.specifications import MAX_FILE_BYTES, OPERATIONS, QUESTIONS, SCHEMAS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -179,7 +180,10 @@ class PilotContractTests(unittest.TestCase):
 
     def test_generic_roster_order_and_critical_questions(self):
         script = self.sample("interview.v1/define")
-        self.assertEqual([q["question_id"] for q in script["data"]["questions"]], list(QUESTIONS))
+        self.assertEqual(SCRIPT["version"], "generic-2")
+        self.assertEqual([question(i)["question_id"] for i in range(10)], list(QUESTIONS))
+        self.assertIn("Ex.: começou há três dias", PROMPTS[2])
+        self.assertIn("não envie arquivos", PROMPTS[7])
         script["data"]["questions"][0]["allow_unknown"] = True
         self.rejected(script)
         script = self.sample("interview.v1/define")

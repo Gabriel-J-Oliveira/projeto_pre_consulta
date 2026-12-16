@@ -20,6 +20,7 @@ from .models import (Consultation, InterviewSession, PilotWhatsAppInvite,
                      PilotWhatsAppQuarantinedEvent, PilotWhatsAppOutbound,
                      PilotWhatsAppIncoming)
 from .state_engine import authorized_roles
+from . import aurora_services as service
 from . import whatsapp
 
 logger = logging.getLogger(__name__)
@@ -387,3 +388,48 @@ def link_test_whatsapp_identity(request):
     except (ChannelError, TypeError, ValueError, ValidationError, KeyError):
         return JsonResponse({"status": "test_link_not_available"}, status=409)
     return JsonResponse({"status": result, "event": int(payload["event"])}, status=202)
+
+def _test_identity_reception_operator(user):
+    if not (user.is_authenticated and user.is_active and whatsapp.test_identity_link_enabled()
+            and whatsapp.test_automation_enabled()):
+        return False
+    try:
+        return service.allowed_clinics(user).exists()
+    except PermissionDenied:
+        return False
+
+
+@login_required
+@require_GET
+def whatsapp_homologation_acceptance_operations(request):
+    """Expose sanitized, allowlisted consent events to scoped reception operators."""
+    if not _test_identity_reception_operator(request.user):
+        return JsonResponse({"status": "not_found"}, status=404)
+    config = EvolutionConfig.load()
+    if config is None:
+        return JsonResponse({"status": "disabled"}, status=404)
+    return JsonResponse({"events": whatsapp.list_homologation_acceptance_events(actor=request.user, config=config)})
+
+
+@login_required
+@require_POST
+def continue_homologation_acceptance(request):
+    """Explicit one-click recovery of a preserved consent in test homologation."""
+    if not _test_identity_reception_operator(request.user):
+        return JsonResponse({"status": "not_found"}, status=404)
+    config = EvolutionConfig.load()
+    if config is None:
+        return JsonResponse({"status": "disabled"}, status=404)
+    try:
+        if request.content_type != "application/json" or len(request.body) > 1024:
+            return JsonResponse({"status": "invalid_request"}, status=400)
+        payload = json.loads(request.body)
+        if not isinstance(payload, dict) or set(payload) != {"event", "confirm"} or payload["confirm"] is not True:
+            return JsonResponse({"status": "confirmation_required"}, status=400)
+        event_id = int(payload["event"])
+        result = whatsapp.continue_homologation_acceptance(event_id, actor=request.user, config=config)
+    except PermissionDenied:
+        return JsonResponse({"status": "forbidden"}, status=403)
+    except (ChannelError, TypeError, ValueError, ValidationError, KeyError):
+        return JsonResponse({"status": "recovery_not_available"}, status=409)
+    return JsonResponse({"status": result, "event": event_id}, status=202)

@@ -96,6 +96,21 @@ class PublicationFixtures(DemoActors):
 
 
 class PilotPublicationTests(PublicationFixtures, TestCase):
+    def test_publication_page_uses_clinical_labels_and_hides_technical_fingerprints(self):
+        candidate = self.new_candidate()
+        publication = self.publish(candidate)
+        self.client.force_login(self.doctor_user)
+        response = self.client.get(reverse("preconsultas:pilot_publication", args=[self.current.session_id]))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Motivo da consulta")
+        self.assertContains(response, "Início e evolução")
+        self.assertContains(response, "Versão vigente")
+        self.assertEqual(response.content.count("Motivo fictício para a consulta.".encode()), 1)
+        self.assertNotContains(response, candidate.version)
+        self.assertNotContains(response, candidate.context_id)
+        self.assertNotContains(response, "evento ")
+        self.assertNotContains(response, "P1 · reason")
+
     def test_pub01_p9_alone_does_not_publish_and_gates_are_revalidated(self):
         self.finish_interview()
         with self.assertRaises(pilot_publication.PilotPublicationError):

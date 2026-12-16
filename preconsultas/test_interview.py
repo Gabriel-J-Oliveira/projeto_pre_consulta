@@ -85,6 +85,75 @@ class DemoActors:
 
 
 class InterviewEngineTests(DemoActors, TestCase):
+    def test_generic_two_understands_partial_timeline_without_losing_original_text(self):
+        examples = (
+            "Ha 3 dias, era uma dor fraca e agora estou muita dificuldade de engolir.",
+            "Tudo começou após tomar muito sorvete 3 dias atrás. Comecei com fortes dores que foram evoluindo, e agora mal consigo engolir a própria saliva.",
+        )
+        for index, source_text in enumerate(examples):
+            with self.subTest(index=index):
+                case = self.case
+                if index:
+                    patient = Patient.objects.create(name="Outra pessoa fictícia E3")
+                    case = Consultation.objects.create(
+                        slug="demo-entrevista-e3-segunda", clinic=self.clinic, doctor=self.doctor,
+                        patient=patient, scheduled_for=timezone.now(), status=Consultation.STATUS_NOT_STARTED,
+                    )
+                    progress = interview.create_session(case.pk, actor=self.reception_user)
+                else:
+                    progress = self.current
+                interview.operate(progress.session_id, actor=self.reception_user,
+                                  expected_revision=progress.revision, action="invite")
+                progress = interview.progress(progress.session_id, actor=self.reception_user)
+                accepted = interview.simulate_response(
+                    progress.session_id, actor=self.doctor_user, expected_revision=progress.revision,
+                    question_id="P0", source_text="Sim, aceito.",
+                )
+                presented = interview.operate(
+                    accepted.session_id, actor=self.reception_user, expected_revision=accepted.revision,
+                    action="present",
+                )
+                answered_reason = interview.simulate_response(
+                    presented.session_id, actor=self.doctor_user, expected_revision=presented.revision,
+                    question_id="P1", source_text="Estou com uma dor.",
+                    fields={"reason": "Estou com uma dor."},
+                )
+                presented_timeline = interview.operate(
+                    answered_reason.session_id, actor=self.reception_user,
+                    expected_revision=answered_reason.revision, action="present",
+                )
+                result = interview.evaluate_response(
+                    presented_timeline.session_id, actor=self.doctor_user,
+                    expected_revision=presented_timeline.revision, question_id="P2", source_text=source_text,
+                )
+                self.assertEqual(result.classification, "sufficient")
+                snapshot = interview._snapshot(InterviewSession.objects.get(pk=result.progress.session_id))["data"]
+                answer = next(item for item in snapshot["answers"] if item["question_id"] == "P2")
+                self.assertEqual(answer["text"], source_text)
+                response_event = InterviewEvent.objects.get(
+                    session_id=result.progress.session_id, kind="response", question_id="P2",
+                )
+                self.assertIn("onset", response_event.data["fields"])
+                self.assertIn("evolution", response_event.data["fields"])
+                self.assertEqual(result.progress.question_id, "P3")
+
+    def test_generic_two_uses_a_specific_clarification_and_keeps_repetition_cap(self):
+        self.start()
+        self.operate("present")
+        self.respond("Estou com uma dor.", fields={"reason": "dor"})
+        self.operate("present")
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text="É isso aí.",
+        )
+        self.current = result.progress
+        event = InterviewEvent.objects.filter(session_id=self.current.session_id,
+                                              kind="response_evaluated", question_id="P2").latest("pk")
+        self.assertIn("pode contar quando percebeu", event.data["prompt"].casefold())
+        self.assertEqual(self.current.question_id, "P2")
+        self.assertEqual(InterviewSession.objects.get(pk=self.current.session_id).script["script"]["version"],
+                         "generic-2")
+
     def test_full_script_records_confirmed_recap_and_processing_document(self):
         self.operate("invite")
         self.assertEqual(self.current.question_id, "P0")

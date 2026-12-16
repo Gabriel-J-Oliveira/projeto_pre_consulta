@@ -316,6 +316,22 @@ class WhatsAppE9Tests(DemoActors, TestCase):
             invite=self.invite, question_id="P2", state="accepted",
         ).exists())
 
+    def test_later_authenticated_p0_reply_relabels_uncertain_invite_without_faking_receipt(self):
+        attention = PilotWhatsAppOperationalEvent.objects.create(
+            consultation=self.case, kind="delivery_attention", occurred_at=timezone.now() - timedelta(minutes=2),
+        )
+        PilotWhatsAppOperationalEvent.objects.create(
+            consultation=self.case, kind="inbound_processed", occurred_at=timezone.now(),
+        )
+        timeline = aurora_services.operational_timeline(
+            self.case, clinics=self.reception_user.reception_profile.clinics.all(),
+        )
+        labels = {item["label"] for item in timeline}
+        self.assertIn("Envio incerto; resposta posterior recebida", labels)
+        self.assertNotIn("Envio requer atenção", labels)
+        attention.refresh_from_db()
+        self.assertEqual(attention.kind, "delivery_attention")
+
     def test_uncertain_invite_requires_one_explicit_audited_recovery(self):
         from .whatsapp_evolution import TransportError
         self.fake.send_invite.side_effect = [

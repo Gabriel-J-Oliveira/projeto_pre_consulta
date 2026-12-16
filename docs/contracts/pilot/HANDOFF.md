@@ -83,7 +83,7 @@ outra máquina precisa de validação com os aparelhos e a imagem instalada.
 | --- | --- | --- |
 | Provedor `ai.v1` | [AIProvider, FakeAIProvider e ProviderFailure](../../../preconsultas/ai_provider.py). Operações `next_question`, `extract_structured` e `build_summary` | [Harness](../../../preconsultas/ai_conformance.py) e [contrato normativo](../../ai/README.md) |
 | DTOs do piloto | [Validador](../../../preconsultas/pilot_contracts/validation.py). Use `validate_pair` para comparar um resultado com a requisição armazenada | [Schemas, fixtures e casos](README.md) |
-| Estado e roteiro | [interview.py](../../../preconsultas/interview.py). `create_session`, `operate`, `progress`, `simulate_response` e `evaluate_response`. [Roteiro generic-1](../../../preconsultas/pilot_contracts/roster.py) | [Percurso P0–P9](../../../preconsultas/test_interview.py) e [respostas livres](../../../preconsultas/test_answer_evaluation.py) |
+| Estado e roteiro | [interview.py](../../../preconsultas/interview.py). `create_session`, `operate`, `progress`, `simulate_response` e `evaluate_response`. Roteiro atual `generic-2`; sessões existentes mantêm o roteiro versionado no snapshot | [Percurso P0–P9](../../../preconsultas/test_interview.py) e [respostas livres](../../../preconsultas/test_answer_evaluation.py) |
 | Canal WhatsApp | [whatsapp.py](../../../preconsultas/whatsapp.py) e [adaptador Evolution](../../../preconsultas/whatsapp_evolution.py). Webhook interno `/pilot/whatsapp/webhook/` | [Testes do conector](../../../preconsultas/test_pilot_whatsapp.py) e [guia E4](../../deploy.md#14-piloto-whatsapp--e4) |
 | Modelo de avaliação | [Executor de ensaio](../../../preconsultas/pilot_model_benchmark.py). Produz uma ação candidata para comparação e valida `ai.v2` | [Casos semânticos](fixtures/evaluation-cases.json), [testes](../../../preconsultas/test_pilot_model_benchmark.py) e [resultados E6](../../planning/ROADMAP.md#22-e6--ensaio-de-modelo-local--06122026) |
 | Processamento documental | [pilot_documents.py](../../../preconsultas/pilot_documents.py). `register_document`, `read_document`, `drain`. [Extrator local](../../../preconsultas/document_extraction.py) | [Testes E7](../../../preconsultas/test_pilot_documents.py) e [guia E7](../../deploy.md#17-processamento-local-de-documentos--e7) |
@@ -105,7 +105,11 @@ docker --context desktop-linux exec preconsulta-e2-web-1 python manage.py test p
   atribuída e clínica vinculada. Controla revisão esperada, transações e
   estados. A recepção recebe somente metadados operacionais. Um DTO válido,
   ID conhecido ou perfil administrativo não concede leitura clínica.
-- **Entrevista** segue o `generic-1`. P0 registra o aceite do piloto; P9 exige
+- **Entrevista** usa `generic-2` para novas sessões. As mensagens foram clarificadas
+  com exemplos e instruções simples; sessões já criadas preservam o roteiro
+  versionado em seu snapshot. Isso não adiciona compreensão semântica: E5 continua
+  determinístico e relatos não interpretados permanecem disponíveis ao médico.
+  P0 registra o aceite do piloto; P9 exige
   a confirmação da recapitulação vigente. Faixa P1–P8 usa regras locais. Fala
   fora do assunto retorna ao bloco. O recibo de apresentação consome um dos
   dois esclarecimentos. Depois do limite, é necessária decisão explícita.

@@ -42,7 +42,7 @@
       <div id="wa-identity-result" role="status" aria-live="polite"></div>
     </section>
     <section class="card identity-operations test-identity-operations" id="wa-test-identity-operations" hidden aria-labelledby="wa-test-identity-title">
-      <div class="between identity-heading"><div><p class="eyebrow">HOMOLOGAÇÃO · ACESSO ADMINISTRATIVO</p><h2 id="wa-test-identity-title">Vincular identidade — Ambiente de Testes</h2><p>Atalho manual somente para eventos e cadastros fictícios controlados. O PN é associado exatamente como recebido, sem ajuste de dígitos.</p></div><button type="button" class="outline" id="wa-test-identity-refresh">Atualizar</button></div>
+      <div class="between identity-heading"><div><p class="eyebrow">HOMOLOGAÇÃO · RECEPÇÃO AUTORIZADA</p><h2 id="wa-test-identity-title">Corrigir vínculo e continuar</h2><p>Atalho operacional de teste para uma resposta recente e única, vinculada a uma consulta fictícia autorizada. O identificador é preservado como recebido, sem completar ou remover dígitos.</p></div><button type="button" class="outline" id="wa-test-identity-refresh">Atualizar</button></div>
       <div id="wa-test-identity-items" aria-live="polite"></div>
       <div id="wa-test-identity-result" role="status" aria-live="polite"></div>
     </section>
@@ -58,5 +58,5 @@
 <form hidden>{% csrf_token %}</form>
 <script defer src="{% static 'preconsultas/aurora_phone.js' %}?v=20261213-1"></script>
 <script defer src="{% static 'preconsultas/aurora_reception.js' %}?v=20261214-i1"></script>
-<script defer src="{% static 'preconsultas/aurora_identity_verification.js' %}?v=20261214-test-link-1"></script>
+<script defer src="{% static 'preconsultas/aurora_identity_verification.js' %}?v=20261216-i62"></script>
 </body></html>

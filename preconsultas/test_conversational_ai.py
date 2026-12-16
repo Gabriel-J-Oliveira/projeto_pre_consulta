@@ -145,8 +145,7 @@ class ConversationalAIContractTests(TestCase):
         encoded = json.dumps(schema)
         self.assertIn('"additionalProperties": false', encoded)
         self.assertIn('"required"', encoded)
-        self.assertIn('"minItems": 1', encoded)
-        for keyword in ("minLength", "maxLength", "maxItems"):
+        for keyword in ("minItems", "minLength", "maxLength", "maxItems"):
             self.assertNotIn(keyword, encoded)
         provider = FakeProvider({
             "classification": "sufficient", "extracted": [
@@ -186,6 +185,35 @@ class ConversationalAIContractTests(TestCase):
         sent = json.loads(request.data)
         self.assertEqual(sent["response_format"], {"type": "json_object"})
         self.assertIn("schema", sent["messages"][0]["content"].casefold())
+        self.assertEqual(request.get_header("User-agent"), "LumePreConsulta/1.0")
+
+    def test_openai_compatible_sends_explicit_reasoning_effort_only_when_configured(self):
+        provider = OpenAICompatibleProvider("https://api.example.test/v1", "qwen/qwen3.8-27b", "test-key",
+                                            reasoning_effort="none")
+        response = BytesIO(json.dumps({"choices": [{"finish_reason": "stop", "message": {
+            "refusal": None, "content": "{}"}}]}).encode())
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value = response
+            provider.complete(system="system", user={}, schema=_schema(["onset"]))
+        sent = json.loads(opener.return_value.open.call_args.args[0].data)
+        self.assertEqual(sent["reasoning_effort"], "none")
+
+    def test_openai_compatible_groq_strict_schema_uses_supported_subset(self):
+        provider = OpenAICompatibleProvider("https://api.example.test/v1", "qwen/qwen3.8-27b", "test-key",
+                                            reasoning_effort="none")
+        response = BytesIO(json.dumps({"choices": [{"finish_reason": "stop", "message": {
+            "refusal": None, "content": "{}"}}]}).encode())
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value = response
+            provider.complete(system="system", user={"fictional": True}, schema=_schema(["onset"]))
+        request = opener.return_value.open.call_args.args[0]
+        sent = json.loads(request.data)
+        strict = sent["response_format"]["json_schema"]
+        self.assertTrue(strict["strict"])
+        self.assertEqual(sent["reasoning_effort"], "none")
+        self.assertEqual(request.get_header("User-agent"), "LumePreConsulta/1.0")
+        self.assertNotIn("minItems", json.dumps(strict["schema"]))
+        self.assertEqual(set(strict["schema"]["required"]), set(strict["schema"]["properties"]))
 
     def test_ollama_cpu_benchmark_can_disable_gpu_offload_explicitly(self):
         provider = OllamaProvider("http://127.0.0.1:11434", "fictional-model", num_gpu=0)
