@@ -1137,3 +1137,19 @@ anteriores ao começo do novo convite são recusadas pela marca temporal. Texto
 livre não marcado enviado tardiamente depois do começo da nova entrevista não
 contém identificador suficiente para distinguir a sessão antiga da atual; não
 há heurística de identidade para contornar essa limitação.
+
+## 39. Aurora A1–A3 — integração funcional em preparação
+
+A1–A3 usam a camada existente da recepção em vez de criar um app ou motor
+paralelo: `aurora_services` trata pacientes, duplicidades, agenda e projeção
+operacional; as rotas de WhatsApp/E9 tratam o convite, o aceite e a quarentena.
+O alias `/aurora/` mantém essa Central autenticada acessível junto do protótipo
+Astra original em `/demo/`, que continua somente leitura e sem alterações. A
+fidelidade visual do alias e das navegações específicas para Agenda, Diretório e
+Acompanhamento ainda precisa ser comparada por Playwright aos protótipos; consulte
+o estado e as pendências em [ROADMAP](ROADMAP.md#51-integração-funcional-da-aurora-a1-a3--em-preparação-16122026).
+
+A autorização demonstrativa Groq é opcional, desligada por padrão, apenas para o
+operador staff configurado em homologação. O registro de aprovação/revogação é
+append-only, escopado por paciente, clínica e instância, e separado do gate
+individual da entrevista. Nenhuma tela de recepção recebe conteúdo clínico.

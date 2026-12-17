@@ -9,6 +9,10 @@ app_name = "recepcao"
 
 urlpatterns = [
     path("", aurora_views.aurora_reception, name="aurora"),
+    path("api/politica-groq/", aurora_views.api_ai_demo_contact_policy,
+         name="aurora_ai_demo_contact_policy"),
+    path("api/politica-groq/salvar/", aurora_views.api_ai_demo_contact_policy_save,
+         name="aurora_ai_demo_contact_policy_save"),
     # Compatibility route for existing E3–E9 integrations and regression tests.
     # The reception navigation and default entry point use the unified Aurora SPA.
     path("pre-consultas/", views.reception_preconsultations, name="preconsultations"),

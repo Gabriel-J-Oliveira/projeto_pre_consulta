@@ -197,3 +197,9 @@ de conteúdo clínico. A operação está documentada em [docs/deploy.md](docs/d
 e o estado das PRs empilhadas, testes e limites validados está em
 [docs/planning/ROADMAP.md](docs/planning/ROADMAP.md). A implantação é uma release de
 homologação derivada da cadeia de PRs, não uma integração em `main`.
+
+A integração A1–A3 está sendo preparada em branch própria. O caminho funcional
+proposto `/aurora/` usa os serviços e APIs reais da Central da Recepção; `/demo/`
+continua sendo a referência Astra original, imutável e sem persistência. A release
+somente será considerada homologada depois da migration aditiva 0027, da CI
+PostgreSQL/Redis e dos smoke tests visuais autenticados.

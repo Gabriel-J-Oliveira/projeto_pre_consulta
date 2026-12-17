@@ -1,0 +1,52 @@
+{% load static %}
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f5ef">
+  <title>Lume Saúde — Política de contatos fictícios</title>
+  <link rel="stylesheet" href="{% static 'preconsultas/aurora_reception.css' %}">
+  <style>
+    .policy-page{max-width:1050px;margin:28px auto;padding:0 18px 32px}.policy-card{padding:24px;background:#fffefa;border:1px solid #e4e7df;border-radius:18px;margin:16px 0}.policy-card h1,.policy-card h2{font-family:News,Georgia,serif;color:#193831}.policy-card h1{font-size:32px;margin:4px 0}.policy-card p{color:#61716b;line-height:1.55}.policy-form{display:grid;grid-template-columns:1fr 1fr;gap:14px}.policy-form label{display:grid;gap:6px}.policy-form input,.policy-form select,.policy-form textarea{width:100%;padding:11px;border:1px solid #cfdcd3;border-radius:10px;background:white;color:#1c4137;font:inherit}.policy-form .wide{grid-column:1/-1}.policy-confirm{display:flex!important;grid-template-columns:20px 1fr;align-items:start;gap:9px}.policy-confirm input{width:18px!important;margin:2px 0 0}.policy-row{display:grid;grid-template-columns:1fr auto;gap:14px;align-items:center;padding:14px 0;border-bottom:1px solid #e4e7df}.policy-row small{display:block;color:#61716b;margin-top:4px}.policy-row button{white-space:nowrap}.policy-state{font-size:12px;color:#17624c}.policy-state.off{color:#92551b}.policy-error{color:#9d392e}.policy-empty{padding:18px 0;color:#61716b}
+    @media(max-width:620px){.policy-page{padding-inline:12px}.policy-card{padding:16px}.policy-form{grid-template-columns:1fr}.policy-form .wide{grid-column:auto}.policy-row{grid-template-columns:1fr}.policy-row button{width:100%}}
+  </style>
+</head>
+<body>
+<main class="policy-page" id="ai-contact-policy" data-api="/recepcao/api/politica-groq/">
+  <header class="between"><a class="brand" href="/aurora/">Lume <small>SAÚDE</small></a>{% if can_open_reception %}<a class="outline" href="/aurora/">Voltar à Central</a>{% else %}<a class="outline" href="/admin/">Administração</a>{% endif %}</header>
+  <section class="policy-card">
+    <p class="eyebrow">HOMOLOGAÇÃO · POLÍTICA ADMINISTRATIVA</p>
+    <h1>Contatos fictícios para demonstração com IA</h1>
+    <p>Operadora: <strong>{{ operator }}</strong>. Autorizações são vinculadas ao paciente, à clínica, à instância configurada e ao telefone atual. Elas não substituem aceite do WhatsApp, identidade validada, autorização do participante ou concessão auditada da sessão.</p>
+    <p id="policy-instance" role="status">Carregando configuração do canal…</p>
+    <form id="policy-form" class="policy-form">
+      {% csrf_token %}
+      <label class="wide">Contato e clínica autorizados<select name="policy_target" required><option value="">Selecione um contato de teste autorizado</option></select></label>
+      <label class="wide">Justificativa<textarea name="reason" required minlength="12" maxlength="300" rows="3" placeholder="Descreva por que este contato controlado será usado na demonstração"></textarea></label>
+      <label class="wide policy-confirm"><input name="fictitious_data_confirmed" type="checkbox" required><span>Confirmo que o cadastro e o contato são fictícios e controlados para homologação. Não habilita o envio de mensagens sem confirmação operacional separada.</span></label>
+      <div class="wide"><button class="primary" type="submit">Autorizar contato fictício</button><span class="policy-error" role="alert"></span></div>
+    </form>
+  </section>
+  <section class="policy-card"><h2>Autorizações auditadas</h2><div id="policy-list" aria-live="polite"><p class="policy-empty">Carregando…</p></div></section>
+</main>
+<form hidden>{% csrf_token %}</form>
+<script>
+(() => {
+  const root=document.querySelector('#ai-contact-policy'), api=root.dataset.api, form=document.querySelector('#policy-form');
+  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const csrf=document.querySelector('input[name=csrfmiddlewaretoken]')?.value||'';
+  let data={eligible:[],contacts:[]};
+  async function request(url,options={}){const r=await fetch(url,{credentials:'same-origin',headers:{Accept:'application/json',...(options.body?{'Content-Type':'application/json','X-CSRFToken':csrf}:{})},...options});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||`Falha (${r.status})`);return d;}
+  function render(){form.elements.policy_target.innerHTML='<option value="">Selecione um contato de teste autorizado</option>'+data.eligible.map(p=>`<option value="${p.id}:${p.clinic_id}">${esc(p.name)} · ${esc(p.clinic)} · ${esc(p.phone)}</option>`).join('');document.querySelector('#policy-instance').textContent=data.instance_label;
+    const rows=document.querySelector('#policy-list');rows.innerHTML=data.contacts.length?data.contacts.map(x=>`<article class="policy-row"><div><strong>${esc(x.patient)}</strong><small>${esc(x.clinic)} · ${esc(x.phone)} · ${esc(new Date(x.created_at).toLocaleString('pt-BR'))}</small><small>${esc(x.reason)} · por ${esc(x.operator)}</small><span class="policy-state ${x.enabled?'':'off'}">${x.enabled?'Autorizado':'Revogado'}</span></div>${x.enabled?`<button type="button" class="outline" data-revoke="${x.patient_id}" data-clinic="${x.clinic_id}">Revogar autorização</button>`:''}</article>`).join(''):'<p class="policy-empty">Nenhuma autorização registrada para esta instância.</p>';
+    rows.querySelectorAll('[data-revoke]').forEach(button=>button.addEventListener('click',()=>save({patient_id:button.dataset.revoke,clinic_id:button.dataset.clinic,enabled:false,reason:'Revogação administrativa da política de contato fictício.',fictitious_data_confirmed:false})));
+  }
+  async function load(){try{data=await request(api);render();}catch(error){document.querySelector('#policy-instance').textContent=error.message;document.querySelector('#policy-list').innerHTML='<p class="policy-error">Não foi possível carregar a política. Atualize a página ou solicite suporte.</p>';}}
+  async function save(payload){const button=form.querySelector('button[type=submit]');button.disabled=true;try{await request(`${api}salvar/`,{method:'POST',body:JSON.stringify(payload)});form.reset();await load();}catch(error){form.querySelector('[role=alert]').textContent=error.message;}finally{button.disabled=false;}}
+  form.addEventListener('submit',event=>{event.preventDefault();form.querySelector('[role=alert]').textContent='';const [patient_id,clinic_id]=form.elements.policy_target.value.split(':');if(!patient_id||!clinic_id)return;save({patient_id,clinic_id,enabled:true,reason:form.elements.reason.value.trim(),fictitious_data_confirmed:form.elements.fictitious_data_confirmed.checked});});
+  load();
+})();
+</script>
+</body>
+</html>

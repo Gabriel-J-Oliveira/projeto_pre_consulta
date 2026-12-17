@@ -1,13 +1,18 @@
 """Explicit, reversible authorization for fictitious external-AI interviews."""
+import hashlib
+import hmac
 import os
 
 from django.contrib.auth import get_user_model
+from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 
-from .models import (Consultation, InterviewSession, PilotConversationalAISessionGateEvent,
+from .models import (Clinic, Consultation, InterviewSession, Patient, PatientClinic,
+                     PilotConversationalAIDemoContactPolicyEvent,
+                     PilotConversationalAISessionGateEvent,
                      PilotWhatsAppInvite, PilotWhatsAppIncoming,
-                     PilotWhatsAppOutbound)
+                     PilotWhatsAppOutbound, PilotWhatsAppTestContactAuthorization)
 from .phone_numbers import normalize_phone, PhoneNumberError
 
 
@@ -46,6 +51,103 @@ def _policy_operator():
     return get_user_model().objects.filter(username=username, is_active=True, is_staff=True).first() if username else None
 
 
+def demo_contact_policy_ui_enabled(actor=None):
+    """The contact-policy UI is opt-in and limited to its configured staff operator."""
+    if (not _enabled("PRECONSULTA_AI_DEMO_CONTACT_POLICY_UI_ENABLED")
+            or os.getenv("PRECONSULTA_DEPLOYMENT_ENV", "production").strip().casefold() != "homologation"):
+        return False
+    operator = _policy_operator()
+    return bool(operator and (actor is None or (actor.is_authenticated and actor.pk == operator.pk)))
+
+
+def _contact_fingerprint(patient, clinic, instance):
+    try:
+        phone = normalize_phone(patient.phone)
+    except PhoneNumberError:
+        return ""
+    scoped = f"{patient.pk}:{clinic.pk}:{instance}:{phone}".encode("utf-8")
+    return hmac.new(settings.SECRET_KEY.encode("utf-8"), scoped, hashlib.sha256).hexdigest()
+
+
+@transaction.atomic
+def set_demo_contact_policy(*, actor, patient_id, clinic_id, instance, enabled, reason,
+                            fictitious_data_confirmed=False):
+    """Append an auditable, scoped approval or revocation for a test contact."""
+    if not demo_contact_policy_ui_enabled(actor):
+        raise PermissionDenied("ai_demo_contact_policy_operator_required")
+    if type(enabled) is not bool:
+        raise ValidationError("Estado da autorização inválido.")
+    if enabled and not fictitious_data_confirmed:
+        raise ValidationError("Confirme que o contato pertence a um cadastro fictício controlado.")
+    if not isinstance(reason, str) or len(reason.strip()) < 12 or len(reason.strip()) > 300:
+        raise ValidationError("A justificativa precisa ter entre 12 e 300 caracteres.")
+    patient = Patient.objects.select_for_update().filter(pk=patient_id).first()
+    clinic = Clinic.objects.select_for_update().filter(pk=clinic_id).first()
+    if patient is None or clinic is None:
+        raise ValidationError("Paciente ou clínica indisponível.")
+    if not (PatientClinic.objects.filter(patient=patient, clinic=clinic).exists()
+            or Consultation.objects.filter(patient=patient, clinic=clinic).exists()):
+        raise ValidationError("O cadastro não está vinculado a esta clínica.")
+    instance = str(instance or "").strip()
+    if not instance or len(instance) > 64:
+        raise ValidationError("A instância WhatsApp não está configurada.")
+    previous = PilotConversationalAIDemoContactPolicyEvent.objects.filter(
+        patient=patient, clinic=clinic, instance=instance,
+    ).order_by("-pk").first()
+    if not enabled:
+        if previous is None or not previous.enabled:
+            raise ValidationError("Não existe autorização ativa para revogar.")
+        fingerprint = previous.contact_fingerprint
+    else:
+        fingerprint = _contact_fingerprint(patient, clinic, instance)
+        if not fingerprint:
+            raise ValidationError("O telefone cadastrado não está válido.")
+        test_authorized = PilotWhatsAppTestContactAuthorization.objects.filter(
+            patient=patient, clinic=clinic, instance=instance, participant_authorized=True,
+        ).exists()
+        invitation_matches = False
+        for recipient in PilotWhatsAppInvite.objects.filter(
+                instance=instance, session__consultation__patient=patient,
+                session__consultation__clinic=clinic).values_list("recipient", flat=True):
+            try:
+                if normalize_phone(recipient) == normalize_phone(patient.phone):
+                    invitation_matches = True
+                    break
+            except PhoneNumberError:
+                continue
+        if not (test_authorized and invitation_matches):
+            raise ValidationError("É necessária uma autorização de participante e um convite de teste para este contato.")
+        if previous and previous.enabled and previous.contact_fingerprint == fingerprint:
+            return previous
+    if previous and previous.enabled is enabled and previous.contact_fingerprint == fingerprint:
+        return previous
+    return PilotConversationalAIDemoContactPolicyEvent.objects.create(
+        patient=patient, clinic=clinic, instance=instance, contact_fingerprint=fingerprint,
+        enabled=enabled, operator=actor, reason=reason.strip(),
+        fictitious_data_confirmed=bool(enabled and fictitious_data_confirmed),
+    )
+
+
+def _contact_is_approved(session, invite):
+    consultation = session.consultation
+    try:
+        current_entry = contact_policy_entry(consultation, invite)
+    except PhoneNumberError:
+        return False
+    if _enabled("PRECONSULTA_AI_DEMO_CONTACT_POLICY_UI_ENABLED"):
+        fingerprint = _contact_fingerprint(consultation.patient, consultation.clinic, invite.instance)
+        if fingerprint:
+            event = PilotConversationalAIDemoContactPolicyEvent.objects.filter(
+                patient=consultation.patient, clinic=consultation.clinic, instance=invite.instance,
+            ).order_by("-pk").first()
+            if event:
+                return bool(event.contact_fingerprint == fingerprint and event.enabled
+                            and event.fictitious_data_confirmed)
+    return current_entry in {
+        item.strip() for item in os.getenv("PRECONSULTA_AI_DEMO_APPROVED_CONTACTS", "").split(",")
+    }
+
+
 def contact_policy_entry(consultation, invite):
     """Pin the approved contact and its scope so editing a phone cannot extend the grant."""
     return f"{consultation.patient_id}:{consultation.clinic_id}:{invite.instance}:{normalize_phone(invite.recipient)}"
@@ -79,9 +181,8 @@ def _eligible_fictitious_invite(session):
     invite = PilotWhatsAppInvite.objects.filter(session_id=session.pk).first()
     if not (invite and invite.active and invite.state == "accepted" and recipient_route_is_unique(invite)):
         return False
-    approved = {item.strip() for item in os.getenv("PRECONSULTA_AI_DEMO_APPROVED_CONTACTS", "").split(",")}
     try:
-        if (contact_policy_entry(consultation, invite) not in approved
+        if (not _contact_is_approved(session, invite)
                 or normalize_phone(consultation.patient.phone) != normalize_phone(invite.recipient)):
             return False
     except PhoneNumberError:

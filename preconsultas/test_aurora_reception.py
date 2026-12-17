@@ -64,6 +64,9 @@ class AuroraReceptionApiTests(TestCase):
         response = self.client.get(reverse("recepcao:aurora"))
         self.assertEqual(response.status_code, 302)
         self.assertIn("/accounts/login/", response.url)
+        response = self.client.get(reverse("aurora-home"))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/accounts/login/", response.url)
         response = self.client.get(reverse("recepcao:aurora_patients"))
         self.assertEqual(response.status_code, 302)
 
@@ -81,6 +84,60 @@ class AuroraReceptionApiTests(TestCase):
         self.assertContains(response, "Pacientes")
         self.assertContains(response, "aurora_reception.css")
         self.assertContains(response, "aurora_reception.js")
+        self.assertEqual(self.client.get(reverse("aurora-home")).status_code, 200)
+
+    def test_groq_contact_policy_ui_is_operator_only_homologation_and_append_only(self):
+        from .models import (PilotConversationalAIDemoContactPolicyEvent,
+                             PilotWhatsAppTestContactAuthorization, PilotWhatsAppInvite)
+        from .whatsapp_evolution import EvolutionConfig
+
+        session = InterviewSession.objects.create(
+            consultation=self.consultation, script={}, state="awaiting_acceptance",
+            current_question="P0", question_state="awaiting_response",
+        )
+        instance = "fictional-aurora-policy"
+        PilotWhatsAppInvite.objects.create(
+            session=session, operator=self.reception_user, instance=instance,
+            recipient=self.patient.phone, reply_code="POLICYTEST01", expected_revision=session.revision,
+            state="pending",
+        )
+        PilotWhatsAppTestContactAuthorization.objects.create(
+            consultation=self.consultation, patient=self.patient, clinic=self.clinic,
+            instance=instance, authorized_by=self.reception_user, participant_authorized=True,
+        )
+        flags = {"PRECONSULTA_DEPLOYMENT_ENV": "homologation",
+                 "PRECONSULTA_AI_DEMO_CONTACT_POLICY_UI_ENABLED": "true",
+                 "PRECONSULTA_AI_DEMO_POLICY_OPERATOR": self.admin_user.get_username()}
+        with patch.dict("os.environ", flags), patch.object(
+                EvolutionConfig, "load", return_value=EvolutionConfig(instance, "a" * 64, "b" * 64)):
+            self.client.force_login(self.admin_user)
+            page = self.client.get(reverse("aurora-ai-demo-contact-policy"))
+            self.assertEqual(page.status_code, 200)
+            self.assertContains(page, "Contatos fictícios para demonstração")
+            listed = self.client.get(reverse("recepcao:aurora_ai_demo_contact_policy"))
+            self.assertEqual(listed.status_code, 200)
+            self.assertEqual(len(listed.json()["eligible"]), 1)
+            self.assertNotContains(listed, self.patient.phone)
+            saved = self.client.post(reverse("recepcao:aurora_ai_demo_contact_policy_save"),
+                                     data=json.dumps({
+                                         "patient_id": self.patient.pk, "clinic_id": self.clinic.pk,
+                                         "enabled": True, "reason": "Cadastro fictício controlado para o teste.",
+                                         "fictitious_data_confirmed": True,
+                                     }), content_type="application/json")
+            self.assertEqual(saved.status_code, 200, saved.content)
+            event = PilotConversationalAIDemoContactPolicyEvent.objects.get()
+            self.assertTrue(event.enabled)
+            self.assertTrue(event.fictitious_data_confirmed)
+            self.assertEqual(event.operator_id, self.admin_user.pk)
+            self.assertNotIn(self.patient.phone, event.contact_fingerprint)
+            self.assertEqual(self.client.get(reverse("aurora-home")).status_code, 302)
+
+            self.client.force_login(self.reception_user)
+            self.assertEqual(self.client.get(reverse("aurora-ai-demo-contact-policy")).status_code, 403)
+            self.assertEqual(self.client.get(reverse("recepcao:aurora_ai_demo_contact_policy")).status_code, 404)
+        with patch.dict("os.environ", {**flags, "PRECONSULTA_DEPLOYMENT_ENV": "production"}):
+            self.client.force_login(self.admin_user)
+            self.assertEqual(self.client.get(reverse("aurora-ai-demo-contact-policy")).status_code, 403)
 
     def test_test_automation_checkbox_is_rendered_only_in_explicit_homologation(self):
         with patch.dict("os.environ", {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",

@@ -2799,3 +2799,44 @@ incerta e históricos de outras entrevistas ficam fora da inferência. Contatos 
 duas entrevistas ativas não são roteados por aproximação. A migração 0026
 acrescenta a comprovação do inbox de modo aditivo. O roteiro local e a Aurora
 original permanecem disponíveis. Veja [operação em homologação](../deploy.md#28-i66--groq-automática-para-contatos-fictícios-aprovados).
+
+## 51. Integração funcional da Aurora A1–A3 — em preparação (16/12/2026)
+
+A branch `codex/aurora-functional-a1-a3` parte da PR #32 (`codex/i66-groq-auto`,
+base local `e8285482f61d3418d0bb6daff13c90801f37c750`). A Central da Recepção
+existente já consome serviços reais de pacientes, clínicas, médicos, consultas,
+conflitos, agenda, acompanhamento operacional, convites confirmados, recuperação
+de convites incertos e verificação de identidade em quarentena. A nova rota
+`/aurora/` aponta para essa aplicação autenticada; os endpoints continuam no app
+`preconsultas` e respeitam os escopos de recepção. A tela não carrega dados locais
+ou fictícios como fallback: erro de API aparece ao operador.
+
+`/demo/` e as seis páginas Astra em `preconsultas/aurora_original/site/` seguem
+intactas e sem persistência. Esta etapa ainda não declara identidade pixel a pixel:
+o frontend integrado reaproveita a Central funcional já existente, e a adaptação
+de cada artefato aprovado à API (incluindo Agenda, Diretório e Acompanhamento)
+precisa de validação visual Playwright antes da aceitação definitiva.
+
+A administração de homologação pode, sob flag explícita e operador staff
+configurado, autorizar ou revogar um contato demonstrativo pela Aurora. A trilha
+é append-only e guarda HMAC por paciente, clínica e instância, sem expor o telefone
+completo. A concessão não envia mensagens, não substitui o aceite/identidade e
+não concede acesso clínico ou gate por sessão. Uma revogação persistida prevalece
+sobre a allowlist antiga e permanece válida mesmo se o cadastro mudar de telefone.
+Migration 0027 cria somente a tabela de auditoria com restrição para confirmação
+fictícia; nenhum registro compartilhado foi migrado nesta etapa.
+
+Validação local: `check`, `makemigrations --check --dry-run`, 546 testes Django
+passaram em SQLite temporário; 24 testes que exigem recursos PostgreSQL foram
+ignorados pelo backend SQLite. Os grupos recepção, política Groq, E4/E9 e
+identidade somaram 126 testes focados aprovados. Não há Docker nem pacote/browser
+Playwright disponíveis neste Windows. CI PostgreSQL 17/Redis e smoke visual ainda
+precisam ser executados. A VM `preconsulta-app` responde por SSH, executa a imagem
+I6.6 e preserva checkout operacional sujo; `/aurora/` ainda retorna HTTP 404. A
+implantação em release isolado não ocorreu nesta validação.
+
+Próximos passos para fechar A1–A3: validar CI em PostgreSQL 17/Redis; preparar
+release isolado sem tocar `/opt/preconsulta`; aplicar 0027 após revisão de plano;
+atualizar somente web e worker; testar Central/API, fluxo de convite simulado,
+CONFIRMO/quarentena e P1 sem envio real; executar Playwright desktop/mobile com
+conta de recepção autorizada e registrar diferenças visuais contra `/demo/`.

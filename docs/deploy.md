@@ -1689,6 +1689,17 @@ formato `paciente:clínica:instância:telefone_canônico`. Registre somente cont
 que autorizaram o teste e cadastros com conteúdo fictício. Mantenha os valores
 fora do Git. Novas consultas de um mesmo contato aprovado não exigem configuração.
 
+Opcionalmente, a interface `/aurora/politica-groq/` permite criar e revogar
+autorizações fictícias com trilha append-only no banco. Ela só fica disponível
+quando `PRECONSULTA_AI_DEMO_CONTACT_POLICY_UI_ENABLED=true`, o ambiente é
+homologação e o usuário autenticado corresponde ao administrador ativo indicado
+em `PRECONSULTA_AI_DEMO_POLICY_OPERATOR`. A ação registra a confirmação do
+operador e a justificativa, sem enviar mensagens, substituir o aceite do
+participante, validar identidade ou conceder o gate individual de uma entrevista.
+O contato é vinculado ao paciente, clínica, instância e impressão HMAC do
+telefone atual. A troca do telefone invalida a autorização anterior. As flags
+globais de IA, gate, identidade e elegibilidade continuam obrigatórias.
+
 Salve o agendamento com o envio automático desmarcado. Na Central, use
 **Preparar convite WhatsApp** e confirme o envio quando estiver pronto.
 O participante responde `CONFIRMO` em P0. O worker concede a autorização

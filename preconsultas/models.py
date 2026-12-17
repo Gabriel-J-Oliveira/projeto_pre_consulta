@@ -651,6 +651,62 @@ class PilotConversationalAISessionGateEvent(models.Model):
         raise ValidationError("O histórico de autorização de IA deve ser preservado.")
 
 
+class PilotConversationalAIDemoContactPolicyEventQuerySet(models.QuerySet):
+    def update(self, **kwargs):
+        raise ValidationError("O histórico de contatos demonstrativos deve ser preservado.")
+
+    def delete(self):
+        raise ValidationError("O histórico de contatos demonstrativos deve ser preservado.")
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        raise ValidationError("O histórico de contatos demonstrativos deve ser preservado.")
+
+
+class PilotConversationalAIDemoContactPolicyEvent(models.Model):
+    """Append-only approval for one explicitly fictitious WhatsApp contact."""
+
+    patient = models.ForeignKey(Patient, on_delete=models.PROTECT,
+                                related_name="conversational_ai_demo_policy_events")
+    clinic = models.ForeignKey(Clinic, on_delete=models.PROTECT,
+                               related_name="conversational_ai_demo_policy_events")
+    instance = models.CharField(max_length=64)
+    contact_fingerprint = models.CharField(max_length=64)
+    enabled = models.BooleanField()
+    operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                 related_name="conversational_ai_demo_policy_events")
+    reason = models.CharField(max_length=300)
+    fictitious_data_confirmed = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    objects = models.Manager.from_queryset(PilotConversationalAIDemoContactPolicyEventQuerySet)()
+
+    class Meta:
+        indexes = [models.Index(fields=["patient", "clinic", "instance", "id"],
+                                name="ai_demo_contact_latest")]
+        constraints = [models.CheckConstraint(
+            condition=~models.Q(enabled=True) | models.Q(fictitious_data_confirmed=True),
+            name="ai_demo_enabled_is_fictitious",
+        )]
+
+    def clean(self):
+        if not self.reason or not self.reason.strip():
+            raise ValidationError({"reason": "Informe a justificativa administrativa."})
+        if self.enabled and not self.fictitious_data_confirmed:
+            raise ValidationError({"fictitious_data_confirmed": "A autorização exige confirmação fictícia."})
+        if self.patient_id and self.clinic_id and not (
+                PatientClinic.objects.filter(patient_id=self.patient_id, clinic_id=self.clinic_id).exists()
+                or Consultation.objects.filter(patient_id=self.patient_id, clinic_id=self.clinic_id).exists()):
+            raise ValidationError("O paciente não possui vínculo com a unidade informada.")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("O histórico de contatos demonstrativos deve ser preservado.")
+        self.full_clean()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("O histórico de contatos demonstrativos deve ser preservado.")
+
+
 class ClinicalPublication(models.Model):
     """Explicit initial simulated publication; not a signed clinical approval."""
     consultation = models.OneToOneField(Consultation, on_delete=models.PROTECT, related_name="publication")

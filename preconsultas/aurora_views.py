@@ -3,16 +3,18 @@ import json
 from datetime import date, timedelta, datetime, time
 
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Count, Q
 from django.http import JsonResponse
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
 from . import aurora_services as service
-from .models import Clinic, Doctor, PatientClinic
+from .models import (Clinic, Doctor, Patient, PatientClinic,
+                     PilotConversationalAIDemoContactPolicyEvent,
+                     PilotWhatsAppInvite, PilotWhatsAppTestContactAuthorization)
 
 
 MAX_JSON_BYTES = 16_384
@@ -54,10 +56,130 @@ def aurora_reception(request):
     test_admin = (request.user.is_active and request.user.is_staff
                   and request.user.is_superuser and test_identity_link_enabled())
     if not test_admin:
-        service.allowed_clinics(request.user)
+        try:
+            service.allowed_clinics(request.user)
+        except PermissionDenied:
+            if _demo_policy_ui_enabled(request.user):
+                return redirect("aurora-ai-demo-contact-policy")
+            raise
     return render(request, "preconsultas/aurora_reception.html", {
         "test_automation_enabled": test_automation_enabled(),
+        "ai_demo_policy_ui_enabled": _demo_policy_ui_enabled(request.user),
     })
+
+
+def _demo_policy_ui_enabled(actor):
+    from .ai_session_gate import demo_contact_policy_ui_enabled
+    return demo_contact_policy_ui_enabled(actor)
+
+
+def _has_reception_scope(actor):
+    try:
+        return service.allowed_clinics(actor).exists()
+    except PermissionDenied:
+        return False
+
+
+@login_required
+@require_GET
+def aurora_ai_demo_contact_policy(request):
+    if not _demo_policy_ui_enabled(request.user):
+        raise PermissionDenied
+    return render(request, "preconsultas/aurora_ai_contact_policy.html", {
+        "operator": request.user.get_full_name() or request.user.get_username(),
+        "can_open_reception": _has_reception_scope(request.user),
+    })
+
+
+@login_required
+@require_GET
+@_safe_response
+def api_ai_demo_contact_policy(request):
+    if not _demo_policy_ui_enabled(request.user):
+        return JsonResponse({"error": "not_found"}, status=404)
+    from .whatsapp_evolution import EvolutionConfig
+    config = EvolutionConfig.load()
+    if config is None:
+        return JsonResponse({"error": "canal_indisponivel"}, status=503)
+    clinics = list(Clinic.objects.order_by("name", "pk"))
+    current = {}
+    events = PilotConversationalAIDemoContactPolicyEvent.objects.select_related(
+        "patient", "clinic", "operator",
+    ).order_by("-pk")
+    for event in events:
+        key = (event.patient_id, event.clinic_id, event.instance)
+        current.setdefault(key, event)
+    policy_rows = []
+    for event in current.values():
+        if event.instance != config.instance:
+            continue
+        policy_rows.append({
+            "patient_id": event.patient_id,
+            "patient": event.patient.name,
+            "clinic_id": event.clinic_id,
+            "clinic": event.clinic.name,
+            "phone": event.patient.masked_phone,
+            "enabled": event.enabled,
+            "operator": event.operator.get_full_name() or event.operator.get_username(),
+            "reason": event.reason,
+            "created_at": event.created_at.isoformat(),
+        })
+    eligible = []
+    seen = set()
+    authorizations = PilotWhatsAppTestContactAuthorization.objects.filter(
+        instance=config.instance, participant_authorized=True,
+    ).select_related("patient", "clinic").order_by("patient__name", "clinic__name", "pk")
+    for authorization in authorizations:
+        patient, clinic = authorization.patient, authorization.clinic
+        key = (patient.pk, clinic.pk)
+        if key in seen:
+            continue
+        seen.add(key)
+        matches = False
+        for recipient in PilotWhatsAppInvite.objects.filter(
+                instance=config.instance, session__consultation__patient=patient,
+                session__consultation__clinic=clinic).values_list("recipient", flat=True):
+            try:
+                if service.normalize_phone(recipient) == service.normalize_phone(patient.phone):
+                    matches = True
+                    break
+            except service.ReceptionInputError:
+                continue
+        if matches:
+            eligible.append({"id": patient.pk, "name": patient.name,
+                             "phone": patient.masked_phone, "clinic_id": clinic.pk,
+                             "clinic": clinic.name})
+    return JsonResponse({"contacts": policy_rows, "eligible": eligible,
+                         "instance_label": "Instância de homologação configurada"})
+
+
+@login_required
+@require_POST
+@_safe_response
+def api_ai_demo_contact_policy_save(request):
+    if not _demo_policy_ui_enabled(request.user):
+        return JsonResponse({"error": "not_found"}, status=404)
+    from .ai_session_gate import set_demo_contact_policy
+    from .whatsapp_evolution import EvolutionConfig
+    config = EvolutionConfig.load()
+    if config is None:
+        return JsonResponse({"error": "canal_indisponivel"}, status=503)
+    try:
+        payload = _payload(request)
+        if set(payload) != {"patient_id", "clinic_id", "enabled", "reason", "fictitious_data_confirmed"}:
+            return JsonResponse({"error": "requisicao_invalida"}, status=400)
+        event = set_demo_contact_policy(
+            actor=request.user, patient_id=int(payload["patient_id"]),
+            clinic_id=int(payload["clinic_id"]), instance=config.instance,
+            enabled=payload["enabled"], reason=payload["reason"],
+            fictitious_data_confirmed=payload["fictitious_data_confirmed"],
+        )
+    except PermissionDenied:
+        return JsonResponse({"error": "forbidden"}, status=403)
+    except (ValueError, TypeError, ValidationError) as error:
+        return JsonResponse({"error": str(error)}, status=400)
+    return JsonResponse({"status": "authorized" if event.enabled else "revoked",
+                         "event": event.pk, "created_at": event.created_at.isoformat()})
 
 
 @login_required
