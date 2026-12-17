@@ -2800,7 +2800,7 @@ duas entrevistas ativas não são roteados por aproximação. A migração 0026
 acrescenta a comprovação do inbox de modo aditivo. O roteiro local e a Aurora
 original permanecem disponíveis. Veja [operação em homologação](../deploy.md#28-i66--groq-automática-para-contatos-fictícios-aprovados).
 
-## 51. Integração funcional da Aurora A1–A3 — em preparação (16/12/2026)
+## 51. Integração funcional da Aurora A1–A3 — homologação implantada (16/12/2026)
 
 A branch `codex/aurora-functional-a1-a3` parte da PR #32 (`codex/i66-groq-auto`,
 base local `e8285482f61d3418d0bb6daff13c90801f37c750`). A Central da Recepção
@@ -2826,17 +2826,31 @@ sobre a allowlist antiga e permanece válida mesmo se o cadastro mudar de telefo
 Migration 0027 cria somente a tabela de auditoria com restrição para confirmação
 fictícia; nenhum registro compartilhado foi migrado nesta etapa.
 
-Validação local: `check`, `makemigrations --check --dry-run`, 546 testes Django
-passaram em SQLite temporário; 24 testes que exigem recursos PostgreSQL foram
-ignorados pelo backend SQLite. Os grupos recepção, política Groq, E4/E9 e
-identidade somaram 126 testes focados aprovados. Não há Docker nem pacote/browser
-Playwright disponíveis neste Windows. CI PostgreSQL 17/Redis e smoke visual ainda
-precisam ser executados. A VM `preconsulta-app` responde por SSH, executa a imagem
-I6.6 e preserva checkout operacional sujo; `/aurora/` ainda retorna HTTP 404. A
-implantação em release isolado não ocorreu nesta validação.
+Validação: `check`, `makemigrations --check --dry-run` e 546 testes Django
+passaram em SQLite temporário; 24 testes específicos de PostgreSQL foram
+ignorados nesse backend. Os grupos de recepção, política Groq, E4/E9 e identidade
+somaram 126 testes focados aprovados. Em PostgreSQL 17/Redis isolados, 129 testes
+focados passaram (um teste PostgreSQL foi executado separadamente porque exige
+`I4_CELERY_BROKER_URL`); o E2E completo agendamento → convite simulado → P0–P9 →
+publicação E8 passou em execução separada. Os testes não enviaram mensagens reais.
 
-Próximos passos para fechar A1–A3: validar CI em PostgreSQL 17/Redis; preparar
-release isolado sem tocar `/opt/preconsulta`; aplicar 0027 após revisão de plano;
-atualizar somente web e worker; testar Central/API, fluxo de convite simulado,
-CONFIRMO/quarentena e P1 sem envio real; executar Playwright desktop/mobile com
-conta de recepção autorizada e registrar diferenças visuais contra `/demo/`.
+Homologação implantada na VM `preconsulta-app` em release isolado
+`/opt/preconsulta/releases/aurora-a1-a3-d67a07f`, imagem
+`preconsulta-e2-app:aurora-a1-a3-d67a07f`, código funcional do commit
+`d67a07f125820af9b7fde8086a622ec91a85db3a`. A migration aditiva 0027 foi aplicada
+após backup PostgreSQL verificado. Somente web e worker foram atualizados; ambos
+estão saudáveis. PostgreSQL 17.11, Redis, Evolution E4 e worker documental
+continuaram saudáveis e sem atualização. No momento da verificação havia 11
+pacientes, 16 consultas, 5 entrevistas e 2 documentos, e `manage.py check` passou.
+`/aurora/` retorna redirecionamento para login, `/accounts/login/` responde 200 e
+`/demo/` permanece autenticada e intacta. A política administrativa de contatos
+Groq está habilitada somente em homologação pelo override privado; a IA
+conversacional permanece desligada (`PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`).
+
+Limites antes de chamar o trabalho de integração definitiva concluído: Playwright
+autenticado desktop/mobile não foi executado porque o pacote/browser Playwright
+não está disponível neste Windows; não há CI GitHub associada a esta branch local,
+pois não foi feito push nem criada PR. `/aurora/` reaproveita a Central funcional
+existente, mas ainda requer validação visual contra cada artefato Astra aprovado;
+esta implantação não declara fidelidade pixel a pixel nem substituição integral
+de cada protótipo original. A URL no túnel local é `http://127.0.0.1:18000/aurora/`.

@@ -198,8 +198,9 @@ e o estado das PRs empilhadas, testes e limites validados está em
 [docs/planning/ROADMAP.md](docs/planning/ROADMAP.md). A implantação é uma release de
 homologação derivada da cadeia de PRs, não uma integração em `main`.
 
-A integração A1–A3 está sendo preparada em branch própria. O caminho funcional
-proposto `/aurora/` usa os serviços e APIs reais da Central da Recepção; `/demo/`
-continua sendo a referência Astra original, imutável e sem persistência. A release
-somente será considerada homologada depois da migration aditiva 0027, da CI
-PostgreSQL/Redis e dos smoke tests visuais autenticados.
+A integração A1–A3 está implantada em homologação na release isolada
+`aurora-a1-a3-d67a07f`. Acesse `/aurora/` após autenticar com um usuário de
+recepção vinculado a uma clínica; `/demo/` continua como referência Astra original,
+preservada e sem persistência. A migration 0027 e os testes Django/PostgreSQL
+isolados foram validados. A revisão visual autenticada com Playwright ainda está
+pendente; consulte o [ROADMAP](docs/planning/ROADMAP.md) para limites e resultados.

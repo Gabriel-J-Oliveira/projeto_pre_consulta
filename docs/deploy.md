@@ -744,6 +744,25 @@ teste apontando para o banco de homologação.
 
 ## 20. Central da Recepção Aurora funcional
 
+### Release A1–A3 em homologação (16/12/2026)
+
+A release isolada `aurora-a1-a3-d67a07f` usa o código funcional do commit
+`d67a07f125820af9b7fde8086a622ec91a85db3a` e a imagem
+`preconsulta-e2-app:aurora-a1-a3-d67a07f`. A migration aditiva 0027 foi aplicada
+após backup PostgreSQL. Somente `web` e `worker` foram atualizados; Evolution,
+PostgreSQL, Redis e worker documental foram mantidos. A rota `/aurora/` exige
+login e perfil de recepção com clínica vinculada. A política de autorização
+demonstrativa Groq é habilitada por override privado apenas em homologação; a IA
+conversacional segue desligada. A interface não envia convites durante cadastro
+ou agendamento.
+
+Para validação pelo computador que mantém o túnel SSH, abra
+`http://127.0.0.1:18000/aurora/`. O estado de serviços, dados preservados, testes
+e limitações de validação visual estão registrados na seção 51 do
+[ROADMAP](planning/ROADMAP.md). Não considere a release como reprodução visual
+pixel a pixel das páginas Astra: essa conferência autenticada com Playwright segue
+pendente.
+
 A interface Aurora da recepção entra em `/recepcao/`; exige login ativo e
 `ReceptionProfile` com ao menos uma clínica. A navegação mantém Central, Agenda e
 Gestão de Pacientes na mesma página. `/recepcao/pre-consultas/` segue como rota de
