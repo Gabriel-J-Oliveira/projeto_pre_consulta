@@ -151,7 +151,7 @@ class TraceabilityTests(TestCase):
     def test_reception_and_admin_routes_never_expose_new_clinical_models(self):
         self.materialize()
         self.client.force_login(self.reception)
-        page = self.client.get(reverse("recepcao:preconsultations"))
+        page = self.client.get(reverse("recepcao:aurora_appointments"))
         self.assertNotContains(page, InboundMessage.objects.get().text)
         self.assertNotContains(page, "summary_revisions")
         for model in [SummaryRevision, SummaryRevisionSource, SourceItem]:

@@ -201,9 +201,9 @@ class DoctorDashboardTests(DemoDataMixin, TestCase):
         self.assertEqual(url, "/medico/painel/")
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Sua agenda")
-        self.assertContains(response, "Área médica")
-        self.assertContains(response, "Agenda médica")
+        self.assertContains(response, "Minha agenda")
+        self.assertContains(response, 'id="day-title">Consultas do dia')
+        self.assertContains(response, "AGENDA MÉDICA")
 
     def test_demo_schedule_has_no_duplicates_and_uses_two_clinics(self):
         self.assertEqual(Consultation.objects.filter(slug__startswith="demo-").count(), 7)
@@ -272,8 +272,9 @@ class DoctorDashboardTests(DemoDataMixin, TestCase):
         response = self.client.get(reverse("preconsultas:dashboard"))
         ready = Consultation.objects.get(slug="demo-pronta")
         self.assertEqual(ready.summary_items.count(), 12)
-        self.assertContains(response, reverse("preconsultas:demo"), count=1)
-        self.assertContains(response, "Abrir pré-consulta")
+        # The appointment appears in both the navigable day rail and the main card.
+        self.assertContains(response, reverse("preconsultas:medical_workspace", args=[ready.slug]), count=2)
+        self.assertContains(response, "Abrir workspace clínico")
 
         non_ready = [
             item for item in response.context["appointments"] if item.status != Consultation.STATUS_READY
@@ -312,48 +313,29 @@ class ReceptionPreconsultationTests(DemoDataMixin, TestCase):
         payload.update(overrides)
         return payload
 
-    def test_named_reception_route_returns_200_and_lists_demo_records(self):
+    def test_legacy_reception_page_redirects_to_official_aurora(self):
         url = reverse("recepcao:preconsultations")
         self.assertEqual(url, "/recepcao/pre-consultas/")
         response = self.client.get(url)
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Pré-consultas")
-        self.assertContains(response, "Marina Alves (paciente fictícia)")
-        self.assertContains(response, "(11) *****-1234")
-        self.assertEqual(len(response.context["appointments"]), 6)
+        self.assertRedirects(response, reverse("aurora-home"), fetch_redirect_response=True)
+        official = self.client.get(reverse("aurora-home"))
+        self.assertContains(official, 'id="aurora-live"')
 
     def test_search_and_operational_filters(self):
-        url = reverse("recepcao:preconsultations")
-        search = self.client.get(url, {"q": "Paulo"})
-        self.assertEqual(len(search.context["appointments"]), 1)
-        self.assertEqual(search.context["appointments"][0].slug, "demo-recepcao-andre")
-
-        doctor = Doctor.objects.get(display_registration="CRM-SP 111111 (fictício)")
-        clinic = Clinic.objects.get(name="Centro Médico Aurora — Unidade Itaim")
-        filtered = self.client.get(
-            url,
-            {
-                "medico": doctor.id,
-                "clinica": clinic.id,
-                "estado": Consultation.STATUS_NOT_STARTED,
-            },
-        )
-        self.assertEqual(len(filtered.context["appointments"]), 1)
-        self.assertEqual(filtered.context["appointments"][0].patient.name, "Paulo Mendes (paciente fictício)")
-
-        tomorrow = self.client.get(
-            url,
-            {"data": (timezone.localdate() + timedelta(days=1)).isoformat()},
-        )
-        self.assertEqual(len(tomorrow.context["appointments"]), 1)
-        self.assertEqual(tomorrow.context["appointments"][0].slug, "demo-amanha")
+        url = reverse("recepcao:aurora_appointments")
+        start = (timezone.localdate() - timedelta(days=2)).isoformat()
+        end = (timezone.localdate() + timedelta(days=35)).isoformat()
+        search = self.client.get(url, {"q": "Paulo", "start": start, "end": end})
+        self.assertEqual(search.status_code, 200)
+        self.assertEqual(len(search.json()["appointments"]), 1)
+        self.assertEqual(search.json()["appointments"][0]["patient"], "Paulo Mendes (paciente fictício)")
 
     def test_valid_registration_creates_visible_initial_record(self):
         url = reverse("recepcao:preconsultations")
         response = self.client.post(url, self.valid_payload(), follow=True)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Pré-consulta fictícia cadastrada")
-        self.assertContains(response, "Novo Paciente Fictício")
+        self.assertContains(response, 'id="aurora-live"')
         consultation = Consultation.objects.get(patient__name="Novo Paciente Fictício")
         self.assertEqual(consultation.status, Consultation.STATUS_NOT_STARTED)
         self.assertEqual(consultation.operational_events.count(), 2)
@@ -384,12 +366,12 @@ class ReceptionPreconsultationTests(DemoDataMixin, TestCase):
         self.assertFalse(Patient.objects.filter(name="Novo Paciente Fictício").exists())
 
     def test_reception_response_contains_no_clinical_payload(self):
-        response = self.client.get(reverse("recepcao:preconsultations"))
+        response = self.client.get(reverse("recepcao:aurora_appointments"))
         self.assertNotContains(response, "Visão geral")
         self.assertNotContains(response, "Transcrição fictícia")
         self.assertNotContains(response, "Ver origem")
         forbidden_keys = {"summary", "sources", "transcript", "audio", "attachments"}
-        for record in response.context["records_json"]:
+        for record in response.json()["appointments"]:
             self.assertTrue(forbidden_keys.isdisjoint(record.keys()))
 
     def test_simulated_invitation_events_are_explicit(self):
@@ -399,8 +381,9 @@ class ReceptionPreconsultationTests(DemoDataMixin, TestCase):
         self.assertTrue(events.exists())
         self.assertTrue(all(event.is_simulated for event in events))
         self.assertTrue(all("nenhum WhatsApp" in event.detail for event in events))
-        response = self.client.get(reverse("recepcao:preconsultations"))
-        self.assertContains(response, "SIMULADO")
+        response = self.client.get(reverse("recepcao:aurora_appointments"))
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "SIMULADO")
 
     def test_operational_event_seed_is_idempotent(self):
         event_count = OperationalEvent.objects.count()

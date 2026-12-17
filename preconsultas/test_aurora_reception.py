@@ -64,6 +64,9 @@ class AuroraReceptionApiTests(TestCase):
         response = self.client.get(reverse("recepcao:aurora"))
         self.assertEqual(response.status_code, 302)
         self.assertIn("/accounts/login/", response.url)
+        response = self.client.get(reverse("aurora-home"))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/accounts/login/", response.url)
         response = self.client.get(reverse("recepcao:aurora_patients"))
         self.assertEqual(response.status_code, 302)
 
@@ -73,23 +76,81 @@ class AuroraReceptionApiTests(TestCase):
         self.client.force_login(self.admin_user)
         self.assertEqual(self.client.get(reverse("recepcao:aurora")).status_code, 403)
 
-    def test_aurora_page_loads_approved_assets_and_unified_navigation(self):
-        response = self.client.get(reverse("recepcao:aurora"))
+    def test_aurora_page_uses_original_astra_shell_and_live_adapter(self):
+        response = self.client.get(reverse("aurora-home"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Central da recepção")
-        self.assertContains(response, "Agenda")
-        self.assertContains(response, "Pacientes")
-        self.assertContains(response, "aurora_reception.css")
-        self.assertContains(response, "aurora_reception.js")
+        # Navigation and operational rows are supplied by the live Astra adapter.
+        self.assertContains(response, 'id="schedule"')
+        self.assertContains(response, 'id="aurora-live"')
+        self.assertContains(response, "aurora_astra_reception.js")
+        self.assertContains(response, 'data-api="/recepcao/api/"')
+        self.assertNotContains(response, "Dados fictícios · Agendamentos simulados")
+        self.assertEqual(self.client.get(reverse("recepcao:aurora")).status_code, 302)
+        self.assertEqual(self.client.get("/recepcao/").status_code, 302)
+        self.assertEqual(self.client.get("/recepcao/pre-consultas/").status_code, 302)
+
+    def test_groq_contact_policy_ui_is_operator_only_homologation_and_append_only(self):
+        from .models import (PilotConversationalAIDemoContactPolicyEvent,
+                             PilotWhatsAppTestContactAuthorization, PilotWhatsAppInvite)
+        from .whatsapp_evolution import EvolutionConfig
+
+        session = InterviewSession.objects.create(
+            consultation=self.consultation, script={}, state="awaiting_acceptance",
+            current_question="P0", question_state="awaiting_response",
+        )
+        instance = "fictional-aurora-policy"
+        PilotWhatsAppInvite.objects.create(
+            session=session, operator=self.reception_user, instance=instance,
+            recipient=self.patient.phone, reply_code="POLICYTEST01", expected_revision=session.revision,
+            state="pending",
+        )
+        PilotWhatsAppTestContactAuthorization.objects.create(
+            consultation=self.consultation, patient=self.patient, clinic=self.clinic,
+            instance=instance, authorized_by=self.reception_user, participant_authorized=True,
+        )
+        flags = {"PRECONSULTA_DEPLOYMENT_ENV": "homologation",
+                 "PRECONSULTA_AI_DEMO_CONTACT_POLICY_UI_ENABLED": "true",
+                 "PRECONSULTA_AI_DEMO_POLICY_OPERATOR": self.admin_user.get_username()}
+        with patch.dict("os.environ", flags), patch.object(
+                EvolutionConfig, "load", return_value=EvolutionConfig(instance, "a" * 64, "b" * 64)):
+            self.client.force_login(self.admin_user)
+            page = self.client.get(reverse("aurora-ai-demo-contact-policy"))
+            self.assertEqual(page.status_code, 200)
+            self.assertContains(page, "Contatos fictícios para demonstração")
+            listed = self.client.get(reverse("recepcao:aurora_ai_demo_contact_policy"))
+            self.assertEqual(listed.status_code, 200)
+            self.assertEqual(len(listed.json()["eligible"]), 1)
+            self.assertNotContains(listed, self.patient.phone)
+            saved = self.client.post(reverse("recepcao:aurora_ai_demo_contact_policy_save"),
+                                     data=json.dumps({
+                                         "patient_id": self.patient.pk, "clinic_id": self.clinic.pk,
+                                         "enabled": True, "reason": "Cadastro fictício controlado para o teste.",
+                                         "fictitious_data_confirmed": True,
+                                     }), content_type="application/json")
+            self.assertEqual(saved.status_code, 200, saved.content)
+            event = PilotConversationalAIDemoContactPolicyEvent.objects.get()
+            self.assertTrue(event.enabled)
+            self.assertTrue(event.fictitious_data_confirmed)
+            self.assertEqual(event.operator_id, self.admin_user.pk)
+            self.assertNotIn(self.patient.phone, event.contact_fingerprint)
+            self.assertEqual(self.client.get(reverse("aurora-home")).status_code, 302)
+
+            self.client.force_login(self.reception_user)
+            self.assertEqual(self.client.get(reverse("aurora-ai-demo-contact-policy")).status_code, 403)
+            self.assertEqual(self.client.get(reverse("recepcao:aurora_ai_demo_contact_policy")).status_code, 404)
+        with patch.dict("os.environ", {**flags, "PRECONSULTA_DEPLOYMENT_ENV": "production"}):
+            self.client.force_login(self.admin_user)
+            self.assertEqual(self.client.get(reverse("aurora-ai-demo-contact-policy")).status_code, 403)
 
     def test_test_automation_checkbox_is_rendered_only_in_explicit_homologation(self):
         with patch.dict("os.environ", {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
                                         "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}):
-            enabled = self.client.get(reverse("recepcao:aurora"))
+            enabled = self.client.get(reverse("aurora-home"))
         self.assertContains(enabled, 'data-wa-test-automation="true"')
         with patch.dict("os.environ", {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
                                         "PRECONSULTA_DEPLOYMENT_ENV": "production"}):
-            disabled = self.client.get(reverse("recepcao:aurora"))
+            disabled = self.client.get(reverse("aurora-home"))
         self.assertContains(disabled, 'data-wa-test-automation="false"')
 
     def test_clinic_scope_filters_patients_and_appointments(self):
@@ -366,12 +427,68 @@ class AuroraReceptionApiTests(TestCase):
         self.assertNotIn("interview_state", response.json()["appointments"][0])
         self.assertNotIn("consultation_status", response.json()["appointments"][0])
 
+    def test_priority_is_persisted_scoped_and_audited(self):
+        before = ReceptionActivity.objects.count()
+        saved = self.post_json("recepcao:aurora_appointment_priority", {
+            "enabled": True,
+        }, [self.consultation.pk])
+        self.assertEqual(saved.status_code, 200, saved.content)
+        self.consultation.refresh_from_db()
+        self.assertTrue(self.consultation.reception_priority)
+        self.assertTrue(ReceptionActivity.objects.filter(
+            consultation=self.consultation, actor=self.reception_user,
+            kind=ReceptionActivity.PRIORITY_CHANGED, data={"enabled": True},
+        ).exists())
+        self.assertEqual(ReceptionActivity.objects.count(), before + 1)
+        self.assertTrue(self.client.get(reverse("recepcao:aurora_appointments")).json()
+                        ["appointments"][0]["priority"])
+        external = self.post_json("recepcao:aurora_appointment_priority", {
+            "enabled": True,
+        }, [self.external_consultation.pk])
+        self.assertEqual(external.status_code, 403)
+        self.assertEqual(ReceptionActivity.objects.count(), before + 1)
+
+    def test_reminder_preparation_is_audited_and_never_sends_whatsapp(self):
+        before = ReceptionActivity.objects.count()
+        with patch("preconsultas.aurora_services._enqueue_whatsapp_invite") as enqueue:
+            response = self.post_json("recepcao:aurora_appointment_reminder", {},
+                                      [self.consultation.pk])
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["status"], "prepared_no_message_sent")
+        self.assertTrue(ReceptionActivity.objects.filter(
+            consultation=self.consultation, actor=self.reception_user,
+            kind=ReceptionActivity.REMINDER_PREPARED,
+        ).exists())
+        self.assertEqual(ReceptionActivity.objects.count(), before + 1)
+        enqueue.assert_not_called()
+
     def test_clinical_publication_state_is_not_projected_to_reception(self):
         self.consultation.status = Consultation.STATUS_READY
         self.consultation.save(update_fields=["status"])
         item = self.client.get(reverse("recepcao:aurora_appointments")).json()["appointments"][0]
         self.assertNotEqual(item["status"], "Pronta")
         self.assertEqual(item["status"], "Em acompanhamento")
+
+    def test_reception_consent_label_comes_from_explicit_consent_evidence(self):
+        from .models import ConsentEvidence
+        self.consultation.status = Consultation.STATUS_IN_PROGRESS
+        self.consultation.save(update_fields=["status"])
+        InterviewSession.objects.create(consultation=self.consultation, script={}, state="in_progress")
+        item = self.client.get(reverse("recepcao:aurora_appointments")).json()["appointments"][0]
+        self.assertEqual(item["consent_status"], "Aguardando")
+
+        event = OperationalEvent.objects.create(
+            consultation=self.consultation, event_key="aurora-consent-evidence-fixture",
+            kind=OperationalEvent.KIND_CONSENT_RECORDED, occurred_at=timezone.now(),
+            detail="Manifestação fictícia de teste.", actor=self.reception_user, origin="internal",
+        )
+        ConsentEvidence.objects.create(
+            consultation=self.consultation, term_version="test-v1",
+            manifestation=ConsentEvidence.ACCEPTED, occurred_at=timezone.now(),
+            operator=self.reception_user, event=event,
+        )
+        item = self.client.get(reverse("recepcao:aurora_appointments")).json()["appointments"][0]
+        self.assertEqual(item["consent_status"], "Aceite registrado")
 
     def test_whatsapp_send_endpoint_requires_explicit_confirmation(self):
         with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=object()), \
@@ -399,7 +516,7 @@ class AuroraReceptionApiTests(TestCase):
                                                 "clinic_id":self.clinic.pk}),
                                content_type="application/json")
         self.assertEqual(response.status_code, 403)
-        client.get(reverse("recepcao:aurora"))
+        client.get(reverse("aurora-home"))
         token = client.cookies.get("csrftoken")
         self.assertIsNotNone(token)
         response = client.post(reverse("recepcao:aurora_patient_save"),
@@ -427,3 +544,15 @@ class AuroraReceptionApiTests(TestCase):
             "name": legacy.name, "phone": "+55 (11) 99900-0101",
         })
         self.assertEqual([item["id"] for item in candidates.json()["candidates"]], [legacy.pk])
+    def test_directory_includes_standalone_and_scopes_duplicates(self):
+        url = "/recepcao/api/pacientes/"
+        candidate = Patient.objects.create(name=self.patient.name, phone=self.patient.phone)
+        PatientClinic.objects.create(patient=candidate, clinic=self.other_clinic)
+        self.assertEqual(self.client.get(url, {"filter": "duplicates"}).json()["patients"], [])
+        PatientClinic.objects.create(patient=candidate, clinic=self.clinic)
+        self.assertEqual([row["id"] for row in self.client.get(
+            url, {"filter": "without_appointments"},
+        ).json()["patients"]], [candidate.pk])
+        self.assertEqual({row["id"] for row in self.client.get(
+            url, {"filter": "duplicates"},
+        ).json()["patients"]}, {self.patient.pk, candidate.pk})

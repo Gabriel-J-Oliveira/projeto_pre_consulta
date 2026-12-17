@@ -8,7 +8,8 @@ from django.test import TestCase
 from django.utils import timezone
 
 from . import ai_session_gate, interview, whatsapp
-from .models import (InterviewSession, PilotConversationalAISessionGateEvent, PilotWhatsAppIncoming,
+from .models import (InterviewSession, PilotConversationalAIDemoContactPolicyEvent,
+                     PilotConversationalAISessionGateEvent, PilotWhatsAppIncoming,
                      PilotWhatsAppInvite, PilotWhatsAppOutbound, PilotWhatsAppTestContactAuthorization)
 from .test_interview import DemoActors
 from .test_pilot_whatsapp_e9 import WhatsAppE9Fixture
@@ -179,6 +180,73 @@ class ExternalAISessionGateTests(DemoActors, TestCase):
             self.assertEqual(interpret.call_args.kwargs["previous_answers"], [])
             self.assertEqual(interpret.call_args.kwargs["previous_fields"], {})
             self.assertTrue(InterviewEvent.objects.filter(pk=old.pk).exists())
+
+    def test_audited_contact_policy_can_replace_private_allowlist_and_can_be_revoked(self):
+        from .models import PilotConversationalAIDemoContactPolicyEvent
+
+        flags = {**self.flags, "PRECONSULTA_AI_DEMO_APPROVED_CONTACTS": "",
+                 "PRECONSULTA_AI_DEMO_CONTACT_POLICY_UI_ENABLED": "true"}
+        with patch.dict(os.environ, flags):
+            approval = ai_session_gate.set_demo_contact_policy(
+                actor=self.admin_user, patient_id=self.case.patient_id, clinic_id=self.case.clinic_id,
+                instance=self.invite.instance, enabled=True,
+                reason="Contato fictício controlado para demonstração da entrevista.",
+                fictitious_data_confirmed=True,
+            )
+            self.assertTrue(approval.enabled)
+            self.assertNotIn(self.case.patient.phone, approval.contact_fingerprint)
+            self.assertTrue(ai_session_gate._eligible_fictitious_invite(
+                InterviewSession.objects.get(pk=self.session_id),
+            ))
+            self.enable()
+            self.assertIsNotNone(ai_session_gate.active_external_gate_event(self.session_id))
+            self.case.patient.phone = "5511999000199"
+            self.case.patient.save(update_fields=["phone"])
+            revocation = ai_session_gate.set_demo_contact_policy(
+                actor=self.admin_user, patient_id=self.case.patient_id, clinic_id=self.case.clinic_id,
+                instance=self.invite.instance, enabled=False,
+                reason="Revogar autorização do contato de teste.",
+            )
+            self.assertFalse(revocation.enabled)
+            self.assertEqual(revocation.contact_fingerprint, approval.contact_fingerprint)
+            self.assertIsNone(ai_session_gate.active_external_gate_event(self.session_id))
+            self.assertEqual(PilotConversationalAIDemoContactPolicyEvent.objects.count(), 2)
+
+    def test_contact_policy_revocation_overrides_legacy_allowlist(self):
+        flags = {**self.flags, "PRECONSULTA_AI_DEMO_CONTACT_POLICY_UI_ENABLED": "true"}
+        with patch.dict(os.environ, flags):
+            ai_session_gate.set_demo_contact_policy(
+                actor=self.admin_user, patient_id=self.case.patient_id, clinic_id=self.case.clinic_id,
+                instance=self.invite.instance, enabled=True,
+                reason="Contato fictício controlado para demonstração da entrevista.",
+                fictitious_data_confirmed=True,
+            )
+            self.enable()
+            self.assertTrue(ai_session_gate._contact_is_approved(
+                InterviewSession.objects.get(pk=self.session_id), self.invite,
+            ))
+            ai_session_gate.set_demo_contact_policy(
+                actor=self.admin_user, patient_id=self.case.patient_id, clinic_id=self.case.clinic_id,
+                instance=self.invite.instance, enabled=False,
+                reason="Revogar autorização do contato de teste.",
+            )
+            self.assertFalse(ai_session_gate._contact_is_approved(
+                InterviewSession.objects.get(pk=self.session_id), self.invite,
+            ))
+
+    def test_contact_policy_is_rejected_without_explicit_fake_data_confirmation(self):
+        with patch.dict(os.environ, self.flags | {"PRECONSULTA_AI_DEMO_CONTACT_POLICY_UI_ENABLED": "true"}):
+            with self.assertRaises(ValidationError) as error:
+                ai_session_gate.set_demo_contact_policy(
+                    actor=self.admin_user, patient_id=self.case.patient_id, clinic_id=self.case.clinic_id,
+                    instance=self.invite.instance, enabled=True,
+                    reason="Contato fictício controlado para demonstração da entrevista.",
+                    fictitious_data_confirmed=False,
+                )
+        self.assertIn("fictício", str(error.exception))
+        self.assertFalse(PilotConversationalAIDemoContactPolicyEvent.objects.exists())
+
+
 
 
 class AutomaticGroqTests(WhatsAppE9Fixture, TestCase):

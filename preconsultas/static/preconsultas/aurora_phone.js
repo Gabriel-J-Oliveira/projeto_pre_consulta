@@ -98,11 +98,11 @@
       if(parsed.unsupported||validation(parsed.country,parsed.national))return '';
       return '+'+parsed.country.dial+parsed.national;
     };
-    const form=input.form, submit=form && document.querySelector(`[form="${form.id}"][type="submit"]`);
+    const form=input.form, submit=form && (form.querySelector('button[type="submit"]') || document.querySelector(`[form="${form.id}"][type="submit"]`));
     const refreshSubmit=()=>{if(submit&&input.required)submit.disabled=!form.checkValidity()||!getValue();};
     input.addEventListener('input',refreshSubmit);countrySelect.addEventListener('change',refreshSubmit);
     if(form){form.addEventListener('input',refreshSubmit);form.addEventListener('change',refreshSubmit);queueMicrotask(refreshSubmit);}
-    return {input,countrySelect,error,getValue,valid:()=>Boolean(getValue()),formatAndValidate};
+    return {input,countrySelect,error,getValue,valid:()=>Boolean(getValue()),formatAndValidate,refresh:refreshSubmit};
   }
 
   function display(value) {

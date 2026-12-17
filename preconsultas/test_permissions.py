@@ -112,7 +112,7 @@ class PermissionTests(TestCase):
         self.assertContains(response, case.patient.name)
         self.assertNotContains(response, self.case.patient.name)
         response = self.client.get(reverse("preconsultas:dashboard"))
-        self.assertContains(response, detail)
+        self.assertContains(response, reverse("preconsultas:medical_workspace", args=[case.slug]))
         self.assertNotContains(response, self.case.patient.name)
         note = self.client.post(reverse("preconsultas:detail_note", args=[case.slug]), {
             "text": "Nota fictícia vinculada ao outro médico",
@@ -143,12 +143,11 @@ class PermissionTests(TestCase):
 
     def test_reception_is_scoped_and_has_no_clinical_payload(self):
         self.client.force_login(self.reception_user)
-        response = self.client.get(reverse("recepcao:preconsultations"))
+        response = self.client.get(reverse("recepcao:aurora_appointments"))
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(response.context["appointments"])
-        for case in response.context["appointments"]:
-            self.assertEqual(case.clinic_id, self.case.clinic_id)
-        self.assertEqual(list(response.context["clinics"]), [self.case.clinic])
+        self.assertTrue(response.json()["appointments"])
+        for case in response.json()["appointments"]:
+            self.assertEqual(case["clinic_id"], self.case.clinic_id)
         for key in ("Transcrição fictícia", "Visão geral", "Ver origem", self.item.original_value):
             self.assertNotContains(response, key)
         self.assert_medical_denied(self.reception_user, 403)
@@ -168,21 +167,19 @@ class PermissionTests(TestCase):
         self.assertTrue(response.context["form"].errors.get("clinic"))
         self.assertEqual(Consultation.objects.count(), before)
         self.assertFalse(Patient.objects.filter(name="Paciente fictício bloqueado").exists())
-        response = self.client.get(reverse("recepcao:preconsultations"), {
-            "clinica": other_clinic.pk, "selecionar": self.case.pk,
-        })
-        self.assertTrue(all(case.clinic_id == self.case.clinic_id for case in response.context["appointments"]))
-        self.assertTrue(all(set(ids) <= {self.case.clinic_id} for ids in response.context["doctor_clinic_map"].values()))
+        response = self.client.get(reverse("recepcao:aurora_appointments"), {"clinic": other_clinic.pk})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["appointments"], [])
 
     def test_staff_superuser_and_unassigned_users_have_no_implicit_clinical_access(self):
         for user in (self.staff, self.admin, self.unassigned):
             self.assert_medical_denied(user, 403)
-            self.assertEqual(self.client.get(reverse("recepcao:preconsultations")).status_code, 403)
+            self.assertEqual(self.client.get(reverse("recepcao:aurora_appointments")).status_code, 403)
             self.assertEqual(self.client.get(reverse("preconsultas:dashboard")).status_code, 403)
 
     def test_doctor_has_no_implicit_reception_access(self):
         self.client.force_login(self.medical_user)
-        self.assertEqual(self.client.get(reverse("recepcao:preconsultations")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("recepcao:aurora_appointments")).status_code, 403)
         self.assertEqual(self.client.get("/admin/", follow=True).status_code, 403)
 
     def test_default_login_destination_matches_explicit_profile(self):

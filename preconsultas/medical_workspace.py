@@ -103,9 +103,12 @@ def _question_rows(session, include_content):
         # response_evaluated event is a proposal and remains visible solely in
         # the timeline with its unvalidated status.
         fields = {}
+        origins = {}
         for event in reversed(source_events):
             if event.kind == "response":
-                fields.update(event.data.get("fields", {}))
+                for key, value in event.data.get("fields", {}).items():
+                    fields[key] = value
+                    origins[key] = event
         required = definition.get("required_fields", [])
         missing = ([FIELD_TITLES.get(key, key) for key in required if key not in fields]
                    if answer and answer.get("outcome") == "partial" else [])
@@ -117,7 +120,10 @@ def _question_rows(session, include_content):
             "outcome": answer.get("outcome") if answer else "pending",
             "outcome_label": OUTCOME_LABELS.get(answer.get("outcome"), "Ainda não respondida") if answer else "Ainda não respondida",
             "text": answer.get("text") if answer and answer.get("outcome") in {"answered", "partial"} else "",
-            "fields": [{"label": FIELD_TITLES.get(key, key), "value": value}
+            "fields": [{"label": FIELD_TITLES.get(key, key), "value": value,
+                        "question_id": question_id, "source_label": _event_source_label(origins[key]),
+                        "source_at": origins[key].recorded_at,
+                        "source_text": origins[key].data.get("source_text", "")}
                        for key, value in fields.items() if isinstance(value, str) and value.strip()],
             "missing": missing,
             "classification": classification,

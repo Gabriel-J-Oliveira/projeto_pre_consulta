@@ -35,8 +35,19 @@ class MedicalWorkspaceTests(DemoActors, TestCase):
         self.assertContains(response, "Resposta registrada na entrevista")
         self.assertContains(response, "Esta entrevista ainda está em andamento")
         self.assertNotContains(response, "Informações ainda ausentes")
-        self.assertContains(response, "Estruturado")
+        self.assertContains(response, "Campos estruturados a partir das respostas e documentos")
         self.assertEqual(PilotPublicationCandidate.objects.count(), 0)
+
+    def test_facts_link_to_their_own_committed_response(self):
+        self.solve()
+        self.solve()
+        response = self.client.get(self.url())
+        facts = response.context["structured_facts"]
+        self.assertEqual({fact["question_id"] for fact in facts}, {"P1", "P2"})
+        for fact in facts:
+            self.assertEqual(fact["source_text"], FIXTURE_ANSWERS[fact["question_id"]][0])
+            self.assertIsNotNone(fact["source_at"])
+        self.assertContains(response, "Ver fonte")
 
     def test_unasked_future_questions_are_not_presented_as_missing_answers(self):
         self.solve()  # P1 is answered; P2-P9 have not been asked yet.
@@ -52,6 +63,27 @@ class MedicalWorkspaceTests(DemoActors, TestCase):
         self.assertContains(response, "1 de 8 concluídas")
         self.assertContains(response, "Etapa atual P2")
         self.assertContains(response, "12,5% concluído")
+
+    def test_ready_legacy_consultation_without_session_enters_astra_empty_workspace(self):
+        ready_case = type(self.case).objects.create(
+            slug="demo-pronta-sem-entrevista",
+            patient=self.case.patient,
+            doctor=self.case.doctor,
+            clinic=self.case.clinic,
+            scheduled_for=self.case.scheduled_for,
+            status=self.case.STATUS_READY,
+            legacy_demo=True,
+        )
+
+        dashboard = self.client.get(reverse("preconsultas:dashboard"))
+        workspace_url = reverse("preconsultas:medical_workspace", args=[ready_case.slug])
+        self.assertContains(dashboard, workspace_url)
+
+        workspace = self.client.get(workspace_url)
+        self.assertEqual(workspace.status_code, 200)
+        self.assertContains(workspace, "Pré-consulta ainda não iniciada")
+        self.assertContains(workspace, "Aguardando aceite do paciente")
+        self.assertContains(workspace, "Nenhuma resposta, mensagem ou documento é exibido")
 
     def test_only_explicitly_partial_answer_lists_missing_fields(self):
         self.solve()  # P1
@@ -75,6 +107,7 @@ class MedicalWorkspaceTests(DemoActors, TestCase):
         self.respond("Confirmo o encerramento.", recap_version=self.current.recap_version)
         response = self.client.get(self.url())
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Resumo preliminar")
         self.assertContains(response, "O P9 não publica nem libera o conteúdo automaticamente")
         self.assertContains(response, reverse("preconsultas:pilot_publication", args=[self.current.session_id]))
         self.assertEqual(PilotPublicationCandidate.objects.count(), 0)

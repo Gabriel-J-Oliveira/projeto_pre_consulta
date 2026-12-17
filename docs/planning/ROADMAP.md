@@ -2799,3 +2799,120 @@ incerta e históricos de outras entrevistas ficam fora da inferência. Contatos 
 duas entrevistas ativas não são roteados por aproximação. A migração 0026
 acrescenta a comprovação do inbox de modo aditivo. O roteiro local e a Aurora
 original permanecem disponíveis. Veja [operação em homologação](../deploy.md#28-i66--groq-automática-para-contatos-fictícios-aprovados).
+
+## 51. Integração funcional da Aurora A1–A3 — homologação implantada (16/12/2026)
+
+A branch `codex/aurora-functional-a1-a3` parte da PR #32 (`codex/i66-groq-auto`,
+base local `e8285482f61d3418d0bb6daff13c90801f37c750`). A Central da Recepção
+existente já consome serviços reais de pacientes, clínicas, médicos, consultas,
+conflitos, agenda, acompanhamento operacional, convites confirmados, recuperação
+de convites incertos e verificação de identidade em quarentena. A nova rota
+`/aurora/` aponta para essa aplicação autenticada; os endpoints continuam no app
+`preconsultas` e respeitam os escopos de recepção. A tela não carrega dados locais
+ou fictícios como fallback: erro de API aparece ao operador.
+
+`/demo/` e as seis páginas Astra em `preconsultas/aurora_original/site/` seguem
+intactas e sem persistência. Esta etapa ainda não declara identidade pixel a pixel:
+o frontend integrado reaproveita a Central funcional já existente, e a adaptação
+de cada artefato aprovado à API (incluindo Agenda, Diretório e Acompanhamento)
+precisa de validação visual Playwright antes da aceitação definitiva.
+
+A administração de homologação pode, sob flag explícita e operador staff
+configurado, autorizar ou revogar um contato demonstrativo pela Aurora. A trilha
+é append-only e guarda HMAC por paciente, clínica e instância, sem expor o telefone
+completo. A concessão não envia mensagens, não substitui o aceite/identidade e
+não concede acesso clínico ou gate por sessão. Uma revogação persistida prevalece
+sobre a allowlist antiga e permanece válida mesmo se o cadastro mudar de telefone.
+Migration 0027 cria somente a tabela de auditoria com restrição para confirmação
+fictícia; nenhum registro compartilhado foi migrado nesta etapa.
+
+Validação: `check`, `makemigrations --check --dry-run` e 546 testes Django
+passaram em SQLite temporário; 24 testes específicos de PostgreSQL foram
+ignorados nesse backend. Os grupos de recepção, política Groq, E4/E9 e identidade
+somaram 126 testes focados aprovados. Em PostgreSQL 17/Redis isolados, 129 testes
+focados passaram (um teste PostgreSQL foi executado separadamente porque exige
+`I4_CELERY_BROKER_URL`); o E2E completo agendamento → convite simulado → P0–P9 →
+publicação E8 passou em execução separada. Os testes não enviaram mensagens reais.
+
+Homologação implantada na VM `preconsulta-app` em release isolado
+`/opt/preconsulta/releases/aurora-a1-a3-d67a07f`, imagem
+`preconsulta-e2-app:aurora-a1-a3-d67a07f`, código funcional do commit
+`d67a07f125820af9b7fde8086a622ec91a85db3a`. A migration aditiva 0027 foi aplicada
+após backup PostgreSQL verificado. Somente web e worker foram atualizados; ambos
+estão saudáveis. PostgreSQL 17.11, Redis, Evolution E4 e worker documental
+continuaram saudáveis e sem atualização. No momento da verificação havia 11
+pacientes, 16 consultas, 5 entrevistas e 2 documentos, e `manage.py check` passou.
+`/aurora/` retorna redirecionamento para login, `/accounts/login/` responde 200 e
+`/demo/` permanece autenticada e intacta. A política administrativa de contatos
+Groq está habilitada somente em homologação pelo override privado; a IA
+conversacional permanece desligada (`PRECONSULTA_CONVERSATIONAL_AI_ENABLED=false`).
+
+Limites antes de chamar o trabalho de integração definitiva concluído: Playwright
+autenticado desktop/mobile não foi executado porque o pacote/browser Playwright
+não está disponível neste Windows; não há CI GitHub associada a esta branch local,
+pois não foi feito push nem criada PR. `/aurora/` reaproveita a Central funcional
+existente, mas ainda requer validação visual contra cada artefato Astra aprovado;
+esta implantação não declara fidelidade pixel a pixel nem substituição integral
+de cada protótipo original. A URL no túnel local é `http://127.0.0.1:18000/aurora/`.
+
+## 52. Consolidação Astra Aurora — PR #33 draft, release em homologação (17/12/2026)
+
+Trabalho na branch existente `codex/aurora-astra-reception`, baseada no HEAD
+`d3a22f88149733dc92faf0aa3a41e026f4ad69d9` (A1–A3/I6.6). Nenhuma branch ou
+worktree foi substituída. A implementação local direciona `/` à Central `/aurora/`,
+mantém APIs e operações de recepção existentes, acrescenta prioridade operacional
+auditada (migration aditiva 0028), consolida agenda/workspace médicos em templates
+Aurora e preserva os seis protótipos Astra originais e seus bytes. URLs legadas de
+recepção permanecem compatíveis; a agenda médica agora aponta para o workspace
+Aurora tanto no trilho lateral quanto no cartão da consulta pronta. Não há merge.
+
+Validação local em banco de testes SQLite: `manage.py check` sem problemas;
+`makemigrations --check --dry-run` sem alterações de modelo pendentes; suíte
+Django: **551 testes aprovados, 24 ignorados** por exigirem PostgreSQL; quatro
+testes do componente de telefone passaram; `node --check` passou nos quatro
+scripts alterados; `git diff --check` passou. A CI PostgreSQL 17/Redis passou nos
+commits `7b4e20a254f0da36bc4fcfea7bbeba1386589386` (run `50067076001`) e
+`31a068d2148f1a4285f0bc0b01031a565f87cf68` (run `50068040583`).
+
+Validação funcional de navegador anterior usou contas e banco SQLite temporários
+com dados fictícios: recepção abriu Central, agenda, diretório/perfil, edição e
+novo agendamento; uma entrada telefônica incompleta bloqueou salvamento. Médico
+abriu agenda e workspace; sem consentimento, o workspace exibiu estado seguro sem
+conteúdo clínico. Nenhum formulário foi salvo e nenhuma mensagem foi enviada.
+Playwright não está instalado neste Windows. A captura final desktop/mobile do
+Edge falhou no helper de acessibilidade; a revisão visual autenticada do release
+remoto ainda está pendente. Não declarar fidelidade pixel a pixel antes dessa
+comparação.
+
+A PR #33 está aberta como draft sobre `codex/i66-groq-auto`:
+https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/33.
+A validação remota confirmou SSH interno após a VPN ser desligada. O commit
+funcional `31a068d2148f1a4285f0bc0b01031a565f87cf68` está em release isolado
+`/opt/preconsulta/releases/aurora-astra-31a068d`; imagem
+`preconsulta-e2-app:aurora-astra-31a068d` (`sha256:c9bdbb0da22abe71ef2e8d53c1e7a886acb0ea2f0b3579a690147305a9f3bad3`).
+O checkout sujo `/opt/preconsulta` permaneceu intacto. Backup PostgreSQL restrito
+a root foi verificado antes da migration aditiva 0028, aplicada com sucesso.
+Somente o container `web` foi recriado; worker, worker documental, Evolution,
+PostgreSQL, Redis e volumes mantiveram os IDs. Checks Django, drift de migrations,
+login e assets passaram. `/aurora/` redireciona para login se anônimo. Contagens
+antes/depois: 11 pacientes, 16 consultas, 5 entrevistas, 2 documentos e 4 usuários.
+A configuração existente de IA não foi alterada e nenhuma mensagem WhatsApp foi
+enviada. O túnel está ativo em `http://127.0.0.1:18000/aurora/`.
+
+`docs/deploy.md` registra release, backup, migration, checks e rollback. Próximo
+passo: validar no navegador remoto com contas de recepção e médico autorizadas em
+desktop/mobile, corrigir eventuais defeitos objetivos e só então retirar a PR do
+draft. Não houve merge; a validação visual final ainda limita a conclusão da
+homologação.## 53. PR #33 · revisão Astra em codex/aurora-astra-reception
+
+Restaurados os componentes de agenda, diretório, cadastro e acompanhamento, com
+indicadores por período e destinatário confirmado no convite. Playwright/Chromium
+local autenticado em 1440 e 390 px, banco fictício e convite interceptado.
+Regressão local de 552 testes (24 ignorados). Sem mudança de domínio, migração
+ou configuração. README, arquitetura e deploy mantêm os procedimentos atuais.
+Próximo passo: conferir a CI deste HEAD e homologar sem disparo real.
+
+Ajuste médico adicional na mesma PR: leitura rápida, foco e proveniência por
+campo. Verificados em Chromium o candidato, publicação, correção e histórico
+fictícios. CI PostgreSQL/Redis aprovada em 1444771, repetir no HEAD final.
+O E2E de 2ca06b0 detectou a perda do rótulo de resumo preliminar após P9. Restaurado até a publicação explícita e coberto por regressão local.

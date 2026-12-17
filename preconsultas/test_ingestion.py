@@ -286,7 +286,7 @@ class IngestionTests(TestCase):
         self.assertNotIn(secret_fictitious_text, repr(conflict))
         self.assertFalse(OperationalEvent.objects.filter(detail__contains=secret_fictitious_text).exists())
         self.client.force_login(self.actor)
-        page = self.client.get(reverse("recepcao:preconsultations"))
+        page = self.client.get(reverse("recepcao:aurora_appointments"))
         self.assertEqual(page.status_code, 200)
         self.assertNotContains(page, secret_fictitious_text)
         self.assertNotContains(page, "inbound_messages")

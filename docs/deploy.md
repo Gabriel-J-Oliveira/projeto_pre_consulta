@@ -744,6 +744,25 @@ teste apontando para o banco de homologação.
 
 ## 20. Central da Recepção Aurora funcional
 
+### Release A1–A3 em homologação (16/12/2026)
+
+A release isolada `aurora-a1-a3-d67a07f` usa o código funcional do commit
+`d67a07f125820af9b7fde8086a622ec91a85db3a` e a imagem
+`preconsulta-e2-app:aurora-a1-a3-d67a07f`. A migration aditiva 0027 foi aplicada
+após backup PostgreSQL. Somente `web` e `worker` foram atualizados; Evolution,
+PostgreSQL, Redis e worker documental foram mantidos. A rota `/aurora/` exige
+login e perfil de recepção com clínica vinculada. A política de autorização
+demonstrativa Groq é habilitada por override privado apenas em homologação; a IA
+conversacional segue desligada. A interface não envia convites durante cadastro
+ou agendamento.
+
+Para validação pelo computador que mantém o túnel SSH, abra
+`http://127.0.0.1:18000/aurora/`. O estado de serviços, dados preservados, testes
+e limitações de validação visual estão registrados na seção 51 do
+[ROADMAP](planning/ROADMAP.md). Não considere a release como reprodução visual
+pixel a pixel das páginas Astra: essa conferência autenticada com Playwright segue
+pendente.
+
 A interface Aurora da recepção entra em `/recepcao/`; exige login ativo e
 `ReceptionProfile` com ao menos uma clínica. A navegação mantém Central, Agenda e
 Gestão de Pacientes na mesma página. `/recepcao/pre-consultas/` segue como rota de
@@ -1689,6 +1708,17 @@ formato `paciente:clínica:instância:telefone_canônico`. Registre somente cont
 que autorizaram o teste e cadastros com conteúdo fictício. Mantenha os valores
 fora do Git. Novas consultas de um mesmo contato aprovado não exigem configuração.
 
+Opcionalmente, a interface `/aurora/politica-groq/` permite criar e revogar
+autorizações fictícias com trilha append-only no banco. Ela só fica disponível
+quando `PRECONSULTA_AI_DEMO_CONTACT_POLICY_UI_ENABLED=true`, o ambiente é
+homologação e o usuário autenticado corresponde ao administrador ativo indicado
+em `PRECONSULTA_AI_DEMO_POLICY_OPERATOR`. A ação registra a confirmação do
+operador e a justificativa, sem enviar mensagens, substituir o aceite do
+participante, validar identidade ou conceder o gate individual de uma entrevista.
+O contato é vinculado ao paciente, clínica, instância e impressão HMAC do
+telefone atual. A troca do telefone invalida a autorização anterior. As flags
+globais de IA, gate, identidade e elegibilidade continuam obrigatórias.
+
 Salve o agendamento com o envio automático desmarcado. Na Central, use
 **Preparar convite WhatsApp** e confirme o envio quando estiver pronto.
 O participante responde `CONFIRMO` em P0. O worker concede a autorização
@@ -1703,3 +1733,37 @@ recrie apenas o worker. A migração 0026 adiciona uma coluna booleana com
 default falso no banco, compatível com a versão anterior. A atualização
 requer web e worker, porque o webhook grava a comprovação que o worker lê.
 Fixe a configuração de imagem web e preserve o override do portal Aurora.
+
+## 29. Consolidação Astra Aurora — release `aurora-astra-31a068d`
+
+Em 17/12/2026, o commit funcional `31a068d2148f1a4285f0bc0b01031a565f87cf68`
+foi instalado em release isolado `/opt/preconsulta/releases/aurora-astra-31a068d`,
+com imagem `preconsulta-e2-app:aurora-astra-31a068d`
+(`sha256:c9bdbb0da22abe71ef2e8d53c1e7a886acb0ea2f0b3579a690147305a9f3bad3`).
+A release foi criada de um `git archive`; o checkout `/opt/preconsulta`, que já
+continha alterações locais, não foi alterado. Os overlays privados existentes
+foram copiados sem editar `.env.e2.local`, chaves, webhook ou configuração da IA.
+
+Antes da migração foi criado backup PostgreSQL restrito a root em
+`/opt/preconsulta/.local/backups/pre-0028-31a068d.sql.gz` (modo 0600; SHA-256
+`cd747b9239205907c8b5a92024fc8e1f070f7382c9a87ddb8d03a7e432a2e44d`). O plano
+remoto mostrava somente `0028_consultation_reception_priority_and_more`, aplicado
+com sucesso. É aditivo: acrescenta prioridade operacional e duas categorias de
+atividade; sem backfill ou remoção de dados.
+
+Somente `web` foi recriado com `--no-deps`. Worker, worker documental, Evolution
+E4, PostgreSQL, Redis, bancos e volumes permaneceram nos mesmos containers.
+Checks, `makemigrations --check --dry-run`, login HTTP e assets JS/CSS responderam
+corretamente; `/aurora/` redireciona para login quando anônimo. As contagens antes
+e depois foram 11 pacientes, 16 consultas, 5 entrevistas, 2 documentos e 4 usuários.
+Nenhuma mensagem WhatsApp foi enviada. O workspace médico permanece protegido por
+login, médico atribuído e clínica vinculada.
+
+O código e a migration estão em homologação pelo túnel local
+`http://127.0.0.1:18000/aurora/`; é necessário autenticar com uma conta de recepção
+ou médico já autorizada. A CI PostgreSQL 17/Redis da PR #33 passou (run
+`50068040583`). A captura final autenticada desktop/mobile não foi possível nesta
+sessão; Playwright não está instalado no Windows e o helper do Edge falhou. A
+homologação deve continuar em avaliação visual manual antes de retirar a PR #33 do
+draft. A imagem anterior foi reconstruída em tag de rollback isolado
+`preconsulta-e2-app:rollback-a1-a3-d67a07f`; nenhum container foi revertido.

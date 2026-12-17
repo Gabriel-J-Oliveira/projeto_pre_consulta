@@ -14,7 +14,7 @@ from django.db.models import F, Q
 from django.utils import timezone
 
 from .models import (
-    AuroraAppointmentSubmission, Clinic, Consultation, Doctor, InterviewSession, OperationalEvent, Patient,
+    AuroraAppointmentSubmission, Clinic, Consultation, ConsentEvidence, Doctor, InterviewSession, OperationalEvent, Patient,
     PatientClinic, PilotDocumentVersion, PilotWhatsAppInvite, PilotWhatsAppOperationalEvent,
     PilotWhatsAppTestContactAuthorization,
     ReceptionActivity,
@@ -169,6 +169,8 @@ def serialize_appointment(consultation, *, include_phone=True):
     progress = project_interview_progress(session)
     patient = consultation.patient
     phone = patient.phone if include_phone else patient.masked_phone
+    consent = (ConsentEvidence.objects.filter(consultation=consultation)
+               .order_by("-occurred_at", "-pk").first())
     return {
         "id": consultation.pk,
         "patient_id": patient.pk,
@@ -184,6 +186,7 @@ def serialize_appointment(consultation, *, include_phone=True):
         "duration": consultation.duration_minutes,
         "type": consultation.appointment_type,
         "appointment_cancelled": consultation.appointment_status == Consultation.APPOINTMENT_CANCELLED,
+        "priority": consultation.reception_priority,
         "status": operational,
         "progress": progress["percent"],
         "current_stage": progress["current_stage"],
@@ -196,6 +199,9 @@ def serialize_appointment(consultation, *, include_phone=True):
             "retry": "Aguardando nova tentativa", "failed": "Falha no envio",
             "uncertain": "Conferir resultado do envio", "accepted": "Aguardando aceite",
         }.get(invite.state, "Não enviado") if invite else "Não enviado",
+        "consent_status": ({ConsentEvidence.ACCEPTED: "Aceite registrado",
+                            ConsentEvidence.DECLINED: "Recusa registrada"}.get(
+                                consent.manifestation, "Aguardando") if consent else "Aguardando"),
         "has_interview": bool(session),
         "invite_recovery_available": bool(invite and invite.state == "uncertain" and not invite.recovery_used
                                            and session.state == "created"),
@@ -545,6 +551,37 @@ def cancel_appointment(*, actor, clinics, appointment_id):
 
 
 @transaction.atomic
+def set_appointment_priority(*, actor, clinics, appointment_id, enabled):
+    if not isinstance(enabled, bool):
+        raise ReceptionInputError("Informe uma prioridade válida.")
+    consultation = appointment_queryset(clinics).select_for_update().filter(pk=appointment_id).first()
+    if consultation is None:
+        raise PermissionDenied
+    if consultation.appointment_status == Consultation.APPOINTMENT_CANCELLED:
+        raise ReceptionInputError("Uma consulta cancelada não pode receber prioridade.")
+    if consultation.reception_priority == enabled:
+        return consultation
+    consultation.reception_priority = enabled
+    consultation.save(update_fields=["reception_priority"])
+    _activity(patient=consultation.patient, consultation=consultation, clinic=consultation.clinic,
+              actor=actor, kind=ReceptionActivity.PRIORITY_CHANGED,
+              data={"enabled": enabled})
+    return consultation
+
+
+@transaction.atomic
+def prepare_appointment_reminder(*, actor, clinics, appointment_id):
+    consultation = appointment_queryset(clinics).select_for_update().filter(pk=appointment_id).first()
+    if consultation is None:
+        raise PermissionDenied
+    if consultation.appointment_status == Consultation.APPOINTMENT_CANCELLED:
+        raise ReceptionInputError("Não é possível preparar lembrete para consulta cancelada.")
+    _activity(patient=consultation.patient, consultation=consultation, clinic=consultation.clinic,
+              actor=actor, kind=ReceptionActivity.REMINDER_PREPARED)
+    return consultation
+
+
+@transaction.atomic
 def record_contact(*, actor, clinics, patient_id, clinic_id, result, consultation_id=None):
     allowed_results = {"completed", "no_answer", "callback", "wrong_number"}
     if result not in allowed_results:
@@ -578,6 +615,8 @@ def operational_timeline(consultation, *, clinics):
             result.append({"label": label, "occurred_at": _json_time(event.occurred_at)})
     for activity in consultation.reception_activities.select_related("actor"):
         label = dict(ReceptionActivity.KIND_CHOICES).get(activity.kind, "Atualização")
+        if activity.kind == ReceptionActivity.PRIORITY_CHANGED:
+            label = "Prioridade marcada" if activity.data.get("enabled") else "Prioridade removida"
         if activity.kind == ReceptionActivity.CONTACT_RECORDED:
             label = {
                 "completed": "Contato realizado", "no_answer": "Sem resposta",

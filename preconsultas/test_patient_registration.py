@@ -72,7 +72,7 @@ class PatientRegistrationTests(TestCase):
         self.assertEqual(consultation.summary_items.count(), 0)
         self.assertEqual(set(consultation.operational_events.values_list("kind", flat=True)),
                          {OperationalEvent.KIND_CREATED, OperationalEvent.KIND_INVITE_PLANNED})
-        response = self.client.get(response.url)
+        response = self.client.get(reverse("aurora-home"))
         self.assertContains(response, "Nenhum convite foi enviado")
         self.assertNotContains(response, "Transcrição fictícia")
         self.assertNotContains(response, "Ver origem")

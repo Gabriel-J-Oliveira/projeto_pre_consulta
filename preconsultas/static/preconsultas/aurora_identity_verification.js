@@ -54,6 +54,11 @@
   async function load() {
     try {
       const data = await request(listUrl);
+      if (data.status === 'disabled') {
+        card.hidden = true;
+        clearTimeout(refreshTimer);
+        return;
+      }
       card.hidden = !data.events?.length && !$('#wa-identity-result').textContent;
       $('#wa-identity-items').innerHTML = (data.events || []).map(eventCard).join('');
       if (data.events?.length) clearTimeout(refreshTimer);

@@ -116,10 +116,11 @@ class StateEngineTests(TestCase):
             self.assertEqual(dashboard.status_code, 200)
             self.assertFalse(dashboard.context["appointments"][0].can_open)
             self.client.force_login(self.reception)
-            operational = self.client.get(reverse("recepcao:preconsultations"))
+            operational = self.client.get(reverse("recepcao:aurora_appointments"))
             self.assertEqual(operational.status_code, 200)
-            events = operational.context["records_json"][0]["events"]
-            self.assertIn("Nenhum serviço externo acionado", events[-1]["detail"])
+            appointments = operational.json()["appointments"]
+            self.assertTrue(appointments)
+            self.assertNotIn("summary_items", appointments[0])
             self.assertNotContains(operational, "summary_items")
             self.assertEqual(self.client.get(url).status_code, 403)
             self.client.force_login(self.doctor_user)

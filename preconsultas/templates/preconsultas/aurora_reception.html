@@ -19,6 +19,7 @@
     </nav>
     <div class="header-actions">
       <label class="header-clinic"><span class="sr-only">Clínica</span><select id="header-clinic" data-theme-select><option value="">Todas as clínicas</option></select></label>
+      {% if ai_demo_policy_ui_enabled %}<a class="outline" href="/aurora/politica-groq/">Autorizações Groq</a>{% endif %}
       <span class="user-label">{{ request.user.get_full_name|default:request.user.get_username }}</span>
       <form method="post" action="{% url 'accounts:logout' %}">{% csrf_token %}<button type="submit" class="outline">Sair</button></form>
     </div>
