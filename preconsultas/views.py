@@ -705,10 +705,11 @@ def medical_workspace(request, slug):
     )["version"]
     session = workspace["session"]
     consultation = workspace["consultation"]
+    rail_date = timezone.localdate(consultation.scheduled_for)
     rail_appointments = list(
         doctor_consultations(request.user)
         .select_related("patient", "doctor", "clinic")
-        .filter(scheduled_for__date=consultation.scheduled_for.date())
+        .filter(scheduled_for__date=rail_date)
         .order_by("scheduled_for", "pk")[:40]
     )
     for appointment in rail_appointments:
@@ -772,7 +773,8 @@ def medical_workspace(request, slug):
     return render(request, "preconsultas/aurora_medical_workspace.html", {
         **workspace,
         "rail_appointments": rail_appointments,
-        "rail_date": consultation.scheduled_for.date(),
+        "rail_date": rail_date,
+        "rail_week": [rail_date + timedelta(days=n) for n in range(-2, 3)],
         "publication_workspace": publication_workspace,
         "correction_items": correction_items,
         "review_history": review_history,

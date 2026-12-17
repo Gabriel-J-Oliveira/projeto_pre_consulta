@@ -2903,4 +2903,11 @@ enviada. O túnel está ativo em `http://127.0.0.1:18000/aurora/`.
 passo: validar no navegador remoto com contas de recepção e médico autorizadas em
 desktop/mobile, corrigir eventuais defeitos objetivos e só então retirar a PR do
 draft. Não houve merge; a validação visual final ainda limita a conclusão da
-homologação.
+homologação.## 53. PR #33 · revisão Astra em codex/aurora-astra-reception
+
+Restaurados os componentes de agenda, diretório, cadastro e acompanhamento, com
+indicadores por período e destinatário confirmado no convite. Playwright/Chromium
+local autenticado em 1440 e 390 px, banco fictício e convite interceptado.
+Regressão local de 552 testes (24 ignorados). Sem mudança de domínio, migração
+ou configuração. README, arquitetura e deploy mantêm os procedimentos atuais.
+Próximo passo: conferir a CI deste HEAD e homologar sem disparo real.

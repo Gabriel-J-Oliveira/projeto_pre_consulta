@@ -544,3 +544,15 @@ class AuroraReceptionApiTests(TestCase):
             "name": legacy.name, "phone": "+55 (11) 99900-0101",
         })
         self.assertEqual([item["id"] for item in candidates.json()["candidates"]], [legacy.pk])
+    def test_directory_includes_standalone_and_scopes_duplicates(self):
+        url = "/recepcao/api/pacientes/"
+        candidate = Patient.objects.create(name=self.patient.name, phone=self.patient.phone)
+        PatientClinic.objects.create(patient=candidate, clinic=self.other_clinic)
+        self.assertEqual(self.client.get(url, {"filter": "duplicates"}).json()["patients"], [])
+        PatientClinic.objects.create(patient=candidate, clinic=self.clinic)
+        self.assertEqual([row["id"] for row in self.client.get(
+            url, {"filter": "without_appointments"},
+        ).json()["patients"]], [candidate.pk])
+        self.assertEqual({row["id"] for row in self.client.get(
+            url, {"filter": "duplicates"},
+        ).json()["patients"]}, {self.patient.pk, candidate.pk})

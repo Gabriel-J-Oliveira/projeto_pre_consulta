@@ -41,3 +41,25 @@
   window.setInterval(refreshStatus, 15000);
   document.addEventListener("visibilitychange", refreshStatus);
 })();
+(() => {
+  const tabs = document.querySelector(".workspace-tabs");
+  if (!tabs) return;
+  function activate() {
+    const section = Array.from(tabs.children).find(el => el.dataset.section === location.hash.slice(1))?.dataset.section || "overview";
+    for (const tab of tabs.children) {
+      tab.classList.toggle("on", tab.dataset.section === section);
+      tab.setAttribute("aria-pressed", String(tab.dataset.section === section));
+    }
+    for (const panel of document.querySelectorAll("[data-panel]")) {
+      panel.classList.toggle("inactive", panel.dataset.panel !== section);
+    }
+  }
+  for (const button of document.querySelectorAll("[data-section]")) {
+    button.addEventListener("click", () => {
+      location.hash = button.dataset.section;
+      if (!tabs.contains(button)) tabs.scrollIntoView({block:"start"});
+    });
+  }
+  window.addEventListener("hashchange", activate);
+  activate();
+})();

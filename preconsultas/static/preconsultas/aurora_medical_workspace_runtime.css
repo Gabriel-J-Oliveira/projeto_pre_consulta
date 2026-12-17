@@ -6,3 +6,34 @@
 
 /* E8 conserva forms, endpoints e ações existentes com o tema Astra. */
 .publication-main{max-width:1020px;margin:0 auto;padding:28px 22px 60px}.publication-main .agenda-card{background:#fffefa;border:1px solid #dfe4dc;border-radius:16px;padding:22px;margin:0 0 16px;box-shadow:0 3px 8px #193b2a08}.publication-main h1,.publication-main h2,.publication-main h3{font-family:News,Georgia,serif;color:#183e34}.publication-main h1{font-size:36px;margin:4px 0}.publication-main h2{font-size:26px}.publication-main h3{font-size:19px;margin-top:22px}.publication-main .summary-item{border:1px solid #e0e8e2;border-radius:11px;background:#fafbf8;padding:14px;margin:10px 0}.publication-main form{border-top:1px solid #e0e8e2;padding-top:14px;margin-top:14px}.publication-main label{display:block;margin:10px 0;line-height:1.5}.publication-main input:not([type=checkbox]),.publication-main select,.publication-main textarea{display:block;width:min(100%,680px);padding:10px;border:1px solid #cad8cf;border-radius:9px;font:inherit}.publication-main input[type=checkbox]{margin-right:8px}.publication-main .filter-button{min-height:38px;padding:9px 14px;border:1px solid #0d6b53;border-radius:10px;background:#0d6b53;color:white;font:600 13px Inter,Arial,sans-serif;cursor:pointer}.publication-main .publication-history{padding-left:20px}.publication-main .server-messages{padding:11px 14px;border-radius:10px;background:#e2efe6;color:#13533f}.publication-main .dashboard-footnote{color:#60736b;font-size:12px}@media(max-width:650px){.publication-main{padding:16px 13px 36px}.publication-main .agenda-card{padding:16px}.publication-main h1{font-size:29px}}@media print{.publication-main form,.publication-main header{display:none!important}.publication-main .agenda-card{break-inside:avoid;box-shadow:none}}
+@media screen{.workspace [data-panel].inactive,.rail [hidden]{display:none}}
+.workspace-tabs{margin-bottom:18px;overflow:auto}
+.workspace-tabs button{white-space:nowrap}
+.workspace .context .story{margin-bottom:0}
+.workspace .context h2{font-size:21px}
+.workspace .quote{position:relative;overflow:hidden;isolation:isolate}
+.workspace .quote .wave{position:absolute;width:37%;height:100%;bottom:0;right:0;z-index:-1;fill:none;stroke:#53aba0;opacity:.32}
+.workspace .fact-list .entry{grid-template-columns:auto minmax(0,1fr) auto}
+.workspace .entry p{margin-top:6px}
+.workspace .entry .tile{display:grid;place-items:center;background:#e5f3eb;border-radius:11px;width:37px;height:37px}
+.workspace .entry .tile svg{width:19px;height:19px}
+.workspace .context,.workspace .patient,.workspace .report,.workspace .grow,.workspace .story{min-width:0;overflow-wrap:anywhere}
+@media(max-width:720px){
+.workspace .entry details{grid-column:2}
+.workspace .patient>.row{flex-wrap:wrap}
+.workspace .patient .initial{width:40px;height:40px}
+.workspace .context{display:grid;grid-template-columns:1fr}
+.medical-workspace header .muted{display:none}
+.workspace-tabs{gap:4px}
+.workspace-tabs button{font-size:12px;padding:10px 6px}
+}
+@media print{.workspace-tabs{display:none}.workspace .story{break-inside:auto}}
+@media(max-width:1100px){
+ .patient-layout .workspace .split:not(.focus){grid-template-columns:minmax(0,1fr);gap:14px}
+ .workspace .split .context{display:grid;position:static}
+}
+@media(max-width:720px){
+ .workspace .fact-list .entry{grid-template-columns:37px minmax(0,1fr)}
+ .workspace .story .line{flex-wrap:wrap}
+}
+.rail-week a{display:grid;text-align:center;color:inherit;text-decoration:none;padding:8px 0;gap:3px;font-size:12px;border-radius:13px}

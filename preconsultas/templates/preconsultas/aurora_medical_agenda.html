@@ -5,51 +5,83 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Minha agenda · Lume Saúde</title>
   <link rel="icon" href="{% static 'preconsultas/favicon.svg' %}" type="image/svg+xml">
-  <link rel="stylesheet" href="{% static 'preconsultas/aurora_medical_agenda.css' %}?v=20261217-a1">
+  <link rel="stylesheet" href="{% static 'preconsultas/aurora_medical_agenda.css' %}?v=astra33b">
 </head>
 <body>
+<div id="app"><div class="page">
 <header>
-  <a class="logo" href="{% url 'preconsultas:dashboard' %}" aria-label="Lume Saúde · agenda médica"><i aria-hidden="true">✳</i>Lume<span>saúde</span></a>
-  <div class="grow"></div><div class="row muted">{{ doctor.name }} <span class="wide">· Agenda médica</span></div>
-  <form method="post" action="{% url 'accounts:logout' %}" class="row">{% csrf_token %}<button class="btn" type="submit">Sair</button></form>
+ <div class="row"><a class="brand" aria-label="Minha agenda" href="{% url 'preconsultas:dashboard' %}"><svg aria-hidden="true" viewBox="0 0 40 40"><path d="M20 18Q5 15 11 2Q25 3 20 18Z" transform="rotate(0 20 20)"></path><path d="M20 18Q5 15 11 2Q25 3 20 18Z" transform="rotate(90 20 20)"></path><path d="M20 18Q5 15 11 2Q25 3 20 18Z" transform="rotate(180 20 20)"></path><path d="M20 18Q5 15 11 2Q25 3 20 18Z" transform="rotate(270 20 20)"></path></svg>Lume<span>saúde</span></a>
+ <span class="sp"></span><select form="search" name="clinica" aria-label="Clínica" onchange="this.form.requestSubmit()"><option value="">Todas as clínicas</option>{% for clinic in clinics %}<option value="{{ clinic.id }}" {% if selected_clinic == clinic.id|stringformat:'s' %}selected{% endif %}>{{ clinic.name }}</option>{% endfor %}</select></div>
+ <div class="row"><form id="search" class="finder" method="get"><input name="q" type="search" value="{{ query }}" aria-label="Buscar paciente" placeholder="Buscar paciente"><button aria-label="Pesquisar"><svg aria-hidden="true" viewBox="0 0 24 24">
+<path d="m21 21-4.34-4.34"></path>
+<circle cx="11" cy="11" r="8"></circle>
+</svg></button></form>
+ <span class="sp"></span><div class="desk small"><b>{{ doctor.name }}</b><br><small>Agenda médica</small></div>
+ <span class="profile">{{ doctor.name|cut:"Dra. "|cut:"Dr. "|first }}</span>
+ <form method="post" action="{% url 'accounts:logout' %}">{% csrf_token %}<button class="link" type="submit">Sair</button></form></div>
 </header>
-<div class="shell agenda">
-  <aside aria-label="Agenda do dia">
-    <div class="pad">
-      <div class="heading"><h2>Minha agenda</h2><a class="btn text" href="{% url 'preconsultas:dashboard' %}">Hoje</a></div>
-      <div class="line"><strong>{{ selected_date|date:"F Y"|capfirst }}</strong><div class="row">
-        <a class="btn square" aria-label="Dia anterior" href="?data={{ previous_date|date:'Y-m-d' }}&clinica={{ selected_clinic|urlencode }}&q={{ query|urlencode }}">‹</a>
-        <a class="btn square" aria-label="Próximo dia" href="?data={{ next_date|date:'Y-m-d' }}&clinica={{ selected_clinic|urlencode }}&q={{ query|urlencode }}">›</a>
-      </div></div>
-      <form method="get" class="field row"><input type="hidden" name="data" value="{{ selected_date|date:'Y-m-d' }}"><input type="hidden" name="clinica" value="{{ selected_clinic }}"><label class="sr-only" for="agenda-search">Buscar paciente</label><input id="agenda-search" type="search" name="q" value="{{ query }}" placeholder="Buscar paciente"></form>
-      <div class="heading" style="margin:22px 0 5px"><span class="tiny">{{ selected_date|date:"l"|upper }}</span><small>{{ appointments|length }} consulta(s)</small></div>
-    </div>
-    <div id="slots">
-      {% for item in appointments %}
-        {% if item.medical_workspace_url %}<a class="slot{% if item.is_next %} active{% endif %}" href="{{ item.medical_workspace_url }}">{% else %}<div class="slot">{% endif %}
-          <time>{{ item.display_scheduled_for|time:"H:i" }}</time><span class="avatar">{{ item.patient.name|slice:":1"|upper }}</span><span class="grow"><b>{{ item.patient.name }}</b><small>{{ item.clinic.name }}</small></span><span class="badge {{ item.status_css }}">{{ item.get_status_display }}</span>
-        {% if item.medical_workspace_url %}</a>{% else %}</div>{% endif %}
-      {% empty %}<p class="box">{% if empty_state == 'search' %}Nenhum paciente encontrado.{% else %}Nenhuma consulta nesta data.{% endif %}</p>{% endfor %}
-    </div>
-  </aside>
-  <main>
-    <section class="hero"><span class="tiny">LUME SAÚDE · AGENDA MÉDICA</span><h1>{{ greeting }}, {{ doctor.name|cut:"Dra. "|cut:"Dr. " }}.</h1><p>{{ selected_date|date:"l, d \d\e F"|capfirst }} · {{ indicators.total }} atendimento(s) no dia.</p></section>
-    <section class="card" aria-labelledby="day-title">
-      <div class="heading"><div><span class="tiny">{{ selected_date|date:"d/m/Y" }}</span><h2 id="day-title">Consultas do dia</h2></div><form method="get" class="row"><input type="hidden" name="data" value="{{ selected_date|date:'Y-m-d' }}"><label class="sr-only" for="clinic-select">Clínica</label><select id="clinic-select" name="clinica" onchange="this.form.submit()"><option value="">Todas as clínicas</option>{% for clinic in clinics %}<option value="{{ clinic.id }}" {% if selected_clinic == clinic.id|stringformat:'s' %}selected{% endif %}>{{ clinic.name }}</option>{% endfor %}</select></form></div>
-      <div class="row tools" aria-label="Indicadores do dia"><span class="badge green">{{ indicators.ready }} prontas para abrir</span><span class="badge blue">{{ indicators.progress }} em andamento</span><span class="muted">{{ indicators.total }} no total</span></div>
-      <div class="stack">
-      {% for item in appointments %}
-        <article class="box">
-          <div class="line"><div class="row"><time class="tiny">{{ item.display_scheduled_for|time:"H:i" }}</time><span class="avatar">{{ item.patient.name|slice:":1"|upper }}</span><div><h3>{{ item.patient.name }}</h3><p class="muted">{{ item.appointment_type }} · {{ item.clinic.name }}</p></div></div><span class="badge {{ item.status_css }}">{{ item.get_status_display }}</span></div>
-          <div class="info"><span>{{ item.doctor.name }}</span><span>·</span><span>{{ item.display_scheduled_for|date:"d/m/Y" }}</span></div>
-          {% if item.interview_state_label %}<p class="interview-progress"><strong>{{ item.interview_state_label }}</strong>{% if item.interview_current_stage %} · Etapa atual {{ item.interview_current_stage }}{% endif %}{% if item.interview_completed_stages %} · {{ item.interview_completed_stages }} de 8 concluídas{% endif %}{% if item.interview_progress %} · {{ item.interview_progress|floatformat:-1 }}% concluído{% endif %}</p>{% endif %}
-          {% if item.status_help == 'Material bloqueado; exige nova validação explícita.' %}<p class="notice" role="status">As evidências mudaram. A publicação exige nova validação explícita antes de continuar.</p>{% endif %}
-          {% if item.medical_workspace_url %}<a class="btn primary" href="{{ item.medical_workspace_url }}">Abrir workspace clínico →</a>{% elif item.pilot_publication_url %}<a class="btn primary" href="{{ item.pilot_publication_url }}">Revisão e publicação →</a>{% elif item.can_open %}<a class="btn primary" href="{{ item.detail_url }}">Abrir pré-consulta →</a>{% elif item.publish_execution_id %}<form method="post" action="{% url 'preconsultas:publish' item.slug %}">{% csrf_token %}<input type="hidden" name="execution_id" value="{{ item.publish_execution_id }}"><button class="btn primary" type="submit">Publicar síntese simulada</button></form>{% else %}<p class="muted">Conteúdo clínico indisponível até o aceite do paciente.</p>{% endif %}
-        </article>
-      {% empty %}<p class="box">{% if empty_state == 'search' %}Nenhum paciente encontrado.{% else %}Nenhuma consulta nesta data ou clínica.{% endif %}</p>{% endfor %}
-      </div>
-    </section>
-    <p class="foot muted">Conteúdo clínico disponível somente para o médico autorizado. O P9 não publica nem libera o conteúdo automaticamente.</p>
-  </main>
-</div>
-</body></html>
+<main class="in" aria-label="AGENDA MÉDICA">
+ <section class="sky hello"><svg aria-hidden="true" class="art" preserveAspectRatio="none" viewBox="0 0 1300 250">
+<defs><linearGradient id="haze"><stop stop-color="#e7f0db"></stop><stop offset=".33" stop-color="#eaf0da"></stop><stop offset=".66" stop-color="#ecf0d900"></stop></linearGradient><linearGradient id="sun" x2="0" y2="1"><stop stop-color="#ffffea"></stop><stop offset="1" stop-color="#ffe2a4"></stop></linearGradient>
+<filter id="grain"><feTurbulence baseFrequency=".63" numOctaves="3" stitchtiles="stitch" type="fractalNoise"></feTurbulence></filter></defs>
+<circle cx="1000" cy="119" fill="url(#sun)" r="78"></circle>
+<path d="M560 205Q740 157 808 161T932 148Q997 110 1053 128T1190 117L1300 95V250H560Z" fill="#e2b88b"></path>
+<path d="M420 250Q643 100 789 141Q827 144 910 172T1110 155L1300 83V250Z" fill="#a4b89a"></path>
+<path d="M760 237Q937 163 1005 168C1100 170 1205 69 1300 59V250H760Z" fill="#719986"></path>
+<path d="M370 250C616 137 718 172 830 202Q998 250 1130 182L1300 114V250Z" fill="#477b67"></path>
+<path d="M720 250Q854 212 971 213C1130 208 1165 120 1300 113V250Z" fill="#195947"></path>
+<path d="M979 250Q1141 211 1300 145V250Z" fill="#103e31"></path>
+<path d="M1060 237l-7 1 4 -9 -2 1 5 -12 -3 2 5 -11 5 11 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1066.3 234.9l-7 1 4 -9 -2 1 5 -12 -3 2 5 -17.83 5 17.83 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1072.6 232.8l-7 1 4 -9 -2 1 5 -12 -3 2 5 -24.66 5 24.66 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1078.9 230.7l-7 1 4 -9 -2 1 5 -12 -3 2 5 -31.49 5 31.49 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1085.2 228.6l-7 1 4 -9 -2 1 5 -12 -3 2 5 -38.32 5 38.32 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1091.5 226.5l-7 1 4 -9 -2 1 5 -12 -3 2 5 -20.15 5 20.15 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1097.8 224.4l-7 1 4 -9 -2 1 5 -12 -3 2 5 -26.98 5 26.98 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1104.1 222.3l-7 1 4 -9 -2 1 5 -12 -3 2 5 -33.81 5 33.81 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1110.4 220.2l-7 1 4 -9 -2 1 5 -12 -3 2 5 -40.64 5 40.64 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1116.7 218.1l-7 1 4 -9 -2 1 5 -12 -3 2 5 -22.47 5 22.47 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1123 216l-7 1 4 -9 -2 1 5 -12 -3 2 5 -29.299999999999997 5 29.299999999999997 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1129.3 213.9l-7 1 4 -9 -2 1 5 -12 -3 2 5 -36.129999999999995 5 36.129999999999995 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1135.6 211.8l-7 1 4 -9 -2 1 5 -12 -3 2 5 -42.96 5 42.96 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1141.9 209.7l-7 1 4 -9 -2 1 5 -12 -3 2 5 -24.79 5 24.79 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1148.2 207.6l-7 1 4 -9 -2 1 5 -12 -3 2 5 -31.619999999999997 5 31.619999999999997 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1154.5 205.5l-7 1 4 -9 -2 1 5 -12 -3 2 5 -38.45 5 38.45 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1160.8 203.4l-7 1 4 -9 -2 1 5 -12 -3 2 5 -45.28 5 45.28 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1167.1 201.3l-7 1 4 -9 -2 1 5 -12 -3 2 5 -27.11 5 27.11 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1173.4 199.2l-7 1 4 -9 -2 1 5 -12 -3 2 5 -33.94 5 33.94 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1179.7 197.1l-7 1 4 -9 -2 1 5 -12 -3 2 5 -40.769999999999996 5 40.769999999999996 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1186 195l-7 1 4 -9 -2 1 5 -12 -3 2 5 -47.599999999999994 5 47.599999999999994 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1192.3 192.9l-7 1 4 -9 -2 1 5 -12 -3 2 5 -29.43 5 29.43 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1198.6 190.8l-7 1 4 -9 -2 1 5 -12 -3 2 5 -36.26 5 36.26 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1204.9 188.7l-7 1 4 -9 -2 1 5 -12 -3 2 5 -43.09 5 43.09 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1211.2 186.6l-7 1 4 -9 -2 1 5 -12 -3 2 5 -49.92 5 49.92 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1217.5 184.5l-7 1 4 -9 -2 1 5 -12 -3 2 5 -31.75 5 31.75 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1223.8 182.4l-7 1 4 -9 -2 1 5 -12 -3 2 5 -38.58 5 38.58 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1230.1 180.3l-7 1 4 -9 -2 1 5 -12 -3 2 5 -45.41 5 45.41 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1236.4 178.2l-7 1 4 -9 -2 1 5 -12 -3 2 5 -52.239999999999995 5 52.239999999999995 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1242.7 176.1l-7 1 4 -9 -2 1 5 -12 -3 2 5 -59.07 5 59.07 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1249 174l-7 1 4 -9 -2 1 5 -12 -3 2 5 -40.9 5 40.9 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1255.3 171.89999999999998l-7 1 4 -9 -2 1 5 -12 -3 2 5 -47.730000000000004 5 47.730000000000004 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1261.6 169.8l-7 1 4 -9 -2 1 5 -12 -3 2 5 -54.56 5 54.56 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1267.9 167.7l-7 1 4 -9 -2 1 5 -12 -3 2 5 -61.39 5 61.39 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1274.2 165.6l-7 1 4 -9 -2 1 5 -12 -3 2 5 -43.22 5 43.22 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1280.5 163.5l-7 1 4 -9 -2 1 5 -12 -3 2 5 -50.05 5 50.05 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1286.8 161.39999999999998l-7 1 4 -9 -2 1 5 -12 -3 2 5 -56.879999999999995 5 56.879999999999995 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1293.1 159.3l-7 1 4 -9 -2 1 5 -12 -3 2 5 -63.709999999999994 5 63.709999999999994 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1299.4 157.2l-7 1 4 -9 -2 1 5 -12 -3 2 5 -45.54 5 45.54 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1305.7 155.1l-7 1 4 -9 -2 1 5 -12 -3 2 5 -52.37 5 52.37 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1312 153l-7 1 4 -9 -2 1 5 -12 -3 2 5 -59.199999999999996 5 59.199999999999996 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1318.3 150.89999999999998l-7 1 4 -9 -2 1 5 -12 -3 2 5 -66.03 5 66.03 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path><path d="M1324.6 148.8l-7 1 4 -9 -2 1 5 -12 -3 2 5 -47.86 5 47.86 -2 -1 6 13 -3 -2 6 10Z" fill="#103e31"></path>
+<path d="M0 0H1170V250H0Z" fill="url(#haze)"></path>
+<g class="birds" stroke="#315345" stroke-width="2.2"><path d="M813 66q9 0 14 7q4 -10 17 -12M862 43q8 0 11 6q3 -7 12 -8M872 85q7 0 10 5q2 -6 9 -7"></path></g>
+<rect filter="url(#grain)" height="100%" opacity=".15" style="mix-blend-mode:multiply" width="100%"></rect></svg><div class="caps row">{{ selected_date|date:"l, d \d\e F"|upper }}</div>
+ <h1>{{ greeting }}, {{ doctor.name|cut:"Dra. "|cut:"Dr. "|truncatewords:1|cut:" …" }}.</h1>
+ <p>Você tem <strong>{{ appointments|length }} atendimento{{ appointments|length|pluralize }}</strong> na agenda selecionada.</p></section>
+ <div class="layout"><section class="day"><div class="line"><h2>Agenda</h2><span class="sr-only" id="day-title">Consultas do dia</span>
+ <div class="date"><a class="square" aria-label="Dia anterior" href="?data={{ previous_date|date:'Y-m-d' }}&amp;clinica={{ selected_clinic|urlencode }}&amp;q={{ query|urlencode }}"><svg aria-hidden="true" viewBox="0 0 24 24">
+<path d="m15 18-6-6 6-6"></path>
+</svg></a>
+ <input form="search" name="data" type="date" aria-label="Data" value="{{ selected_date|date:'Y-m-d' }}" onchange="this.form.requestSubmit()">
+ <a class="square" aria-label="Próximo dia" href="?data={{ next_date|date:'Y-m-d' }}&amp;clinica={{ selected_clinic|urlencode }}&amp;q={{ query|urlencode }}"><svg aria-hidden="true" viewBox="0 0 24 24">
+<path d="m9 18 6-6-6-6"></path>
+</svg></a></div></div>
+ <nav class="tabs"><button class="on" data-group="all">Todos <span>{{ appointments|length }}</span></button><button data-group="ready">Para revisar <span></span></button><button data-group="ongoing">Em andamento <span></span></button></nav>
+ {% for item in appointments %}
+ {% if item.medical_workspace_url %}<a href="{{ item.medical_workspace_url }}" class="slot"{% else %}<div class="slot"{% endif %} data-case="{{ item.pk }}" data-ready="{{ item.can_open|yesno:'1,0' }}" data-ongoing="{% if item.interview_current_stage or item.status == 'in_progress' %}1{% else %}0{% endif %}" style="--i:{{ forloop.counter0 }}">
+ <time>{{ item.display_scheduled_for|time:"H:i" }}</time><span class="initial" style="--av:{% cycle '#ede4ca' '#dcece3' '#e3eafa' '#f0e6f3' %}">{{ item.patient.name|first }}</span>
+ <span class="grow"><b>{{ item.patient.name }}</b><small>{{ item.appointment_type }} · {{ item.clinic.name }}</small>
+ {% if item.interview_state_label %}<small class="interview-progress"><strong>{{ item.interview_state_label }}</strong>{% if item.interview_current_stage %} · Etapa atual {{ item.interview_current_stage }}{% endif %}{% if item.interview_completed_stages %} · {{ item.interview_completed_stages }} de 8 concluídas{% endif %}{% if item.interview_progress %} · {{ item.interview_progress|floatformat:-1 }}% concluído{% endif %}</small>{% endif %}
+ {% if item.status_help == 'Material bloqueado; exige nova validação explícita.' %}<small>As evidências mudaram. A publicação exige nova validação explícita antes de continuar.</small>{% endif %}</span>
+ <span class="badge {% if item.can_open %}forest{% elif item.interview_current_stage %}blue{% else %}gold{% endif %}">{{ item.get_status_display }}</span>
+ {% if item.medical_workspace_url %}<span class="end"><svg aria-hidden="true" viewBox="0 0 24 24">
+<path d="m9 18 6-6-6-6"></path>
+</svg></span></a>{% else %}</div>
+ {% if item.pilot_publication_url %}<a class="go" href="{{ item.pilot_publication_url }}">Revisão e publicação →</a>{% elif item.publish_execution_id %}<form method="post" action="{% url 'preconsultas:publish' item.slug %}">{% csrf_token %}<input type="hidden" name="execution_id" value="{{ item.publish_execution_id }}"><button class="go" type="submit">Publicar síntese simulada</button></form>{% endif %}
+ {% endif %}
+ {% empty %}<p>{% if empty_state == 'search' %}Nenhum paciente encontrado.{% else %}Nenhuma consulta nesta data ou clínica.{% endif %}</p>{% endfor %}
+ <p id="no-match" hidden>Nenhuma consulta neste filtro.</p></section>
+ <div>{% for item in appointments %}{% if item.is_next %}<section class="next in"><svg aria-hidden="true" class="art" preserveAspectRatio="none" viewBox="0 0 340 260"><path d="M150 290Q200 190 365 158" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M159 290Q200 185 365 152" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M168 290Q200 180 365 146" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M177 290Q200 175 365 140" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M186 290Q200 170 365 134" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M195 290Q200 165 365 128" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M204 290Q200 160 365 122" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M213 290Q200 155 365 116" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M222 290Q200 150 365 110" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M231 290Q200 145 365 104" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M240 290Q200 140 365 98" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M249 290Q200 135 365 92" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M258 290Q200 130 365 86" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M267 290Q200 125 365 80" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M276 290Q200 120 365 74" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M285 290Q200 115 365 68" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M294 290Q200 110 365 62" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M303 290Q200 105 365 56" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M312 290Q200 100 365 50" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M321 290Q200 95 365 44" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M330 290Q200 90 365 38" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M339 290Q200 85 365 32" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M348 290Q200 80 365 26" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M357 290Q200 75 365 20" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M366 290Q200 70 365 14" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M375 290Q200 65 365 8" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M384 290Q200 60 365 2" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M393 290Q200 55 365 -4" opacity=".24" stroke="#ace89b" stroke-width=".8"></path><path d="M402 290Q200 50 365 -10" opacity=".24" stroke="#ace89b" stroke-width=".8"></path></svg><div><div class="caps">Próximo atendimento · {{ item.display_scheduled_for|time:"H:i" }}</div><h2>{{ item.patient.name }}</h2><p>{{ item.appointment_type }}</p></div>
+ {% if item.medical_workspace_url %}<a href="{{ item.medical_workspace_url }}">Abrir workspace clínico →</a>{% else %}<p>{{ item.get_status_display }}</p>{% endif %}</section>{% endif %}{% endfor %}
+ <section class="attention"><h3>Para conferir</h3>{% for item in appointments %}{% if item.medical_workspace_url and not item.is_next %}<a href="{{ item.medical_workspace_url }}"><span class="tile forest"><svg aria-hidden="true" viewBox="0 0 24 24">
+<circle cx="12" cy="12" r="10"></circle>
+<line x1="12" x2="12" y1="8" y2="12"></line>
+<line x1="12" x2="12.01" y1="16" y2="16"></line>
+</svg></span><span class="grow">{{ item.patient.name }}<small>Abrir workspace clínico</small></span><svg aria-hidden="true" viewBox="0 0 24 24">
+<path d="m9 18 6-6-6-6"></path>
+</svg></a>{% endif %}{% endfor %}</section></div>
+ </div></main></div></div>
+<script>
+const slots = Array.from(document.querySelectorAll('[data-case]'));
+for (const tab of document.querySelectorAll('[data-group]')) {
+ const group = tab.dataset.group;
+ const matches = slots.filter(row => group === 'all' || row.dataset[group] === '1');
+ tab.querySelector('span').textContent = matches.length;
+ tab.onclick = () => {
+  document.querySelector('.tabs .on').classList.remove('on');
+  tab.classList.add('on');
+  for (const row of slots) row.hidden = !matches.includes(row);
+  document.getElementById('no-match').hidden = matches.length || !slots.length;
+ };
+}
+if (!document.querySelector('.attention a')) document.querySelector('.attention').hidden = true;
+</script></body></html>

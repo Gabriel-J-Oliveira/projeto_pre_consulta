@@ -1,8 +1,54 @@
-/* Ajustes responsivos para os dados reais injetados no protótipo Astra. */
-@media (max-width: 800px) {
-  #header-clinic { display: none !important; }
-  .stats { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible !important; }
-  .stats .metric { flex: initial !important; min-width: 0 !important; width: auto; }
-  .stats .metric:first-child,
-  .stats .metric:last-child { grid-column: span 2; }
+[hidden]{display:none!important}
+.brand,.outline{color:inherit;text-decoration:none}
+main:has(aside[hidden]),.planning main:has(aside[hidden]){grid-template-columns:minmax(0,1fr)}
+.pick>svg:last-of-type{transform:rotate(90deg)}
+.aurora-phone-control{display:grid;grid-template-columns:96px 1fr;gap:8px;align-items:center}
+.aurora-phone-control>*{min-width:0;margin:0!important}
+.aurora-phone-error,.modal-error,.identity-error{color:#a43226;font-size:13px}
+#registration .reg-foot{display:flex;justify-content:space-between;align-items:center;padding:16px 24px}
+#registration .reg-foot button{margin:0;width:auto}
+#registration .tabs{margin-bottom:18px}
+#newVisit .nv-side{align-self:start;position:sticky;top:0;min-height:min(620px,75vh)}
+#newVisit .nv-result span{min-width:0}
+#newVisit .nv-result small{display:block}
+#newVisit .nv-result{justify-content:flex-start;text-align:left}
+#newVisit .nv-results{max-height:155px;overflow:auto}
+#newVisit .nv-banner{padding-top:16px}
+#newVisit .nv-pair label{min-width:0}
+#newVisit .nv-pair select{width:100%}
+#newVisit .ticket-info strong{overflow-wrap:anywhere}
+#newVisit .nv-body label{margin-block:8px}
+.month-grid.week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.month-grid.week button{min-width:0;display:flex;flex-direction:column;gap:2px}
+.month-grid.week button small{font-size:10px}
+.band .vacant{width:100%;opacity:0}
+.band .vacant:hover,.band .vacant:focus{opacity:1}
+.eventline{display:flex;gap:12px;justify-content:space-between;padding:14px 0;align-items:center;border-bottom:1px solid var(--l)}
+.eventline small{display:block}
+.eventline time{font-size:12px;color:var(--m);text-align:right}
+.identity-operations{margin-block:18px;padding:22px}
+.identity-operations article,.identity-step,.identity-operations form{padding:16px;border-radius:14px;background:#f6f8f3;margin-top:12px}
+.identity-operations form{display:grid;gap:12px;max-width:680px}
+.identity-operations input:not([type=checkbox]),.identity-operations textarea{border:1px solid var(--l);padding:10px;border-radius:10px;width:100%}
+.identity-operations button{margin-top:10px}
+.identity-operations code,.identity-operations p{overflow-wrap:anywhere}
+.dir-list b,.dir-id h2,.dir-name,.eventline b,.op-facts div{overflow-wrap:anywhere}
+.dir-panel .dir-actions{flex-wrap:wrap}
+#live-form fieldset{border:1px solid var(--l);border-radius:12px}
+#live-form input[type=radio],#live-form input[type=checkbox]{width:auto;min-height:auto}
+@media(max-width:920px){
+ #newVisit .nv-side{position:static;min-height:0}
+ body:not(.directory) main aside.card:not(.show){display:none}
+ main aside.card.show{display:block}
+ .logout button{padding:6px}
+ .user{display:none}
+ .stats{overflow:auto}
+ .month-grid.week button{padding:4px}
+ .month-grid.week button small{display:none}
+ .dir-actions .grow{display:none}
+}
+@media(max-width:920px){
+ .op-head{position:relative}
+ .dir-id{flex-wrap:wrap}
+ .dir-id .grow{min-width:170px}
 }

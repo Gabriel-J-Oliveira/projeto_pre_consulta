@@ -263,7 +263,7 @@ def api_appointments(request):
 @_safe_response
 def api_patients(request):
     clinics = service.allowed_clinics(request.user)
-    scope = Q_consultation_clinics(clinics)
+    scope = Q_consultation_clinics(clinics) | Q(clinic_links__clinic__in=clinics)
     clinic_id = request.GET.get("clinic", "")
     if clinic_id:
         if not str(clinic_id).isdigit() or not clinics.filter(pk=clinic_id).exists():
@@ -279,6 +279,16 @@ def api_patients(request):
     filter_value = request.GET.get("filter", "all")
     if filter_value == "without_appointments":
         queryset = queryset.filter(appointments_count=0)
+    elif filter_value == "duplicates":
+        # Compare only identities in the authorized directory, before pagination.
+        seen, duplicates = {}, set()
+        for pk, name, phone in queryset.values_list("pk", "name", "phone").iterator():
+            key = service.normalize_name(name), service.phone_identity(phone)
+            if all(key):
+                if key in seen:
+                    duplicates.update((pk, seen[key]))
+                seen[key] = pk
+        queryset = queryset.filter(pk__in=duplicates)
     patients = list(queryset[:101])
     if len(patients) > 100:
         patients = patients[:100]
