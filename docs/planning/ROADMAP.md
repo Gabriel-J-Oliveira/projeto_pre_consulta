@@ -2915,3 +2915,4 @@ Próximo passo: conferir a CI deste HEAD e homologar sem disparo real.
 Ajuste médico adicional na mesma PR: leitura rápida, foco e proveniência por
 campo. Verificados em Chromium o candidato, publicação, correção e histórico
 fictícios. CI PostgreSQL/Redis aprovada em 1444771, repetir no HEAD final.
+O E2E de 2ca06b0 detectou a perda do rótulo de resumo preliminar após P9. Restaurado até a publicação explícita e coberto por regressão local.

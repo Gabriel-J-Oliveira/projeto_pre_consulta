@@ -107,6 +107,7 @@ class MedicalWorkspaceTests(DemoActors, TestCase):
         self.respond("Confirmo o encerramento.", recap_version=self.current.recap_version)
         response = self.client.get(self.url())
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Resumo preliminar")
         self.assertContains(response, "O P9 não publica nem libera o conteúdo automaticamente")
         self.assertContains(response, reverse("preconsultas:pilot_publication", args=[self.current.session_id]))
         self.assertEqual(PilotPublicationCandidate.objects.count(), 0)
