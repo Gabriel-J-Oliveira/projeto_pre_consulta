@@ -63,3 +63,26 @@
   window.addEventListener("hashchange", activate);
   activate();
 })();
+(() => {
+  const split = document.querySelector(".workspace .split");
+  if (!split) return;
+  for (const btn of split.querySelectorAll("[data-toggle-view]")) {
+    btn.onclick = () => {
+      btn.setAttribute("aria-pressed", String(split.classList.toggle(btn.dataset.toggleView)));
+    };
+  }
+  const all = split.querySelector("[data-all-sources]");
+  const sources = [...split.querySelectorAll(".motive details, .source")];
+  all.hidden = !sources.length;
+  all.onclick = () => {
+    const open = sources.some(el => !el.open);
+    sources.forEach(el => el.open = open);
+  };
+  for (const el of sources) el.ontoggle = () => {
+    all.textContent = sources.every(item => item.open) ? "Ocultar fontes" : "Ver fontes";
+  };
+  for (const btn of split.querySelectorAll("[data-source]")) btn.onclick = () => {
+    const source = btn.closest(".visit").querySelector(".source");
+    source.open = !source.open;
+  };
+})();

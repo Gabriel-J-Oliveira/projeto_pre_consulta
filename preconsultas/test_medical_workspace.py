@@ -38,6 +38,17 @@ class MedicalWorkspaceTests(DemoActors, TestCase):
         self.assertContains(response, "Campos estruturados a partir das respostas e documentos")
         self.assertEqual(PilotPublicationCandidate.objects.count(), 0)
 
+    def test_facts_link_to_their_own_committed_response(self):
+        self.solve()
+        self.solve()
+        response = self.client.get(self.url())
+        facts = response.context["structured_facts"]
+        self.assertEqual({fact["question_id"] for fact in facts}, {"P1", "P2"})
+        for fact in facts:
+            self.assertEqual(fact["source_text"], FIXTURE_ANSWERS[fact["question_id"]][0])
+            self.assertIsNotNone(fact["source_at"])
+        self.assertContains(response, "Ver fonte")
+
     def test_unasked_future_questions_are_not_presented_as_missing_answers(self):
         self.solve()  # P1 is answered; P2-P9 have not been asked yet.
         workspace = medical_workspace.consultation_workspace(self.case.slug, actor=self.doctor_user)

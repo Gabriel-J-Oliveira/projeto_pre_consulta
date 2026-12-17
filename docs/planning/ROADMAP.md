@@ -2911,3 +2911,7 @@ local autenticado em 1440 e 390 px, banco fictício e convite interceptado.
 Regressão local de 552 testes (24 ignorados). Sem mudança de domínio, migração
 ou configuração. README, arquitetura e deploy mantêm os procedimentos atuais.
 Próximo passo: conferir a CI deste HEAD e homologar sem disparo real.
+
+Ajuste médico adicional na mesma PR: leitura rápida, foco e proveniência por
+campo. Verificados em Chromium o candidato, publicação, correção e histórico
+fictícios. CI PostgreSQL/Redis aprovada em 1444771, repetir no HEAD final.

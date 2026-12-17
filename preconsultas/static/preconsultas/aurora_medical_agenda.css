@@ -119,3 +119,4 @@ header input,header select{max-width:125px}
 }
 header .brand{display:inline-flex;align-items:center;white-space:nowrap}
 header .finder input{background:transparent;border:0;margin:0;padding:0}
+header form.finder{display:flex;align-items:center;gap:4px}header .finder button{padding:4px}
