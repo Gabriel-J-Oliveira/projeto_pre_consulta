@@ -1733,3 +1733,37 @@ recrie apenas o worker. A migração 0026 adiciona uma coluna booleana com
 default falso no banco, compatível com a versão anterior. A atualização
 requer web e worker, porque o webhook grava a comprovação que o worker lê.
 Fixe a configuração de imagem web e preserve o override do portal Aurora.
+
+## 29. Consolidação Astra Aurora — release `aurora-astra-31a068d`
+
+Em 17/12/2026, o commit funcional `31a068d2148f1a4285f0bc0b01031a565f87cf68`
+foi instalado em release isolado `/opt/preconsulta/releases/aurora-astra-31a068d`,
+com imagem `preconsulta-e2-app:aurora-astra-31a068d`
+(`sha256:c9bdbb0da22abe71ef2e8d53c1e7a886acb0ea2f0b3579a690147305a9f3bad3`).
+A release foi criada de um `git archive`; o checkout `/opt/preconsulta`, que já
+continha alterações locais, não foi alterado. Os overlays privados existentes
+foram copiados sem editar `.env.e2.local`, chaves, webhook ou configuração da IA.
+
+Antes da migração foi criado backup PostgreSQL restrito a root em
+`/opt/preconsulta/.local/backups/pre-0028-31a068d.sql.gz` (modo 0600; SHA-256
+`cd747b9239205907c8b5a92024fc8e1f070f7382c9a87ddb8d03a7e432a2e44d`). O plano
+remoto mostrava somente `0028_consultation_reception_priority_and_more`, aplicado
+com sucesso. É aditivo: acrescenta prioridade operacional e duas categorias de
+atividade; sem backfill ou remoção de dados.
+
+Somente `web` foi recriado com `--no-deps`. Worker, worker documental, Evolution
+E4, PostgreSQL, Redis, bancos e volumes permaneceram nos mesmos containers.
+Checks, `makemigrations --check --dry-run`, login HTTP e assets JS/CSS responderam
+corretamente; `/aurora/` redireciona para login quando anônimo. As contagens antes
+e depois foram 11 pacientes, 16 consultas, 5 entrevistas, 2 documentos e 4 usuários.
+Nenhuma mensagem WhatsApp foi enviada. O workspace médico permanece protegido por
+login, médico atribuído e clínica vinculada.
+
+O código e a migration estão em homologação pelo túnel local
+`http://127.0.0.1:18000/aurora/`; é necessário autenticar com uma conta de recepção
+ou médico já autorizada. A CI PostgreSQL 17/Redis da PR #33 passou (run
+`50068040583`). A captura final autenticada desktop/mobile não foi possível nesta
+sessão; Playwright não está instalado no Windows e o helper do Edge falhou. A
+homologação deve continuar em avaliação visual manual antes de retirar a PR #33 do
+draft. A imagem anterior foi reconstruída em tag de rollback isolado
+`preconsulta-e2-app:rollback-a1-a3-d67a07f`; nenhum container foi revertido.

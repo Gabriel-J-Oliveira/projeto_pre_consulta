@@ -2855,7 +2855,7 @@ existente, mas ainda requer validação visual contra cada artefato Astra aprova
 esta implantação não declara fidelidade pixel a pixel nem substituição integral
 de cada protótipo original. A URL no túnel local é `http://127.0.0.1:18000/aurora/`.
 
-## 52. Consolidação Astra Aurora — PR #33 draft, homologação pendente (17/12/2026)
+## 52. Consolidação Astra Aurora — PR #33 draft, release em homologação (17/12/2026)
 
 Trabalho na branch existente `codex/aurora-astra-reception`, baseada no HEAD
 `d3a22f88149733dc92faf0aa3a41e026f4ad69d9` (A1–A3/I6.6). Nenhuma branch ou
@@ -2870,30 +2870,37 @@ Validação local em banco de testes SQLite: `manage.py check` sem problemas;
 `makemigrations --check --dry-run` sem alterações de modelo pendentes; suíte
 Django: **551 testes aprovados, 24 ignorados** por exigirem PostgreSQL; quatro
 testes do componente de telefone passaram; `node --check` passou nos quatro
-scripts alterados; `git diff --check` passou. O plano de migrações no banco local
-mostra 0028 pendente; nenhum `migrate` foi executado nele ou em homologação. A
-migração cria o campo de prioridade e amplia escolhas de atividade, sem operação
-destrutiva. A CI PostgreSQL 17/Redis do commit `7b4e20a254f0da36bc4fcfea7bbeba1386589386`
-passou no run `50067076001` (2m45s).
+scripts alterados; `git diff --check` passou. A CI PostgreSQL 17/Redis passou nos
+commits `7b4e20a254f0da36bc4fcfea7bbeba1386589386` (run `50067076001`) e
+`31a068d2148f1a4285f0bc0b01031a565f87cf68` (run `50068040583`).
 
 Validação funcional de navegador anterior usou contas e banco SQLite temporários
 com dados fictícios: recepção abriu Central, agenda, diretório/perfil, edição e
 novo agendamento; uma entrada telefônica incompleta bloqueou salvamento. Médico
 abriu agenda e workspace; sem consentimento, o workspace exibiu estado seguro sem
 conteúdo clínico. Nenhum formulário foi salvo e nenhuma mensagem foi enviada.
-Playwright não está disponível neste Windows. A captura visual final do Edge
-falhou duas vezes no helper de acessibilidade; o layout mobile e a comparação
-final com cada artefato Astra ainda exigem revisão visual. Não declarar fidelidade
-pixel a pixel antes dessa comparação.
+Playwright não está instalado neste Windows. A captura final desktop/mobile do
+Edge falhou no helper de acessibilidade; a revisão visual autenticada do release
+remoto ainda está pendente. Não declarar fidelidade pixel a pixel antes dessa
+comparação.
 
-O commit `7b4e20a254f0da36bc4fcfea7bbeba1386589386` foi publicado em
-`codex/aurora-astra-reception`; PR #33 está aberta como draft sobre
-`codex/i66-groq-auto`: https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/33.
-A VM e a porta 8000 não foram alteradas. Nesta tentativa de acesso interno, SSH
-ao app (192.168.106.112:22), web (18000) e SSH ao Proxmox (192.168.106.201:22)
-não responderam; `ssh -G` não mostrou ProxyJump ou túnel configurado. Assim, não
-foi possível implantar ou validar a aplicação remota. `docs/deploy.md` foi
-revisado e não exige mudança operacional. Próximo passo: concluir comparação
-visual desktop/mobile e restabelecer acesso SSH interno; depois seguir o release
-isolado, conferir o plano remoto e aplicar 0028 somente após revisão. Nenhum
-WhatsApp foi enviado e a IA não foi habilitada por esta integração.
+A PR #33 está aberta como draft sobre `codex/i66-groq-auto`:
+https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/33.
+A validação remota confirmou SSH interno após a VPN ser desligada. O commit
+funcional `31a068d2148f1a4285f0bc0b01031a565f87cf68` está em release isolado
+`/opt/preconsulta/releases/aurora-astra-31a068d`; imagem
+`preconsulta-e2-app:aurora-astra-31a068d` (`sha256:c9bdbb0da22abe71ef2e8d53c1e7a886acb0ea2f0b3579a690147305a9f3bad3`).
+O checkout sujo `/opt/preconsulta` permaneceu intacto. Backup PostgreSQL restrito
+a root foi verificado antes da migration aditiva 0028, aplicada com sucesso.
+Somente o container `web` foi recriado; worker, worker documental, Evolution,
+PostgreSQL, Redis e volumes mantiveram os IDs. Checks Django, drift de migrations,
+login e assets passaram. `/aurora/` redireciona para login se anônimo. Contagens
+antes/depois: 11 pacientes, 16 consultas, 5 entrevistas, 2 documentos e 4 usuários.
+A configuração existente de IA não foi alterada e nenhuma mensagem WhatsApp foi
+enviada. O túnel está ativo em `http://127.0.0.1:18000/aurora/`.
+
+`docs/deploy.md` registra release, backup, migration, checks e rollback. Próximo
+passo: validar no navegador remoto com contas de recepção e médico autorizadas em
+desktop/mobile, corrigir eventuais defeitos objetivos e só então retirar a PR do
+draft. Não houve merge; a validação visual final ainda limita a conclusão da
+homologação.
