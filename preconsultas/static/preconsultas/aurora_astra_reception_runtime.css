@@ -1,0 +1,8 @@
+/* Ajustes responsivos para os dados reais injetados no protótipo Astra. */
+@media (max-width: 800px) {
+  #header-clinic { display: none !important; }
+  .stats { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible !important; }
+  .stats .metric { flex: initial !important; min-width: 0 !important; width: auto; }
+  .stats .metric:first-child,
+  .stats .metric:last-child { grid-column: span 2; }
+}

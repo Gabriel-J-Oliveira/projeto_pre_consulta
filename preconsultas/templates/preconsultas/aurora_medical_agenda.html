@@ -1,0 +1,55 @@
+{% load static %}
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Minha agenda · Lume Saúde</title>
+  <link rel="icon" href="{% static 'preconsultas/favicon.svg' %}" type="image/svg+xml">
+  <link rel="stylesheet" href="{% static 'preconsultas/aurora_medical_agenda.css' %}?v=20261217-a1">
+</head>
+<body>
+<header>
+  <a class="logo" href="{% url 'preconsultas:dashboard' %}" aria-label="Lume Saúde · agenda médica"><i aria-hidden="true">✳</i>Lume<span>saúde</span></a>
+  <div class="grow"></div><div class="row muted">{{ doctor.name }} <span class="wide">· Agenda médica</span></div>
+  <form method="post" action="{% url 'accounts:logout' %}" class="row">{% csrf_token %}<button class="btn" type="submit">Sair</button></form>
+</header>
+<div class="shell agenda">
+  <aside aria-label="Agenda do dia">
+    <div class="pad">
+      <div class="heading"><h2>Minha agenda</h2><a class="btn text" href="{% url 'preconsultas:dashboard' %}">Hoje</a></div>
+      <div class="line"><strong>{{ selected_date|date:"F Y"|capfirst }}</strong><div class="row">
+        <a class="btn square" aria-label="Dia anterior" href="?data={{ previous_date|date:'Y-m-d' }}&clinica={{ selected_clinic|urlencode }}&q={{ query|urlencode }}">‹</a>
+        <a class="btn square" aria-label="Próximo dia" href="?data={{ next_date|date:'Y-m-d' }}&clinica={{ selected_clinic|urlencode }}&q={{ query|urlencode }}">›</a>
+      </div></div>
+      <form method="get" class="field row"><input type="hidden" name="data" value="{{ selected_date|date:'Y-m-d' }}"><input type="hidden" name="clinica" value="{{ selected_clinic }}"><label class="sr-only" for="agenda-search">Buscar paciente</label><input id="agenda-search" type="search" name="q" value="{{ query }}" placeholder="Buscar paciente"></form>
+      <div class="heading" style="margin:22px 0 5px"><span class="tiny">{{ selected_date|date:"l"|upper }}</span><small>{{ appointments|length }} consulta(s)</small></div>
+    </div>
+    <div id="slots">
+      {% for item in appointments %}
+        {% if item.medical_workspace_url %}<a class="slot{% if item.is_next %} active{% endif %}" href="{{ item.medical_workspace_url }}">{% else %}<div class="slot">{% endif %}
+          <time>{{ item.display_scheduled_for|time:"H:i" }}</time><span class="avatar">{{ item.patient.name|slice:":1"|upper }}</span><span class="grow"><b>{{ item.patient.name }}</b><small>{{ item.clinic.name }}</small></span><span class="badge {{ item.status_css }}">{{ item.get_status_display }}</span>
+        {% if item.medical_workspace_url %}</a>{% else %}</div>{% endif %}
+      {% empty %}<p class="box">{% if empty_state == 'search' %}Nenhum paciente encontrado.{% else %}Nenhuma consulta nesta data.{% endif %}</p>{% endfor %}
+    </div>
+  </aside>
+  <main>
+    <section class="hero"><span class="tiny">LUME SAÚDE · AGENDA MÉDICA</span><h1>{{ greeting }}, {{ doctor.name|cut:"Dra. "|cut:"Dr. " }}.</h1><p>{{ selected_date|date:"l, d \d\e F"|capfirst }} · {{ indicators.total }} atendimento(s) no dia.</p></section>
+    <section class="card" aria-labelledby="day-title">
+      <div class="heading"><div><span class="tiny">{{ selected_date|date:"d/m/Y" }}</span><h2 id="day-title">Consultas do dia</h2></div><form method="get" class="row"><input type="hidden" name="data" value="{{ selected_date|date:'Y-m-d' }}"><label class="sr-only" for="clinic-select">Clínica</label><select id="clinic-select" name="clinica" onchange="this.form.submit()"><option value="">Todas as clínicas</option>{% for clinic in clinics %}<option value="{{ clinic.id }}" {% if selected_clinic == clinic.id|stringformat:'s' %}selected{% endif %}>{{ clinic.name }}</option>{% endfor %}</select></form></div>
+      <div class="row tools" aria-label="Indicadores do dia"><span class="badge green">{{ indicators.ready }} prontas para abrir</span><span class="badge blue">{{ indicators.progress }} em andamento</span><span class="muted">{{ indicators.total }} no total</span></div>
+      <div class="stack">
+      {% for item in appointments %}
+        <article class="box">
+          <div class="line"><div class="row"><time class="tiny">{{ item.display_scheduled_for|time:"H:i" }}</time><span class="avatar">{{ item.patient.name|slice:":1"|upper }}</span><div><h3>{{ item.patient.name }}</h3><p class="muted">{{ item.appointment_type }} · {{ item.clinic.name }}</p></div></div><span class="badge {{ item.status_css }}">{{ item.get_status_display }}</span></div>
+          <div class="info"><span>{{ item.doctor.name }}</span><span>·</span><span>{{ item.display_scheduled_for|date:"d/m/Y" }}</span></div>
+          {% if item.interview_state_label %}<p class="interview-progress"><strong>{{ item.interview_state_label }}</strong>{% if item.interview_current_stage %} · Etapa atual {{ item.interview_current_stage }}{% endif %}{% if item.interview_completed_stages %} · {{ item.interview_completed_stages }} de 8 concluídas{% endif %}{% if item.interview_progress %} · {{ item.interview_progress|floatformat:-1 }}% concluído{% endif %}</p>{% endif %}
+          {% if item.status_help == 'Material bloqueado; exige nova validação explícita.' %}<p class="notice" role="status">As evidências mudaram. A publicação exige nova validação explícita antes de continuar.</p>{% endif %}
+          {% if item.medical_workspace_url %}<a class="btn primary" href="{{ item.medical_workspace_url }}">Abrir workspace clínico →</a>{% elif item.pilot_publication_url %}<a class="btn primary" href="{{ item.pilot_publication_url }}">Revisão e publicação →</a>{% elif item.can_open %}<a class="btn primary" href="{{ item.detail_url }}">Abrir pré-consulta →</a>{% elif item.publish_execution_id %}<form method="post" action="{% url 'preconsultas:publish' item.slug %}">{% csrf_token %}<input type="hidden" name="execution_id" value="{{ item.publish_execution_id }}"><button class="btn primary" type="submit">Publicar síntese simulada</button></form>{% else %}<p class="muted">Conteúdo clínico indisponível até o aceite do paciente.</p>{% endif %}
+        </article>
+      {% empty %}<p class="box">{% if empty_state == 'search' %}Nenhum paciente encontrado.{% else %}Nenhuma consulta nesta data ou clínica.{% endif %}</p>{% endfor %}
+      </div>
+    </section>
+    <p class="foot muted">Conteúdo clínico disponível somente para o médico autorizado. O P9 não publica nem libera o conteúdo automaticamente.</p>
+  </main>
+</div>
+</body></html>

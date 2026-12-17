@@ -220,7 +220,7 @@ def whatsapp_identity_operations(request):
     """List only the unresolved, non-clinical identity tasks visible to reception."""
     config = EvolutionConfig.load()
     if config is None:
-        return JsonResponse({"status": "disabled"}, status=404)
+        return JsonResponse({"status": "disabled", "events": []})
     now = timezone.now()
     single_operator = whatsapp.single_operator_identity_proof_enabled()
     # Keep the event visible after review/replay so reception can verify the

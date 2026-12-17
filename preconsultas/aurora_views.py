@@ -62,10 +62,29 @@ def aurora_reception(request):
             if _demo_policy_ui_enabled(request.user):
                 return redirect("aurora-ai-demo-contact-policy")
             raise
-    return render(request, "preconsultas/aurora_reception.html", {
+    if request.path.startswith("/recepcao/"):
+        return redirect("aurora-home")
+    return render(request, "preconsultas/aurora_reception_astra.html", {
         "test_automation_enabled": test_automation_enabled(),
+        "test_identity_link_enabled": test_identity_link_enabled(),
         "ai_demo_policy_ui_enabled": _demo_policy_ui_enabled(request.user),
     })
+
+
+@login_required
+@_safe_response
+def legacy_reception_compat(request):
+    """Keep the legacy endpoint authenticated while moving its page to Aurora.
+
+    Existing POST integrations keep their established Django service and
+    validation path. A browser GET is redirected to the official interface.
+    """
+    if request.method == "GET":
+        return aurora_reception(request)
+    if request.method == "POST":
+        from .views import reception_preconsultations
+        return reception_preconsultations(request)
+    return JsonResponse({"error": "method_not_allowed"}, status=405)
 
 
 def _demo_policy_ui_enabled(actor):
@@ -352,6 +371,31 @@ def api_appointment_cancel(request, appointment_id):
         actor=request.user, clinics=service.allowed_clinics(request.user), appointment_id=appointment_id,
     )
     return JsonResponse({"appointment": service.serialize_appointment(appointment)})
+
+
+@login_required
+@require_POST
+@_safe_response
+def api_appointment_priority(request, appointment_id):
+    payload = _payload(request)
+    appointment = service.set_appointment_priority(
+        actor=request.user, clinics=service.allowed_clinics(request.user),
+        appointment_id=appointment_id, enabled=payload.get("enabled"),
+    )
+    return JsonResponse({"appointment": service.serialize_appointment(appointment)})
+
+
+@login_required
+@require_POST
+@_safe_response
+def api_appointment_reminder(request, appointment_id):
+    _payload(request)
+    appointment = service.prepare_appointment_reminder(
+        actor=request.user, clinics=service.allowed_clinics(request.user),
+        appointment_id=appointment_id,
+    )
+    return JsonResponse({"appointment": service.serialize_appointment(appointment),
+                         "status": "prepared_no_message_sent"})
 
 
 @login_required

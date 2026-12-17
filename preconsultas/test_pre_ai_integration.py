@@ -182,7 +182,7 @@ class PreAIIntegrationTests(TransactionTestCase):
         self.assertEqual(SourceItem.objects.get(pk=sources[0]).body, envelope(self.case)["text"])
         self.assertNotIn(envelope(self.case)["text"], repr(list(self.case.operational_events.values())))
         self.client.force_login(self.reception)
-        self.assertNotContains(self.client.get(reverse("recepcao:preconsultations")), envelope(self.case)["text"])
+        self.assertNotContains(self.client.get(reverse("recepcao:aurora_appointments")), envelope(self.case)["text"])
 
     def test_replays_conflicts_equal_content_distinct_ids_and_out_of_order_materialization(self):
         collecting(self.case, self.reception)

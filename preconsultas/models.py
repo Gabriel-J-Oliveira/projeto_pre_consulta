@@ -109,6 +109,7 @@ class Consultation(models.Model):
     appointment_status = models.CharField(
         max_length=16, choices=APPOINTMENT_STATUS_CHOICES, default=APPOINTMENT_SCHEDULED,
     )
+    reception_priority = models.BooleanField(default=False)
     appointment_type = models.CharField(max_length=100, default="Consulta clínica")
     contact_lead_hours = models.PositiveSmallIntegerField(
         default=48,
@@ -339,6 +340,8 @@ class ReceptionActivity(models.Model):
     APPOINTMENT_CREATED = "appointment_created"
     APPOINTMENT_RESCHEDULED = "appointment_rescheduled"
     APPOINTMENT_CANCELLED = "appointment_cancelled"
+    PRIORITY_CHANGED = "priority_changed"
+    REMINDER_PREPARED = "reminder_prepared"
     KIND_CHOICES = [
         (PATIENT_CREATED, "Cadastro criado"),
         (PATIENT_UPDATED, "Cadastro atualizado"),
@@ -346,6 +349,8 @@ class ReceptionActivity(models.Model):
         (APPOINTMENT_CREATED, "Consulta agendada"),
         (APPOINTMENT_RESCHEDULED, "Consulta reagendada"),
         (APPOINTMENT_CANCELLED, "Consulta cancelada"),
+        (PRIORITY_CHANGED, "Prioridade atualizada"),
+        (REMINDER_PREPARED, "Lembrete preparado"),
     ]
     patient = models.ForeignKey(Patient, on_delete=models.PROTECT, related_name="reception_activities")
     consultation = models.ForeignKey(

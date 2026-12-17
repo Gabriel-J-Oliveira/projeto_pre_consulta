@@ -31,5 +31,5 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("medico/", include("preconsultas.urls")),
     path("recepcao/", include("preconsultas.reception_urls")),
-    path("", RedirectView.as_view(pattern_name="preconsultas:demo", permanent=False)),
+    path("", RedirectView.as_view(pattern_name="aurora-home", permanent=False)),
 ]

@@ -248,9 +248,9 @@ class ConsentTests(TestCase):
         self.assert_counts(1, 4, Consultation.STATUS_COMPLETED)
         self.client.force_login(self.actor)
         self.assertEqual(self.client.get(reverse("preconsultas:detail", args=[self.case.slug])).status_code, 403)
-        operational = self.client.get(reverse("recepcao:preconsultations"))
+        operational = self.client.get(reverse("recepcao:aurora_appointments"))
         self.assertEqual(operational.status_code, 200)
-        self.assertNotContains(operational, "summary_items")
+        self.assertNotIn("summary_items", operational.json()["appointments"][0])
         self.assertFalse(admin.site.is_registered(ConsentEvidence))
 
     def test_audit_time_not_shifted_by_demonstrative_schedule(self):

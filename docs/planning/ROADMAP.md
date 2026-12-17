@@ -2854,3 +2854,42 @@ pois não foi feito push nem criada PR. `/aurora/` reaproveita a Central funcion
 existente, mas ainda requer validação visual contra cada artefato Astra aprovado;
 esta implantação não declara fidelidade pixel a pixel nem substituição integral
 de cada protótipo original. A URL no túnel local é `http://127.0.0.1:18000/aurora/`.
+
+## 52. Consolidação Astra Aurora — validação local e PR pendente (17/12/2026)
+
+Trabalho na branch existente `codex/aurora-astra-reception`, baseada no HEAD
+`d3a22f88149733dc92faf0aa3a41e026f4ad69d9` (A1–A3/I6.6). Nenhuma branch ou
+worktree foi substituída. A implementação local direciona `/` à Central `/aurora/`,
+mantém APIs e operações de recepção existentes, acrescenta prioridade operacional
+auditada (migration aditiva 0028), consolida agenda/workspace médicos em templates
+Aurora e preserva os seis protótipos Astra originais e seus bytes. URLs legadas de
+recepção permanecem compatíveis; a agenda médica agora aponta para o workspace
+Aurora tanto no trilho lateral quanto no cartão da consulta pronta. Não há merge.
+
+Validação local em banco de testes SQLite: `manage.py check` sem problemas;
+`makemigrations --check --dry-run` sem alterações de modelo pendentes; suíte
+Django: **551 testes aprovados, 24 ignorados** por exigirem PostgreSQL; quatro
+testes do componente de telefone passaram; `node --check` passou nos quatro
+scripts alterados; `git diff --check` passou. O plano de migrações no banco local
+mostra 0028 pendente; nenhum `migrate` foi executado nele ou em homologação. A
+migração cria o campo de prioridade e amplia escolhas de atividade, sem operação
+destrutiva. O CI PostgreSQL 17/Redis ainda precisa de execução GitHub para validar
+os testes ignorados localmente.
+
+Validação funcional de navegador anterior usou contas e banco SQLite temporários
+com dados fictícios: recepção abriu Central, agenda, diretório/perfil, edição e
+novo agendamento; uma entrada telefônica incompleta bloqueou salvamento. Médico
+abriu agenda e workspace; sem consentimento, o workspace exibiu estado seguro sem
+conteúdo clínico. Nenhum formulário foi salvo e nenhuma mensagem foi enviada.
+Playwright não está disponível neste Windows. A tentativa de nova captura visual
+do Edge falhou no helper de acessibilidade, portanto o layout mobile e as mudanças
+mais recentes de espaçamento ainda precisam de revisão visual final. Não declarar
+fidelidade pixel a pixel a cada arquivo Astra antes dessa comparação.
+
+Não houve commit, push, PR, CI GitHub ou implantação nesta etapa. A VM e a porta
+8000 não foram alteradas; o servidor temporário local é somente de avaliação.
+`docs/deploy.md` foi revisado e não exige procedimento novo até a CI e a decisão de
+homologação. Próximo passo: revisar o diff completo, publicar PR empilhada sobre
+`codex/i66-groq-auto`, obter CI PostgreSQL 17/Redis e concluir a conferência visual
+antes de qualquer atualização do ambiente compartilhado. Não ativar envios WhatsApp
+nem habilitar IA por esta integração.

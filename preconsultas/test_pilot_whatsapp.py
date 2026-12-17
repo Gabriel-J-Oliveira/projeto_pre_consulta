@@ -63,6 +63,13 @@ class PilotWhatsAppTests(DemoActors, TestCase):
             return self.client.post(PATH, payload, content_type="application/json",
                                     headers={"X-Pilot-Webhook-Secret": secret})
 
+    def test_identity_operations_report_disabled_without_polling_error_when_evolution_is_unconfigured(self):
+        self.client.force_login(self.reception_user)
+        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=None):
+            response = self.client.get("/recepcao/api/whatsapp/verificacoes-identidade/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "disabled", "events": []})
+
     def test_invite_and_reply_advance_to_p1_and_preserve_channel_evidence(self):
         whatsapp.drain(self.fake)
         self.fake.send_invite.assert_called_once_with(RECIPIENT, self.invite().reply_code)
@@ -206,7 +213,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
                 rejected_csrf = client.post(post_url, data=json.dumps({"event": event.pk, "confirm": True}),
                                             content_type="application/json")
                 self.assertEqual(rejected_csrf.status_code, 403)
-                csrf = client.get("/recepcao/")
+                csrf = client.get(reverse("aurora-home"))
                 token = client.cookies["csrftoken"].value
                 response = client.post(post_url, data=json.dumps({"event": event.pk, "confirm": True}),
                                        content_type="application/json", HTTP_X_CSRFTOKEN=token)
@@ -599,9 +606,10 @@ class PilotWhatsAppTests(DemoActors, TestCase):
                 "PILOT_WA_TEST_IDENTITY_LINK_ENABLED": "true",
                 "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}, clear=False):
             with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-                page = client.get("/recepcao/")
+                page = client.get(reverse("aurora-home"))
                 self.assertEqual(page.status_code, 200)
-                self.assertContains(page, "Corrigir vínculo e continuar")
+                self.assertContains(page, 'id="wa-test-identity-operations"')
+                self.assertContains(page, "aurora_identity_verification.js")
                 denied = client.post(reverse("recepcao:whatsapp_test_identity_link"), data="{}",
                                      content_type="application/json")
         self.assertEqual(denied.status_code, 403)

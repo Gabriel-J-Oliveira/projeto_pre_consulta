@@ -6,6 +6,12 @@
   let checking = false;
   document.querySelector("[data-refresh-page]")?.addEventListener("click", () => window.location.reload());
   document.querySelector("[data-print-workspace]")?.addEventListener("click", () => window.print());
+  document.querySelector("[data-rail-search]")?.addEventListener("input", (event) => {
+    const query = event.currentTarget.value.toLocaleLowerCase("pt-BR");
+    document.querySelectorAll("[data-rail-name]").forEach((row) => {
+      row.hidden = !row.dataset.railName.includes(query);
+    });
+  });
 
   async function refreshStatus() {
     if (checking || document.visibilityState !== "visible" || !endpoint) return;

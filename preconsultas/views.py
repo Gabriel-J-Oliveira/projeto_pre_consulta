@@ -99,6 +99,7 @@ def _decorate_appointment(consultation, today=None, actor=None):
         consultation.status == Consultation.STATUS_READY
     )
     consultation.publish_execution_id = None
+    consultation.medical_workspace_url = None
     if actor is not None:
         if consultation.can_open:
             try:
@@ -106,6 +107,13 @@ def _decorate_appointment(consultation, today=None, actor=None):
             except PermissionDenied:
                 consultation.can_open = False
                 consultation.status_help = "Material bloqueado; exige nova validação explícita."
+            else:
+                # Ready consultations enter the Astra workspace even when an
+                # interview session has not been created yet. The workspace
+                # shows an operational empty state until clinical consent exists.
+                consultation.medical_workspace_url = reverse(
+                    "preconsultas:medical_workspace", args=[consultation.slug],
+                )
         elif consultation.status == Consultation.STATUS_COMPLETED:
             consultation.publish_execution_id = publication_candidate(consultation.pk, actor=actor)
     consultation.detail_url = (
@@ -113,7 +121,6 @@ def _decorate_appointment(consultation, today=None, actor=None):
         else reverse("preconsultas:detail", args=[consultation.slug])
     )
     consultation.pilot_publication_url = None
-    consultation.medical_workspace_url = None
     consultation.interview_state_label = ""
     consultation.interview_progress = 0
     consultation.interview_current_stage = None
@@ -231,12 +238,14 @@ def dashboard(request):
 
     return render(
         request,
-        "preconsultas/dashboard.html",
+        "preconsultas/aurora_medical_agenda.html",
         {
             "doctor": doctor,
             "greeting": greeting,
             "today": today,
             "selected_date": selected_date,
+            "previous_date": selected_date - timedelta(days=1),
+            "next_date": selected_date + timedelta(days=1),
             "is_today": selected_date == today,
             "query": query,
             "clinics": clinics,
@@ -695,6 +704,17 @@ def medical_workspace(request, slug):
         slug, actor=request.user,
     )["version"]
     session = workspace["session"]
+    consultation = workspace["consultation"]
+    rail_appointments = list(
+        doctor_consultations(request.user)
+        .select_related("patient", "doctor", "clinic")
+        .filter(scheduled_for__date=consultation.scheduled_for.date())
+        .order_by("scheduled_for", "pk")[:40]
+    )
+    for appointment in rail_appointments:
+        appointment.workspace_url = reverse(
+            "preconsultas:medical_workspace", args=[appointment.slug],
+        )
     publication_workspace = None
     correction_items = []
     review_history = []
@@ -749,8 +769,10 @@ def medical_workspace(request, slug):
                     "actor": (event.actor.get_full_name() or event.actor.get_username()) if event.actor_id else "Sistema",
                     "occurred_at": event.occurred_at,
                 })
-    return render(request, "preconsultas/medical_workspace.html", {
+    return render(request, "preconsultas/aurora_medical_workspace.html", {
         **workspace,
+        "rail_appointments": rail_appointments,
+        "rail_date": consultation.scheduled_for.date(),
         "publication_workspace": publication_workspace,
         "correction_items": correction_items,
         "review_history": review_history,
