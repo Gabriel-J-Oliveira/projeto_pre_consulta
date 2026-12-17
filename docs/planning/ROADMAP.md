@@ -2855,7 +2855,7 @@ existente, mas ainda requer validação visual contra cada artefato Astra aprova
 esta implantação não declara fidelidade pixel a pixel nem substituição integral
 de cada protótipo original. A URL no túnel local é `http://127.0.0.1:18000/aurora/`.
 
-## 52. Consolidação Astra Aurora — validação local e PR pendente (17/12/2026)
+## 52. Consolidação Astra Aurora — PR #33 draft, homologação pendente (17/12/2026)
 
 Trabalho na branch existente `codex/aurora-astra-reception`, baseada no HEAD
 `d3a22f88149733dc92faf0aa3a41e026f4ad69d9` (A1–A3/I6.6). Nenhuma branch ou
@@ -2873,23 +2873,27 @@ testes do componente de telefone passaram; `node --check` passou nos quatro
 scripts alterados; `git diff --check` passou. O plano de migrações no banco local
 mostra 0028 pendente; nenhum `migrate` foi executado nele ou em homologação. A
 migração cria o campo de prioridade e amplia escolhas de atividade, sem operação
-destrutiva. O CI PostgreSQL 17/Redis ainda precisa de execução GitHub para validar
-os testes ignorados localmente.
+destrutiva. A CI PostgreSQL 17/Redis do commit `7b4e20a254f0da36bc4fcfea7bbeba1386589386`
+passou no run `50067076001` (2m45s).
 
 Validação funcional de navegador anterior usou contas e banco SQLite temporários
 com dados fictícios: recepção abriu Central, agenda, diretório/perfil, edição e
 novo agendamento; uma entrada telefônica incompleta bloqueou salvamento. Médico
 abriu agenda e workspace; sem consentimento, o workspace exibiu estado seguro sem
 conteúdo clínico. Nenhum formulário foi salvo e nenhuma mensagem foi enviada.
-Playwright não está disponível neste Windows. A tentativa de nova captura visual
-do Edge falhou no helper de acessibilidade, portanto o layout mobile e as mudanças
-mais recentes de espaçamento ainda precisam de revisão visual final. Não declarar
-fidelidade pixel a pixel a cada arquivo Astra antes dessa comparação.
+Playwright não está disponível neste Windows. A captura visual final do Edge
+falhou duas vezes no helper de acessibilidade; o layout mobile e a comparação
+final com cada artefato Astra ainda exigem revisão visual. Não declarar fidelidade
+pixel a pixel antes dessa comparação.
 
-Não houve commit, push, PR, CI GitHub ou implantação nesta etapa. A VM e a porta
-8000 não foram alteradas; o servidor temporário local é somente de avaliação.
-`docs/deploy.md` foi revisado e não exige procedimento novo até a CI e a decisão de
-homologação. Próximo passo: revisar o diff completo, publicar PR empilhada sobre
-`codex/i66-groq-auto`, obter CI PostgreSQL 17/Redis e concluir a conferência visual
-antes de qualquer atualização do ambiente compartilhado. Não ativar envios WhatsApp
-nem habilitar IA por esta integração.
+O commit `7b4e20a254f0da36bc4fcfea7bbeba1386589386` foi publicado em
+`codex/aurora-astra-reception`; PR #33 está aberta como draft sobre
+`codex/i66-groq-auto`: https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/pull/33.
+A VM e a porta 8000 não foram alteradas. Nesta tentativa de acesso interno, SSH
+ao app (192.168.106.112:22), web (18000) e SSH ao Proxmox (192.168.106.201:22)
+não responderam; `ssh -G` não mostrou ProxyJump ou túnel configurado. Assim, não
+foi possível implantar ou validar a aplicação remota. `docs/deploy.md` foi
+revisado e não exige mudança operacional. Próximo passo: concluir comparação
+visual desktop/mobile e restabelecer acesso SSH interno; depois seguir o release
+isolado, conferir o plano remoto e aplicar 0028 somente após revisão. Nenhum
+WhatsApp foi enviado e a IA não foi habilitada por esta integração.
