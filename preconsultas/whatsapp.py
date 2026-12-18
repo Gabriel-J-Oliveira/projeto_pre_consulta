@@ -450,6 +450,19 @@ def receive_webhook(raw, config):
                                                parsed["occurred"])
     correlation = event_digest(config.instance, provider_id)
     logger.info("pilot_wa stage=webhook_event outcome=parsed correlation=%s", correlation[:16])
+    # A delivered webhook retry may arrive after P0 has already been consumed.
+    # Deduplicate by the authenticated provider event before matching the
+    # command against the now-advanced interview state.
+    stable = {"provider_message_id": provider_id, "text": text, "occurred_at": occurred.isoformat()}
+    event_version = fingerprint(stable)
+    known_event = PilotWhatsAppIncoming.objects.filter(correlation_digest=correlation).first()
+    if known_event:
+        if known_event.event_version == event_version:
+            logger.info("pilot_wa stage=inbox outcome=duplicate correlation=%s", correlation[:16])
+            return "duplicate"
+        logger.warning("pilot_wa stage=inbox outcome=rejected reason=event_conflict correlation=%s",
+                       correlation[:16])
+        return "conflict"
     if parsed["identity_conflict"]:
         return _quarantine_unresolved(parsed, config)
     bindings = []
@@ -566,8 +579,6 @@ def receive_webhook(raw, config):
         ).first()
         if binding and (binding.patient_id != patient_id or binding.identity_kind != "lid"):
             return _quarantine_unresolved(parsed, config)
-    stable = {"provider_message_id": provider_id, "text": text, "occurred_at": occurred.isoformat()}
-    event_version = fingerprint(stable)
     event = validate({
         "contract_version": "channel.v1", "operation": "message_received",
         "request_id": f"wa-{event_version}", "session_id": invite.session_id, "expected_revision": None,

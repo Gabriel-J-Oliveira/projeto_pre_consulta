@@ -141,7 +141,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
                          ("in_progress", "P1"))
         self.assertEqual(self.invite().outbound_messages.filter(question_id="P1").count(), 1)
         self.fake.send_text.assert_called_once()
-        self.assertEqual(self.post(payload).json(), {"status": "ignored"})
+        self.assertEqual(self.post(payload).json(), {"status": "duplicate"})
         self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
         self.assertEqual(self.invite().outbound_messages.filter(question_id="P1").count(), 1)
 
