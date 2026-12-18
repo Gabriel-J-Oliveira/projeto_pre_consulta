@@ -68,6 +68,38 @@ def _binding_matches_phone(binding, instance, phone):
         return False
 
 
+def _receipt_matches_provider_binding(invite, receipt):
+    """Accept an alternate send JID only when this exact identity was provider-resolved."""
+    if (not isinstance(receipt, SendReceipt) or not valid_message_id(receipt.message_id)
+            or not receipt.provider_identities):
+        return False
+    consultation = invite.session.consultation
+    try:
+        phone = normalize_phone(invite.recipient)
+        expected_phone_digest = provider_number_digest(invite.instance, phone)
+    except PhoneNumberError:
+        return False
+    verified = False
+    for identity in receipt.provider_identities:
+        digest = identity_digest(invite.instance, identity)
+        bindings = PilotWhatsAppIdentityBinding.objects.filter(
+            instance=invite.instance, identity_digest=digest, identity_kind=identity.kind,
+        )
+        if bindings.exclude(patient_id=consultation.patient_id).exists():
+            return False
+        scoped = bindings.filter(
+            clinic_id=consultation.clinic_id, patient_id=consultation.patient_id,
+        )
+        if scoped.exists() and any(
+            binding.provider_number_digest == expected_phone_digest
+            and binding.provider_number_verified_at is not None
+            and _binding_matches_phone(binding, invite.instance, phone)
+            for binding in scoped
+        ):
+            verified = True
+    return verified
+
+
 def _untagged_consent_invites(instance, recipient, decision, occurred_at):
     """Find one time-valid P0/P9 destination without guessing between sessions."""
     # An authenticated reply may race the provider's send receipt. Retain a
@@ -958,7 +990,9 @@ def _dispatch(invite_id, client):
                   status_code=error.status, error_category=error.category, stage=error.stage)
         _reprocess_provider_resolved_quarantine(binding, client.config)
     else:
-        if isinstance(receipt, SendReceipt) and not receipt.recipient_verified:
+        receipt_verified = (not isinstance(receipt, SendReceipt) or receipt.recipient_verified
+                            or _receipt_matches_provider_binding(invite, receipt))
+        if not receipt_verified:
             _finalize(invite.pk, "uncertain", message_id=receipt.message_id,
                       failure="provider_recipient_unverified", attempt_id=attempt.pk,
                       error_category="provider_recipient_unverified", stage="send",
@@ -966,10 +1000,13 @@ def _dispatch(invite_id, client):
             _reprocess_provider_resolved_quarantine(binding, client.config)
             return
         message_id = receipt.message_id if isinstance(receipt, SendReceipt) else receipt
+        identity_result = (receipt.recipient_identity if receipt.recipient_verified
+                           else "provider_lookup_match") if isinstance(receipt, SendReceipt) else ""
         _finalize(invite.pk, "accepted", message_id=message_id, attempt_id=attempt.pk,
                   error_category="accepted", stage="send",
-                  provider_identity_result=(receipt.recipient_identity if isinstance(receipt, SendReceipt) else ""),
-                  provider_identities=(receipt.provider_identities if isinstance(receipt, SendReceipt) else ()))
+                  provider_identity_result=identity_result,
+                  provider_identities=(receipt.provider_identities
+                                       if isinstance(receipt, SendReceipt) and receipt.recipient_verified else ()))
         _reprocess_provider_resolved_quarantine(binding, client.config)
 
 
@@ -1398,7 +1435,9 @@ def _dispatch_outbound(message_id, client):
         logger.warning("pilot_wa stage=outbound outcome=error stage_code=%s category=%s http_status=%s correlation=%s",
                        error.stage, error.category, error.status, correlation)
         return
-    if isinstance(receipt, SendReceipt) and not receipt.recipient_verified:
+    receipt_verified = (not isinstance(receipt, SendReceipt) or receipt.recipient_verified
+                        or _receipt_matches_provider_binding(item.invite, receipt))
+    if not receipt_verified:
         with transaction.atomic():
             current = PilotWhatsAppOutbound.objects.select_for_update().get(pk=item.pk)
             if current.state != "sending":
@@ -1422,6 +1461,8 @@ def _dispatch_outbound(message_id, client):
                        correlation)
         return
     provider_id = receipt.message_id if isinstance(receipt, SendReceipt) else receipt
+    identity_result = (receipt.recipient_identity if receipt.recipient_verified
+                       else "provider_lookup_match") if isinstance(receipt, SendReceipt) else ""
     with transaction.atomic():
         current = PilotWhatsAppOutbound.objects.select_for_update().get(pk=item.pk)
         if current.state != "sending":
@@ -1435,7 +1476,7 @@ def _dispatch_outbound(message_id, client):
         if attempt:
             attempt.state, attempt.stage = "accepted", "send"
             attempt.error_category, attempt.completed_at = "accepted", timezone.now()
-            attempt.provider_identity_result = receipt.recipient_identity if isinstance(receipt, SendReceipt) else ""
+            attempt.provider_identity_result = identity_result
             attempt.save(update_fields=["state", "stage", "error_category", "provider_identity_result", "completed_at"])
         session = InterviewSession.objects.get(pk=item.invite.session_id)
         if session.revision != current.revision or session.current_question != current.question_id:

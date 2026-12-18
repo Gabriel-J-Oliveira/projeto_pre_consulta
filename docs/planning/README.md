@@ -1001,6 +1001,11 @@ alterar sua proveniência ou confiar apenas nela; a associação só é usada qu
 ambos os valores conferem no escopo da instância e da clínica. A migration 0031
 adiciona esses campos sem alterar vínculos antigos.
 
+No envio, uma resposta da Evolution com representação PN alternativa só é
+considerada aceita pelo provedor se o JID exato estiver associado à prova do
+lookup para o mesmo destino e escopo. Isso não comprova entrega ou leitura; sem
+correspondência exata, o resultado permanece incerto e não há reenvio automático.
+
 ## 33. Verificação auditada de identidade WhatsApp no piloto — aposentada em I7.1
 
 > Histórico: os endpoints, tela, desafio por ligação, revisão e vínculo manual

@@ -1559,3 +1559,10 @@ diretamente. Conflitos e convites simultâneos permanecem sem associação. A
 migration 0031 adiciona os dois campos de prova sem reescrever registros; faça
 backup, confira o plano e aplique-a antes de atualizar web e worker. Não atualize
 Evolution nem envie convite novo para reprocessar um evento preservado.
+
+Se `sendText` responder com PN alternativo, o código da branch só considera o
+recibo aceito pelo provedor quando o JID da resposta coincide exatamente com um
+vínculo já confirmado pelo lookup para o mesmo telefone canônico e escopo. A
+resposta não é chamada de entrega/leitura; sem essa prova permanece `uncertain` e
+não há retry automático. Isso evita transformar diferença de dígitos em regra de
+identidade.

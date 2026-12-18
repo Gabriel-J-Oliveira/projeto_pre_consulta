@@ -262,6 +262,36 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertEqual(self.invite().outbound_messages.filter(question_id="P1").count(), 1)
         self.fake.send_text.assert_called_once()
 
+    def test_provider_resolved_short_pn_confirms_invitation_and_p1_send_receipts(self):
+        short_pn = f"{RECIPIENT[:4]}{RECIPIENT[5:]}@s.whatsapp.net"
+        identity = identities_from_key({"remoteJid": short_pn})[0]
+        self.fake.resolve_whatsapp_number.return_value = identity
+        self.fake.send_invite.return_value = SendReceipt(
+            "OUT-INVITE-SHORT-PN", "pn_mismatch_or_noncanonical", False, (identity,),
+        )
+        self.fake.send_text.return_value = SendReceipt(
+            "OUT-P1-SHORT-PN", "pn_mismatch_or_noncanonical", False, (identity,),
+        )
+
+        whatsapp.drain(self.fake)
+        invite = self.invite()
+        self.assertEqual(invite.state, "accepted")
+        invitation_attempt = invite.delivery_attempts.get()
+        self.assertEqual(invitation_attempt.provider_identity_result, "provider_lookup_match")
+
+        event = self.event(id="IN-SHORT-PN-CONFIRMO")
+        event["data"]["key"].update({"remoteJid": short_pn, "remoteJidAlt": None})
+        self.assertEqual(self.post(event).json(), {"status": "recorded"})
+        whatsapp.drain(self.fake)
+
+        invite.refresh_from_db()
+        session = InterviewSession.objects.get(pk=invite.session_id)
+        outbound = PilotWhatsAppOutbound.objects.get(invite=invite, question_id="P1", kind="question")
+        outbound_attempt = outbound.delivery_attempts.get()
+        self.assertEqual((session.state, session.current_question), ("in_progress", "P1"))
+        self.assertEqual(outbound.state, "accepted")
+        self.assertEqual(outbound_attempt.provider_identity_result, "provider_lookup_match")
+
     def test_unresolved_provider_lookup_prevents_sending_invitation(self):
         self.fake.resolve_whatsapp_number.side_effect = TransportError(
             "identity_lookup_unresolved", category="identity_lookup_unresolved", stage="identity_lookup",

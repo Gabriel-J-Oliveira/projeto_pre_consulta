@@ -2963,5 +2963,25 @@ entrevista ativa permanecem bloqueados/quarentenados. Validação local da corre
 `manage.py check` e `makemigrations --check --dry-run` passaram; suíte completa
 SQLite: 537 testes aprovados, 24 ignorados por limitações/concurrency do SQLite;
 `git diff --check` passou. Teste focado do fluxo WhatsApp: 43 testes aprovados.
-CI PostgreSQL/Redis e replay na homologação permanecem pendentes; nenhuma mensagem
-nova é solicitada.
+CI PostgreSQL 17/Redis passou no run
+[50353895943](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/50353895943)
+para `6d37b1b`. A migration 0031 foi aplicada no release isolado
+`i71-6d37b1b`; apenas `web` e `worker` foram atualizados. Evolution, banco,
+Redis, worker documental, sessão e volumes mantiveram seus containers. O replay
+real reaplicou um evento da quarentena, reconciliou o convite para `accepted` e
+avançou a sessão para P1 via webhook/inbox/Celery/E3. A primeira saída P1 ficou
+`uncertain`: `sendText` devolveu um PN alternativo, sem correspondência canônica
+que o runtime anterior aceitasse; nenhuma tentativa foi repetida. A consulta
+somente leitura `findMessages` não encontrou o message ID na Evolution. O estado
+de entrega, portanto, não foi promovido artificialmente.
+
+No worker implantado, contato e sessão estavam elegíveis, mas a configuração de
+runtime Groq não estava pronta porque a chave da API não foi fornecida ao processo;
+nenhum evento de concessão Groq foi gravado. P1 seguiu pelo E5. Foi implementada
+uma correção adicional, ainda aguardando CI/deploy: aceitar recibo PN alternativo
+somente se o JID recebido coincidir exatamente com o vínculo e a prova do lookup
+já persistidos; caso contrário mantém `uncertain` sem retry. Teste local específico
+aprovado. Não solicitar novo convite nem mensagem de consentimento. O atendimento
+preservado está em P1; o envio atual não tem confirmação suficiente para afirmar
+entrega, e a ativação Groq requer disponibilização operacional do segredo já
+autorizado, sem registrá-lo em Git ou logs.
