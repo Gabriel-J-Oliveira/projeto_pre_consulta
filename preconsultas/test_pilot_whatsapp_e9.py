@@ -19,6 +19,7 @@ from .models import (Clinic, Consultation, InterviewEvent, InterviewSession, Pat
 from .test_interview import DemoActors, FIXTURE_ANSWERS
 from .test_pilot_whatsapp import CONFIG, RECIPIENT
 from .whatsapp_evolution import EvolutionClient
+from .whatsapp_identity import identities_from_key
 
 
 class WhatsAppE9Fixture(DemoActors):
@@ -29,6 +30,9 @@ class WhatsAppE9Fixture(DemoActors):
         self.fake.state.return_value = "open"
         self.fake.send_invite.return_value = "INVITE-1"
         self.fake.send_text.return_value = "OUT-1"
+        self.fake.resolve_whatsapp_number.side_effect = lambda recipient: identities_from_key(
+            {"remoteJid": f"{recipient}@s.whatsapp.net"},
+        )[0]
         self.patient_count = Patient.objects.count()
         self.consultation_count = Consultation.objects.count()
         Patient.objects.filter(pk=self.case.patient_id).update(phone=RECIPIENT)
@@ -534,7 +538,9 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
 
     def test_generic_p0_text_is_not_accepted_without_invitation_code(self):
         self.boot_invitation()
-        self.assertEqual(self.post(self.event("sim, aceito", "IN-UNTAGGED")).json(), {"status": "ignored"})
+        # A non-consent message from an unresolved synthetic sender is retained
+        # privately for identity resolution, never applied to the session.
+        self.assertEqual(self.post(self.event("sim, aceito", "IN-UNTAGGED")).json(), {"status": "quarantined"})
         self.assertEqual(PilotWhatsAppIncoming.objects.count(), 0)
 
     def test_insufficient_answer_uses_e5_clarification_without_advancing_early(self):

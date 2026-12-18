@@ -388,9 +388,9 @@ class AutomaticGroqTests(WhatsAppE9Fixture, TestCase):
         self.boot_invitation()
         _, second_id, _ = self.another_invite(RECIPIENT)
         with self.policy(self.case):
-            for text in ("CONFIRMO", "CONFIRMO"):
-                response = self.post(self.event(text, f"AMBIGUOUS-{len(text)}"))
-                self.assertEqual(response.json(), {"status": "ignored"})
+            for index, text in enumerate(("CONFIRMO", "CONFIRMO"), start=1):
+                response = self.post(self.event(text, f"AMBIGUOUS-{index}"))
+                self.assertEqual(response.json(), {"status": "quarantined"})
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
         self.assertFalse(PilotConversationalAISessionGateEvent.objects.exists())
         self.assertEqual(InterviewSession.objects.get(pk=second_id).state, "awaiting_acceptance")

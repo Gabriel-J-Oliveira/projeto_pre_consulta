@@ -948,6 +948,7 @@ class PilotWhatsAppIdentityBinding(models.Model):
     """Clinic and instance scoped, verified mapping from a provider ID to a patient."""
     KIND_CHOICES = [("pn", "Phone JID"), ("lid", "Linked ID")]
     PROVENANCE_CHOICES = [("provider_pair", "Provider supplied PN/LID pair"),
+                          ("provider_number_lookup", "Provider verified phone-to-JID lookup"),
                           ("operator_confirmed", "Legacy unverified operator assertion"),
                           ("independent_voice_call", "Independent voice challenge"),
                           ("pilot_test_manual", "Manual test-only pilot link"),

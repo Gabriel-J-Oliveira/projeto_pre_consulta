@@ -22,11 +22,13 @@ from .phone_numbers import PhoneNumberError, normalize_phone
 from .state_engine import authorized_roles
 from .whatsapp_evolution import (EvolutionClient, EvolutionConfig, SendReceipt, TransportError,
                                  phone_jid, valid_message_id)
-from .whatsapp_identity import encrypt_payload, event_digest, identities_from_key, identity_digest
+from .whatsapp_identity import (decrypt_payload, encrypt_payload, event_digest, identities_from_key,
+                                identity_digest)
 
 MAX_WEBHOOK_BYTES = 65536
 CLAIM_TIMEOUT = timedelta(seconds=90)
 BACKOFF = (5, 30)
+TRUSTED_IDENTITY_PROVENANCES = {"provider_pair", "provider_number_lookup"}
 logger = logging.getLogger(__name__)
 
 
@@ -53,6 +55,8 @@ def _plain_consent_decision(text):
 
 def _untagged_consent_invites(instance, recipient, decision, occurred_at):
     """Find one time-valid P0/P9 destination without guessing between sessions."""
+    # An authenticated reply may race the provider's send receipt. Retain a
+    # matching inbound for the worker to apply only after acceptance is known.
     eligible_states = {"pending", "sending", "accepted", "uncertain"}
     queryset = PilotWhatsAppInvite.objects.select_for_update().filter(
         instance=instance, active=True, state__in=eligible_states,
@@ -467,7 +471,7 @@ def receive_webhook(raw, config):
         return _quarantine_unresolved(parsed, config)
     bindings = []
     if recipient is None:
-        accepted_provenances = ["provider_pair"]
+        accepted_provenances = TRUSTED_IDENTITY_PROVENANCES
         for identity in parsed["identities"]:
             bindings.extend(PilotWhatsAppIdentityBinding.objects.select_related("patient", "clinic").filter(
                 instance=config.instance,
@@ -489,7 +493,7 @@ def receive_webhook(raw, config):
             bindings.extend(PilotWhatsAppIdentityBinding.objects.select_related("patient", "clinic").filter(
                 instance=config.instance,
                 identity_digest=identity_digest(config.instance, identity),
-                provenance="provider_pair",
+                provenance__in=TRUSTED_IDENTITY_PROVENANCES,
             ))
         # A provider ID already bound to another patient is a conflict even if a
         # second JID field happens to look like a canonical phone.
@@ -524,6 +528,9 @@ def receive_webhook(raw, config):
         invites = candidates
     invites = list(invites)
     if bindings:
+        if len(invites) > 1:
+            logger.warning("pilot_wa stage=invite_match outcome=quarantined reason=ambiguous_active_invites")
+            return _quarantine_unresolved(parsed, config)
         binding_scopes = {(item.patient_id, item.clinic_id) for item in bindings}
         invites = [item for item in invites
                    if (item.session.consultation.patient_id,
@@ -562,7 +569,7 @@ def receive_webhook(raw, config):
     identity_verified = (
         any(item.kind == "pn" and item.phone == recipient for item in parsed["identities"])
         or any(item.patient_id == patient_id and item.clinic_id == clinic_id
-               and item.provenance == "provider_pair"
+               and item.provenance in TRUSTED_IDENTITY_PROVENANCES
                for item in bindings)
     )
     for identity in parsed["identities"]:
@@ -784,6 +791,110 @@ def _bind_invitation_provider_identities(invite, identities):
     return True
 
 
+@transaction.atomic
+def _bind_provider_number_lookup(invite_id, identity, config):
+    """Store an exact Evolution number lookup as an instance/clinic scoped HMAC."""
+    invite = PilotWhatsAppInvite.objects.select_for_update().select_related(
+        "session__consultation__patient",
+    ).filter(pk=invite_id, instance=config.instance).first()
+    if invite is None:
+        return None
+    consultation = invite.session.consultation
+    try:
+        recipient = normalize_phone(invite.recipient)
+        patient_phone = normalize_phone(consultation.patient.phone)
+    except PhoneNumberError:
+        return None
+    if (recipient != patient_phone or identity.kind not in {"pn", "lid"}
+            or (identity.phone is not None and identity.phone != recipient)):
+        return None
+    digest = identity_digest(invite.instance, identity)
+    binding = PilotWhatsAppIdentityBinding.objects.select_for_update().filter(
+        instance=invite.instance, clinic_id=consultation.clinic_id, identity_digest=digest,
+    ).first()
+    if binding:
+        if (binding.patient_id != consultation.patient_id or binding.identity_kind != identity.kind
+                or binding.provenance not in TRUSTED_IDENTITY_PROVENANCES):
+            return None
+        return binding
+    try:
+        with transaction.atomic():
+            return PilotWhatsAppIdentityBinding.objects.create(
+                instance=invite.instance, clinic_id=consultation.clinic_id,
+                patient_id=consultation.patient_id, identity_kind=identity.kind,
+                identity_digest=digest, provenance="provider_number_lookup",
+            )
+    except IntegrityError:
+        binding = PilotWhatsAppIdentityBinding.objects.filter(
+            instance=invite.instance, clinic_id=consultation.clinic_id, identity_digest=digest,
+        ).first()
+        if (binding and binding.patient_id == consultation.patient_id
+                and binding.identity_kind == identity.kind
+                and binding.provenance in TRUSTED_IDENTITY_PROVENANCES):
+            return binding
+        return None
+
+
+@transaction.atomic
+def _reprocess_provider_resolved_quarantine(binding, config):
+    """Replay only preserved CONFIRMO events whose exact JID now has provider proof."""
+    if (binding.instance != config.instance or binding.provenance not in TRUSTED_IDENTITY_PROVENANCES):
+        return 0
+    now = timezone.now()
+    events = PilotWhatsAppQuarantinedEvent.objects.select_for_update().filter(
+        instance=config.instance, state="pending", expires_at__gt=now,
+    ).order_by("pk")
+    processed = 0
+    for quarantined in events:
+        try:
+            saved = decrypt_payload(quarantined.encrypted_payload)
+            key = saved.get("key")
+            identities = identities_from_key(key)
+            provider_id = saved.get("provider_id")
+            occurred = datetime.fromisoformat(saved.get("occurred_at", ""))
+            text = saved.get("text")
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if (_plain_consent_decision(text) != "CONFIRMO"
+                or not valid_message_id(provider_id)
+                or not any(identity_digest(config.instance, item) == binding.identity_digest
+                           for item in identities)):
+            continue
+        rebuilt_key = dict(key)
+        rebuilt_key.update({"id": provider_id, "fromMe": False})
+        raw = json.dumps({
+            "event": "messages.upsert", "instance": config.instance,
+            "data": {"key": rebuilt_key, "message": {"conversation": text},
+                     "messageTimestamp": int(occurred.timestamp())},
+        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        result = receive_webhook(raw, config)
+        if result not in {"recorded", "duplicate"}:
+            continue
+        quarantined.state = "reprocessed"
+        quarantined.verified_binding = binding
+        quarantined.processed_at = timezone.now()
+        quarantined.save(update_fields=["state", "verified_binding", "processed_at"])
+        processed += 1
+        logger.info("pilot_wa stage=identity_quarantine outcome=provider_verified_reprocess correlation=%s",
+                    quarantined.event_digest[:16])
+    return processed
+
+
+def resolve_existing_invite_identity(invite_id, client):
+    """Verify an existing invite with Evolution and replay matching consent only."""
+    invite = PilotWhatsAppInvite.objects.select_related("session__consultation__patient").filter(
+        pk=invite_id, instance=client.config.instance,
+    ).first()
+    if invite is None:
+        raise ChannelError("invite_not_found")
+    identity = client.resolve_whatsapp_number(invite.recipient)
+    binding = _bind_provider_number_lookup(invite.pk, identity, client.config)
+    if binding is None:
+        raise ChannelError("provider_identity_conflict")
+    replayed = _reprocess_provider_resolved_quarantine(binding, client.config)
+    return {"binding": binding, "reprocessed": replayed}
+
+
 def _dispatch(invite_id, client):
     claimed = _claim(invite_id, client.config)
     if claimed is None:
@@ -801,6 +912,18 @@ def _dispatch(invite_id, client):
                   error_category="instance_unavailable", stage="connection_check")
         return
     try:
+        resolved_identity = client.resolve_whatsapp_number(invite.recipient)
+    except TransportError as error:
+        result = "failed" if error.status in (401, 403, 404) else "retry"
+        _finalize(invite.pk, result, failure=error.code, attempt_id=attempt.pk,
+                  status_code=error.status, error_category=error.category, stage=error.stage)
+        return
+    binding = _bind_provider_number_lookup(invite.pk, resolved_identity, client.config)
+    if binding is None:
+        _finalize(invite.pk, "failed", failure="identity_binding_conflict", attempt_id=attempt.pk,
+                  error_category="identity_binding_conflict", stage="identity_lookup")
+        return
+    try:
         receipt = client.send_invite(invite.recipient, _invitation_message(invite))
     except TransportError as error:
         # POST errors are uncertain unless authentication/routing proves the
@@ -808,18 +931,21 @@ def _dispatch(invite_id, client):
         result = "failed" if error.status in (401, 403, 404) else "uncertain"
         _finalize(invite.pk, result, failure=error.code, attempt_id=attempt.pk,
                   status_code=error.status, error_category=error.category, stage=error.stage)
+        _reprocess_provider_resolved_quarantine(binding, client.config)
     else:
         if isinstance(receipt, SendReceipt) and not receipt.recipient_verified:
             _finalize(invite.pk, "uncertain", message_id=receipt.message_id,
                       failure="provider_recipient_unverified", attempt_id=attempt.pk,
                       error_category="provider_recipient_unverified", stage="send",
                       provider_identity_result=receipt.recipient_identity)
+            _reprocess_provider_resolved_quarantine(binding, client.config)
             return
         message_id = receipt.message_id if isinstance(receipt, SendReceipt) else receipt
         _finalize(invite.pk, "accepted", message_id=message_id, attempt_id=attempt.pk,
                   error_category="accepted", stage="send",
                   provider_identity_result=(receipt.recipient_identity if isinstance(receipt, SendReceipt) else ""),
                   provider_identities=(receipt.provider_identities if isinstance(receipt, SendReceipt) else ()))
+        _reprocess_provider_resolved_quarantine(binding, client.config)
 
 
 def _semantic_reply_candidate(reply_id):

@@ -7,7 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .phone_numbers import PhoneNumberError, normalize_phone
-from .whatsapp_identity import ProviderIdentity, identities_from_key
+from .whatsapp_identity import ProviderIdentity, identities_from_key, parse_provider_identity
 
 
 class TransportError(Exception):
@@ -133,6 +133,36 @@ class EvolutionClient:
     def send_invite(self, recipient, message):
         """Send the appointment-specific, code-free consent invitation."""
         return self.send_text(recipient, message)
+
+    def resolve_whatsapp_number(self, recipient):
+        """Resolve a canonical recipient to the exact WhatsApp JID via Evolution.
+
+        The provider response is trusted only when it echoes the queried
+        canonical phone and returns one unambiguous JID. Brazilian number
+        variants are never repaired locally.
+        """
+        try:
+            canonical = normalize_phone(recipient)
+        except PhoneNumberError:
+            raise TransportError("invalid_recipient", category="invalid_recipient", stage="identity_lookup") from None
+        result = self._request(
+            f"/chat/whatsappNumbers/{self.config.instance}", {"numbers": [canonical]},
+            timeout=12, stage="identity_lookup",
+        )
+        if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
+            raise TransportError("identity_lookup_unresolved", category="identity_lookup_unresolved",
+                                 stage="identity_lookup")
+        row = result[0]
+        try:
+            returned_number = normalize_phone(row.get("number"))
+        except (PhoneNumberError, TypeError):
+            returned_number = None
+        identity = parse_provider_identity(row.get("jid"), "jid")
+        if (row.get("exists") is not True or returned_number != canonical or identity is None
+                or (identity.phone is not None and identity.phone != canonical)):
+            raise TransportError("identity_lookup_unresolved", category="identity_lookup_unresolved",
+                                 stage="identity_lookup")
+        return identity
 
     def send_text(self, recipient, text):
         if not isinstance(text, str) or not 1 <= len(text) <= 4000:

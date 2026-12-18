@@ -1533,3 +1533,27 @@ permite `reply_code=NULL` em convites novos e não altera os códigos antigos.
 
 > As seções anteriores registram procedimentos históricos de releases anteriores;
 > elas não são instruções operacionais atuais quando conflitam com esta seção.
+
+### I7.1 atualizado — identidade confirmada pelo lookup da Evolution
+
+Antes de enviar um convite, o worker consulta `POST /chat/whatsappNumbers/{instance}`
+com o telefone canônico internacional e exige uma única resposta `exists=true`,
+com `number` normalizado exatamente igual ao consultado e um JID PN/LID válido.
+Uma representação PN curta do WhatsApp pode ter dígitos diferentes do telefone
+administrativo; o vínculo só é aceito porque a mesma resposta atual da Evolution
+associa explicitamente aquele JID ao número consultado. O Django persiste somente
+o digest HMAC dessa identidade, limitado à instância, clínica e paciente. Não
+adicione/remova o nono dígito localmente, não use semelhança como identidade e não
+guarde o PN em claro.
+
+O webhook usa esse vínculo exato para resolver respostas. Eventos autenticados
+anteriores que ficaram em quarentena podem ser reaplicados pelo serviço interno
+`resolve_existing_invite_identity(invite_id, client)`: ele consulta a Evolution,
+cria o vínculo de proveniência `provider_number_lookup` e só reapresenta eventos
+pendentes, não expirados, de `CONFIRMO` cujo digest HMAC corresponda ao JID
+retornado. O evento percorre novamente o webhook/inbox e o worker normais; a
+função não altera estado de entrevista diretamente. Conflitos e convites
+simultâneos permanecem sem associação. A migration 0030 altera apenas as escolhas
+de proveniência do vínculo; não reescreve registros. Execute-a em um release após
+backup e confirme o plano antes de atualizar web e worker. Não atualize Evolution
+nem envie convite novo para reprocessar um evento preservado.

@@ -2938,7 +2938,21 @@ Rotas de desafio telefônico, revisão manual e vínculo manual de homologação
 retiradas do fluxo operacional; os modelos e migrações históricos permanecem
 para preservar registros e auditoria. O campo antigo `reply_code` tornou-se
 nullable por migração aditiva 0029, sem reescrever valores existentes. `manage.py
-check`, `makemigrations --check --dry-run`, os 78 testes focados e a suíte local
-completa (533 aprovados, 24 ignorados por exigirem PostgreSQL) passaram em SQLite
-temporário. CI PostgreSQL/Redis e implantação em homologação continuam pendentes;
-nenhum dado real ou mensagem WhatsApp foi usado.
+check`, `makemigrations --check --dry-run`, os testes focados e a suíte local
+foram executados em SQLite temporário no incremento inicial. A resolução do JID
+via provedor e a implantação final são validadas nesta atualização; registrar aqui
+os resultados reais de CI e homologação após sua execução.
+
+Atualização para resolver o nono dígito: foi feita consulta real, autenticada,
+ao endpoint `/chat/whatsappNumbers/{instance}` da Evolution instalada, usando o
+telefone canônico do atendimento fictício mais recente. A resposta confirmou
+`exists=true`, ecoou exatamente o número consultado e retornou um PN de 12 dígitos
+igual ao PN preservado no webhook em quarentena. Essa resposta do próprio provedor
+é a evidência da relação; o aplicativo não deduz o vínculo removendo ou inserindo
+o nono dígito. O serviço passa a resolver essa associação antes do convite e a
+guardar somente o HMAC do JID, escopado por instância/clínica/paciente. O replay
+restrito reprocessa apenas o `CONFIRMO` cifrado e ainda válido que corresponda ao
+JID exato, pelo fluxo normal de webhook, inbox, Celery, consentimento E3 e gate
+Groq existente. Lookups ausentes, respostas ambíguas/conflitantes e mais de uma
+entrevista ativa permanecem bloqueados/quarentenados. Resultado do replay e dos
+testes será registrado após a execução; nenhuma mensagem nova é solicitada.

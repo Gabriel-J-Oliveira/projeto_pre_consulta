@@ -47,6 +47,9 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
         client = Mock(spec=EvolutionClient)
         client.config = CONFIG
         client.state.return_value = "open"
+        client.resolve_whatsapp_number.return_value = identities_from_key(
+            {"remoteJid": f"{RECIPIENT}@s.whatsapp.net"},
+        )[0]
 
         def blocked_send(_recipient, _text):
             entered_provider.set()
@@ -107,6 +110,9 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
         client = Mock(spec=EvolutionClient)
         client.config = CONFIG
         client.state.return_value = "open"
+        client.resolve_whatsapp_number.return_value = identities_from_key(
+            {"remoteJid": f"{RECIPIENT}@s.whatsapp.net"},
+        )[0]
         client.send_text.return_value = "FAKE-P1-OUTBOUND"
         uncertain = TransportError("provider_http_error", 400, category="provider_http_error", stage="send")
         client.send_invite.side_effect = [uncertain, uncertain]
@@ -205,6 +211,9 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
         client = Mock(spec=EvolutionClient)
         client.config = CONFIG
         client.state.return_value = "open"
+        client.resolve_whatsapp_number.return_value = identities_from_key(
+            {"remoteJid": f"{RECIPIENT}@s.whatsapp.net"},
+        )[0]
         client.send_invite.side_effect = TransportError("provider_http_error", 400,
                                                         category="provider_http_error", stage="send")
         client.send_text.return_value = "FAKE-P1-OUTBOUND"

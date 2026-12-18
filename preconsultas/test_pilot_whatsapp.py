@@ -32,6 +32,9 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.fake.state.return_value = "open"
         self.fake.send_invite.return_value = "OUT-001"
         self.fake.send_text.return_value = "OUT-E9-001"
+        self.fake.resolve_whatsapp_number.return_value = identities_from_key(
+            {"remoteJid": f"{RECIPIENT}@s.whatsapp.net"},
+        )[0]
         self.case.patient.phone = RECIPIENT
         self.case.patient.save(update_fields=["phone"])
         self.invite_id = whatsapp.queue_invite(
@@ -108,7 +111,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertEqual(evidence.data["origin"], "whatsapp_evolution")
         bindings = list(PilotWhatsAppIdentityBinding.objects.filter(instance=CONFIG.instance))
         self.assertEqual({binding.identity_kind for binding in bindings}, {"pn", "lid"})
-        self.assertTrue(all(binding.provenance == "provider_pair"
+        self.assertTrue(all(binding.provenance in {"provider_pair", "provider_number_lookup"}
                             and binding.patient_id == self.case.patient_id for binding in bindings))
         self.case.refresh_from_db()
 
@@ -159,10 +162,13 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         )
         self.fake.send_invite.side_effect = TransportError("provider_unavailable")
         whatsapp.drain(self.fake)
+        # Model a pre-existing overlapping invite from before provider lookup
+        # prevented a second patient from reusing this WhatsApp identity.
+        PilotWhatsAppInvite.objects.filter(pk=second_invite_id).update(state="uncertain", active=True)
         payload = self.event(id="IN-AMBIGUOUS-CONFIRMO")
         payload["data"]["message"] = {"conversation": "CONFIRMO"}
         response = self.post(payload)
-        self.assertEqual(response.json(), {"status": "ignored"})
+        self.assertEqual(response.json(), {"status": "quarantined"})
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
         self.assertEqual(self.snapshot()["state"], "created")
         self.assertEqual(InterviewSession.objects.get(pk=second_session.session_id).state, "created")
@@ -215,14 +221,51 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
         self.assertEqual(self.snapshot()["state"], "awaiting_acceptance")
 
+    def test_provider_lookup_resolves_exact_short_pn_and_reprocesses_preserved_confirmo(self):
+        whatsapp.drain(self.fake)
+        short_pn = f"{RECIPIENT[:4]}{RECIPIENT[5:]}@s.whatsapp.net"
+        event = self.event(id="IN-PROVIDER-LOOKUP")
+        event["data"]["key"].update({"remoteJid": short_pn, "remoteJidAlt": None})
+        self.assertEqual(self.post(event).json(), {"status": "quarantined"})
+        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
+        self.assertEqual(quarantined.state, "pending")
+
+        self.fake.resolve_whatsapp_number.return_value = identities_from_key({"remoteJid": short_pn})[0]
+        resolved = whatsapp.resolve_existing_invite_identity(self.invite_id, self.fake)
+        quarantined.refresh_from_db()
+        self.assertEqual(resolved["reprocessed"], 1)
+        self.assertEqual(quarantined.state, "reprocessed")
+        self.assertEqual(quarantined.verified_binding.provenance, "provider_number_lookup")
+        incoming = PilotWhatsAppIncoming.objects.get()
+        self.assertEqual(incoming.state, "pending")
+        self.assertTrue(incoming.external_ai_identity_verified)
+
+        with patch.object(whatsapp.ai_session_gate, "grant_after_whatsapp_acceptance") as grant:
+            whatsapp.drain(self.fake)
+        session = InterviewSession.objects.get(pk=self.invite().session_id)
+        self.assertEqual((session.state, session.current_question), ("in_progress", "P1"))
+        grant.assert_called_once_with(session.pk)
+        self.assertEqual(self.invite().state, "accepted")
+        self.assertEqual(self.invite().outbound_messages.filter(question_id="P1").count(), 1)
+        self.fake.send_text.assert_called_once()
+
+    def test_unresolved_provider_lookup_prevents_sending_invitation(self):
+        self.fake.resolve_whatsapp_number.side_effect = TransportError(
+            "identity_lookup_unresolved", category="identity_lookup_unresolved", stage="identity_lookup",
+        )
+        whatsapp.drain(self.fake)
+        self.fake.send_invite.assert_not_called()
+        self.assertEqual(self.invite().state, "pending")
+        self.assertEqual(self.invite().delivery_attempts.get().stage, "identity_lookup")
+
     def test_conflicting_provider_pn_fields_are_quarantined_even_if_one_is_bound(self):
         whatsapp.drain(self.fake)
         identity = identities_from_key({"remoteJid": "5511999000101@s.whatsapp.net"})[0]
-        PilotWhatsAppIdentityBinding.objects.create(
+        self.assertTrue(PilotWhatsAppIdentityBinding.objects.filter(
             instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
             identity_kind="pn", identity_digest=identity_digest(CONFIG.instance, identity),
-            provenance="provider_pair",
-        )
+            provenance="provider_number_lookup",
+        ).exists())
         event = self.event()
         event["data"]["key"].update({
             "remoteJid": "5511999000101@s.whatsapp.net",
@@ -284,7 +327,11 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertEqual(PilotWhatsAppIdentityBinding.objects.filter(
             instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
             provenance="provider_pair",
-        ).count(), 2)
+        ).count(), 1)
+        self.assertEqual(PilotWhatsAppIdentityBinding.objects.filter(
+            instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
+            provenance="provider_number_lookup",
+        ).count(), 1)
 
         whatsapp.cancel_interview_session(
             self.current.session_id, actor=self.reception_user,
@@ -680,6 +727,25 @@ class PilotWhatsAppTests(DemoActors, TestCase):
 
 
 class EvolutionClientTests(TestCase):
+    def test_whatsapp_numbers_lookup_returns_exact_provider_jid_without_phone_heuristics(self):
+        client = EvolutionClient(CONFIG)
+        short_pn = f"{RECIPIENT[:4]}{RECIPIENT[5:]}"
+        response = [{"exists": True, "number": RECIPIENT, "jid": f"{short_pn}@s.whatsapp.net"}]
+        with patch.object(client, "_request", return_value=response) as request:
+            identity = client.resolve_whatsapp_number(RECIPIENT)
+        self.assertEqual(request.call_args.args[0], f"/chat/whatsappNumbers/{CONFIG.instance}")
+        self.assertEqual(request.call_args.args[1], {"numbers": [RECIPIENT]})
+        self.assertEqual((identity.kind, identity.phone), ("pn", None))
+        self.assertEqual(len(identity.value.split("@")[0]), len(RECIPIENT) - 1)
+
+    def test_whatsapp_numbers_lookup_rejects_nonmatching_provider_result(self):
+        client = EvolutionClient(CONFIG)
+        response = [{"exists": True, "number": "5511999000102", "jid": "551199000102@s.whatsapp.net"}]
+        with patch.object(client, "_request", return_value=response):
+            with self.assertRaises(TransportError) as captured:
+                client.resolve_whatsapp_number(RECIPIENT)
+        self.assertEqual(captured.exception.stage, "identity_lookup")
+
     def test_configure_sets_only_the_authenticated_internal_callback(self):
         client = EvolutionClient(CONFIG)
         configured = {"url": client.webhook_url, "enabled": True, "events": ["MESSAGES_UPSERT"],
