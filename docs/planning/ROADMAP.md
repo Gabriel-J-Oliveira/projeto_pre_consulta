@@ -2985,3 +2985,24 @@ aprovado. Não solicitar novo convite nem mensagem de consentimento. O atendimen
 preservado está em P1; o envio atual não tem confirmação suficiente para afirmar
 entrega, e a ativação Groq requer disponibilização operacional do segredo já
 autorizado, sem registrá-lo em Git ou logs.
+
+### I7.1 — validação e implantação do recibo PN (18/12/2026)
+
+A correção adicional de recibos foi validada no run CI PostgreSQL 17/Redis
+[50358160875](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/50358160875)
+e implantada em `/opt/preconsulta/releases/i71-a9918b4`, commit
+`a9918b4f04ccf1200b9e0bf4b11ae871bc7ff02e`, imagem
+`preconsulta-e2-app:i71-a9918b4` (`sha256:4ef3ff00ead029e0adc1a92ce47015e43f42dc83faad48c637fadb1b48a29fa9`).
+A migration 0031 já estava aplicada; não houve nova migration. Foram atualizados
+somente `web` e `worker`, sem reiniciar Evolution, PostgreSQL, Redis ou worker
+documental. `manage.py check`, verificação de migrations, ping Celery (`pong`)
+e login HTTP 200 passaram. O evento original foi reproduzido antes desta última
+release e permanece aplicado: convite aceito e entrevista em P1. A correção nova
+reconhece recibo PN alternativo apenas quando há correspondência exata com a prova
+Evolution previamente persistida, classificando-o como aceito pelo provedor, sem
+alegar entrega/leitura e sem retry automático. Nenhuma mensagem foi enviada
+durante esta implantação. O outbound P1 anterior continua `uncertain`; uma
+consulta de leitura não encontrou evidência correspondente na Evolution. A
+Groq não foi ativada: no runtime implantado anteriormente faltava a chave
+operacional, portanto o aceite seguiu pelo E5. CI e testes locais não constituem
+confirmação de entrega WhatsApp.

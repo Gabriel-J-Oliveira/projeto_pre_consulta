@@ -1566,3 +1566,20 @@ vínculo já confirmado pelo lookup para o mesmo telefone canônico e escopo. A
 resposta não é chamada de entrega/leitura; sem essa prova permanece `uncertain` e
 não há retry automático. Isso evita transformar diferença de dígitos em regra de
 identidade.
+
+#### Release I7.1 com recibos PN vinculados
+
+Após CI aprovada no run
+[50358160875](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/50358160875),
+o commit `a9918b4f04ccf1200b9e0bf4b11ae871bc7ff02e` foi publicado no release
+isolado `/opt/preconsulta/releases/i71-a9918b4`, imagem
+`preconsulta-e2-app:i71-a9918b4` (`sha256:4ef3ff00ead029e0adc1a92ce47015e43f42dc83faad48c637fadb1b48a29fa9`).
+A migration 0031 já estava aplicada, sem alteração de schema nesta atualização.
+Somente `web` e `worker` foram recriados com `--no-deps`; Evolution,
+PostgreSQL, Redis, worker documental, sessão, webhook e volumes conservaram os
+mesmos containers. Pós-deploy: `manage.py check` sem alertas,
+`makemigrations --check --dry-run` sem mudanças, Celery `pong` e
+`/accounts/login/` HTTP 200. A validação não enviou mensagens. O outbound P1 já
+incerto segue sem retry e sem confirmação de entrega; a nova regra só reconhece
+resposta PN quando coincide com a prova exata de lookup já persistida no escopo
+do paciente/clínica/instância.
