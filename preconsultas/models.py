@@ -960,6 +960,8 @@ class PilotWhatsAppIdentityBinding(models.Model):
     identity_kind = models.CharField(max_length=8, choices=KIND_CHOICES)
     identity_digest = models.CharField(max_length=64)
     provenance = models.CharField(max_length=24, choices=PROVENANCE_CHOICES)
+    provider_number_digest = models.CharField(max_length=64, blank=True, default="")
+    provider_number_verified_at = models.DateTimeField(null=True, blank=True)
     verified_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
                                     on_delete=models.PROTECT, related_name="verified_whatsapp_identities")
     verified_at = models.DateTimeField(default=timezone.now, editable=False)

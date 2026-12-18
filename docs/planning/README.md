@@ -994,6 +994,13 @@ não são associados nem reprocessados por procedimento manual. A quarentena nã
 exposta à recepção nem ao Admin. Consulte o
 [procedimento vigente](../deploy.md#30-operação-vigente-do-whatsapp--i71).
 
+Na resolução pelo endpoint `chat/whatsappNumbers`, o sistema guarda HMACs
+independentes do JID retornado e do telefone canônico consultado, além do horário
+da prova. Assim um vínculo histórico pode receber evidência atual do provedor sem
+alterar sua proveniência ou confiar apenas nela; a associação só é usada quando
+ambos os valores conferem no escopo da instância e da clínica. A migration 0031
+adiciona esses campos sem alterar vínculos antigos.
+
 ## 33. Verificação auditada de identidade WhatsApp no piloto — aposentada em I7.1
 
 > Histórico: os endpoints, tela, desafio por ligação, revisão e vínculo manual

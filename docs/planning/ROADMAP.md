@@ -2950,9 +2950,18 @@ telefone canônico do atendimento fictício mais recente. A resposta confirmou
 igual ao PN preservado no webhook em quarentena. Essa resposta do próprio provedor
 é a evidência da relação; o aplicativo não deduz o vínculo removendo ou inserindo
 o nono dígito. O serviço passa a resolver essa associação antes do convite e a
-guardar somente o HMAC do JID, escopado por instância/clínica/paciente. O replay
+guardar somente HMACs separados do JID e do telefone consultado, com timestamp da
+prova e escopo por instância/clínica/paciente. A primeira tentativa de replay
+falhou fechada porque havia um vínculo legado `pilot_test_manual` sem evidência
+atual do provedor; nenhuma mensagem nem estado foi alterado. A correção aditiva
+0031 complementa esse vínculo preservando sua proveniência histórica e grava a
+prova exata retornada pela Evolution. O replay
 restrito reprocessa apenas o `CONFIRMO` cifrado e ainda válido que corresponda ao
 JID exato, pelo fluxo normal de webhook, inbox, Celery, consentimento E3 e gate
 Groq existente. Lookups ausentes, respostas ambíguas/conflitantes e mais de uma
-entrevista ativa permanecem bloqueados/quarentenados. Resultado do replay e dos
-testes será registrado após a execução; nenhuma mensagem nova é solicitada.
+entrevista ativa permanecem bloqueados/quarentenados. Validação local da correção:
+`manage.py check` e `makemigrations --check --dry-run` passaram; suíte completa
+SQLite: 537 testes aprovados, 24 ignorados por limitações/concurrency do SQLite;
+`git diff --check` passou. Teste focado do fluxo WhatsApp: 43 testes aprovados.
+CI PostgreSQL/Redis e replay na homologação permanecem pendentes; nenhuma mensagem
+nova é solicitada.

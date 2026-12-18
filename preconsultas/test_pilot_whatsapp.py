@@ -224,18 +224,31 @@ class PilotWhatsAppTests(DemoActors, TestCase):
     def test_provider_lookup_resolves_exact_short_pn_and_reprocesses_preserved_confirmo(self):
         whatsapp.drain(self.fake)
         short_pn = f"{RECIPIENT[:4]}{RECIPIENT[5:]}@s.whatsapp.net"
+        provider_identity = identities_from_key({"remoteJid": short_pn})[0]
+        # A historical test-only link must not be trusted alone. The later
+        # exact provider lookup adds proof without rewriting its origin.
+        prior_binding = PilotWhatsAppIdentityBinding.objects.create(
+            instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
+            identity_kind="pn", identity_digest=identity_digest(CONFIG.instance, provider_identity),
+            provenance="pilot_test_manual",
+        )
         event = self.event(id="IN-PROVIDER-LOOKUP")
         event["data"]["key"].update({"remoteJid": short_pn, "remoteJidAlt": None})
         self.assertEqual(self.post(event).json(), {"status": "quarantined"})
         quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
         self.assertEqual(quarantined.state, "pending")
 
-        self.fake.resolve_whatsapp_number.return_value = identities_from_key({"remoteJid": short_pn})[0]
+        self.fake.resolve_whatsapp_number.return_value = provider_identity
         resolved = whatsapp.resolve_existing_invite_identity(self.invite_id, self.fake)
         quarantined.refresh_from_db()
+        prior_binding.refresh_from_db()
+        self.assertEqual(prior_binding.provenance, "pilot_test_manual")
+        self.assertTrue(prior_binding.provider_number_digest)
+        self.assertIsNotNone(prior_binding.provider_number_verified_at)
         self.assertEqual(resolved["reprocessed"], 1)
         self.assertEqual(quarantined.state, "reprocessed")
-        self.assertEqual(quarantined.verified_binding.provenance, "provider_number_lookup")
+        self.assertEqual(quarantined.verified_binding.provenance, "pilot_test_manual")
+        self.assertTrue(quarantined.verified_binding.provider_number_digest)
         incoming = PilotWhatsAppIncoming.objects.get()
         self.assertEqual(incoming.state, "pending")
         self.assertTrue(incoming.external_ai_identity_verified)

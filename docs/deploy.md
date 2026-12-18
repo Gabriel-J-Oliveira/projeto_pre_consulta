@@ -1549,11 +1549,13 @@ guarde o PN em claro.
 O webhook usa esse vínculo exato para resolver respostas. Eventos autenticados
 anteriores que ficaram em quarentena podem ser reaplicados pelo serviço interno
 `resolve_existing_invite_identity(invite_id, client)`: ele consulta a Evolution,
-cria o vínculo de proveniência `provider_number_lookup` e só reapresenta eventos
+persiste HMACs separados do JID e do telefone consultado, e só reapresenta eventos
 pendentes, não expirados, de `CONFIRMO` cujo digest HMAC corresponda ao JID
-retornado. O evento percorre novamente o webhook/inbox e o worker normais; a
-função não altera estado de entrevista diretamente. Conflitos e convites
-simultâneos permanecem sem associação. A migration 0030 altera apenas as escolhas
-de proveniência do vínculo; não reescreve registros. Execute-a em um release após
-backup e confirme o plano antes de atualizar web e worker. Não atualize Evolution
-nem envie convite novo para reprocessar um evento preservado.
+retornado. A prova do telefone permite complementar um vínculo histórico sem
+reescrever sua proveniência anterior; o digest, a data da consulta e o vínculo
+continuam escopados à instância/clínica/paciente. O evento percorre novamente o
+webhook/inbox e o worker normais; a função não altera estado de entrevista
+diretamente. Conflitos e convites simultâneos permanecem sem associação. A
+migration 0031 adiciona os dois campos de prova sem reescrever registros; faça
+backup, confira o plano e aplique-a antes de atualizar web e worker. Não atualize
+Evolution nem envie convite novo para reprocessar um evento preservado.

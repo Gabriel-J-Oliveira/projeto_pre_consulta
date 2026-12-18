@@ -8,6 +8,7 @@ import hashlib
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from . import interview, conversational_ai, ai_session_gate
@@ -23,12 +24,11 @@ from .state_engine import authorized_roles
 from .whatsapp_evolution import (EvolutionClient, EvolutionConfig, SendReceipt, TransportError,
                                  phone_jid, valid_message_id)
 from .whatsapp_identity import (decrypt_payload, encrypt_payload, event_digest, identities_from_key,
-                                identity_digest)
+                                identity_digest, provider_number_digest)
 
 MAX_WEBHOOK_BYTES = 65536
 CLAIM_TIMEOUT = timedelta(seconds=90)
 BACKOFF = (5, 30)
-TRUSTED_IDENTITY_PROVENANCES = {"provider_pair", "provider_number_lookup"}
 logger = logging.getLogger(__name__)
 
 
@@ -51,6 +51,21 @@ def _plain_consent_decision(text):
     if value == "recuso":
         return "RECUSO"
     return None
+
+
+def _has_trusted_identity_evidence(binding):
+    return (binding.provenance == "provider_pair"
+            or (bool(binding.provider_number_digest) and binding.provider_number_verified_at is not None))
+
+
+def _binding_matches_phone(binding, instance, phone):
+    if binding.provenance == "provider_pair":
+        return True
+    try:
+        return (binding.provider_number_verified_at is not None
+                and binding.provider_number_digest == provider_number_digest(instance, phone))
+    except PhoneNumberError:
+        return False
 
 
 def _untagged_consent_invites(instance, recipient, decision, occurred_at):
@@ -471,13 +486,11 @@ def receive_webhook(raw, config):
         return _quarantine_unresolved(parsed, config)
     bindings = []
     if recipient is None:
-        accepted_provenances = TRUSTED_IDENTITY_PROVENANCES
         for identity in parsed["identities"]:
             bindings.extend(PilotWhatsAppIdentityBinding.objects.select_related("patient", "clinic").filter(
                 instance=config.instance,
                 identity_digest=identity_digest(config.instance, identity),
-                provenance__in=accepted_provenances,
-            ))
+            ).filter(Q(provenance="provider_pair") | Q(provider_number_digest__gt="")))
         bindings = list({item.pk: item for item in bindings}.values())
         patients = {item.patient_id for item in bindings}
         if len(patients) == 1 and bindings:
@@ -486,6 +499,9 @@ def receive_webhook(raw, config):
                 recipient = normalize_phone(patient.phone)
             except PhoneNumberError:
                 recipient = None
+            if recipient and not all(_binding_matches_phone(item, config.instance, recipient)
+                                     for item in bindings):
+                recipient = None
         if recipient is None:
             return _quarantine_unresolved(parsed, config)
     else:
@@ -493,8 +509,7 @@ def receive_webhook(raw, config):
             bindings.extend(PilotWhatsAppIdentityBinding.objects.select_related("patient", "clinic").filter(
                 instance=config.instance,
                 identity_digest=identity_digest(config.instance, identity),
-                provenance__in=TRUSTED_IDENTITY_PROVENANCES,
-            ))
+            ).filter(Q(provenance="provider_pair") | Q(provider_number_digest__gt="")))
         # A provider ID already bound to another patient is a conflict even if a
         # second JID field happens to look like a canonical phone.
         for item in bindings:
@@ -503,6 +518,8 @@ def receive_webhook(raw, config):
             except PhoneNumberError:
                 return _quarantine_unresolved(parsed, config)
             if mapped_phone != recipient:
+                return _quarantine_unresolved(parsed, config)
+            if not _binding_matches_phone(item, config.instance, recipient):
                 return _quarantine_unresolved(parsed, config)
     if text is None:
         return "ignored"
@@ -569,7 +586,8 @@ def receive_webhook(raw, config):
     identity_verified = (
         any(item.kind == "pn" and item.phone == recipient for item in parsed["identities"])
         or any(item.patient_id == patient_id and item.clinic_id == clinic_id
-               and item.provenance in TRUSTED_IDENTITY_PROVENANCES
+               and _has_trusted_identity_evidence(item)
+               and _binding_matches_phone(item, config.instance, recipient)
                for item in bindings)
     )
     for identity in parsed["identities"]:
@@ -809,13 +827,18 @@ def _bind_provider_number_lookup(invite_id, identity, config):
             or (identity.phone is not None and identity.phone != recipient)):
         return None
     digest = identity_digest(invite.instance, identity)
+    number_digest = provider_number_digest(invite.instance, recipient)
     binding = PilotWhatsAppIdentityBinding.objects.select_for_update().filter(
         instance=invite.instance, clinic_id=consultation.clinic_id, identity_digest=digest,
     ).first()
     if binding:
         if (binding.patient_id != consultation.patient_id or binding.identity_kind != identity.kind
-                or binding.provenance not in TRUSTED_IDENTITY_PROVENANCES):
+                or (binding.provider_number_digest and binding.provider_number_digest != number_digest)):
             return None
+        if binding.provider_number_digest != number_digest or binding.provider_number_verified_at is None:
+            binding.provider_number_digest = number_digest
+            binding.provider_number_verified_at = timezone.now()
+            binding.save(update_fields=["provider_number_digest", "provider_number_verified_at"])
         return binding
     try:
         with transaction.atomic():
@@ -823,6 +846,7 @@ def _bind_provider_number_lookup(invite_id, identity, config):
                 instance=invite.instance, clinic_id=consultation.clinic_id,
                 patient_id=consultation.patient_id, identity_kind=identity.kind,
                 identity_digest=digest, provenance="provider_number_lookup",
+                provider_number_digest=number_digest, provider_number_verified_at=timezone.now(),
             )
     except IntegrityError:
         binding = PilotWhatsAppIdentityBinding.objects.filter(
@@ -830,7 +854,8 @@ def _bind_provider_number_lookup(invite_id, identity, config):
         ).first()
         if (binding and binding.patient_id == consultation.patient_id
                 and binding.identity_kind == identity.kind
-                and binding.provenance in TRUSTED_IDENTITY_PROVENANCES):
+                and binding.provider_number_digest == number_digest
+                and binding.provider_number_verified_at is not None):
             return binding
         return None
 
@@ -838,7 +863,7 @@ def _bind_provider_number_lookup(invite_id, identity, config):
 @transaction.atomic
 def _reprocess_provider_resolved_quarantine(binding, config):
     """Replay only preserved CONFIRMO events whose exact JID now has provider proof."""
-    if (binding.instance != config.instance or binding.provenance not in TRUSTED_IDENTITY_PROVENANCES):
+    if binding.instance != config.instance or not _has_trusted_identity_evidence(binding):
         return 0
     now = timezone.now()
     events = PilotWhatsAppQuarantinedEvent.objects.select_for_update().filter(
