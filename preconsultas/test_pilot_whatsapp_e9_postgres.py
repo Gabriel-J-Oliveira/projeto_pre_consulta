@@ -244,7 +244,16 @@ class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
         self.assertEqual(quarantined.state, "pending")
         self.assertEqual(quarantined.expires_at - quarantined.received_at, timedelta(hours=24))
         self.assertEqual(PilotWhatsAppQuarantinedEvent.objects.count(), 1)
-        self.assertFalse(PilotWhatsAppIdentityBinding.objects.exists())
+        resolved_pn = identities_from_key({"remoteJid": f"{RECIPIENT}@s.whatsapp.net"})[0]
+        unknown_lid = identities_from_key({"remoteJid": "123456789012345@lid"})[0]
+        self.assertTrue(PilotWhatsAppIdentityBinding.objects.filter(
+            instance=CONFIG.instance, clinic=self.case.clinic, patient=self.case.patient,
+            identity_digest=identity_digest(CONFIG.instance, resolved_pn),
+            provenance="provider_number_lookup",
+        ).exists())
+        self.assertFalse(PilotWhatsAppIdentityBinding.objects.filter(
+            instance=CONFIG.instance, identity_digest=identity_digest(CONFIG.instance, unknown_lid),
+        ).exists())
         self.assertEqual(InterviewSession.objects.get(pk=invite.session_id).state, "created")
 
     @skipUnlessDBFeature("has_select_for_update")
