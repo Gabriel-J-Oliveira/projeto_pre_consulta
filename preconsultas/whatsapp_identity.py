@@ -64,6 +64,13 @@ def identity_digest(instance, identity):
     return hmac.new(_derived_key(b"identity-map-v1"), material, hashlib.sha256).hexdigest()
 
 
+def provider_number_digest(instance, canonical_phone):
+    """Opaque proof that Evolution mapped this canonical phone to a provider ID."""
+    material = f"{instance}\0{normalize_phone(canonical_phone)}".encode("utf-8")
+    return hmac.new(_derived_key(b"provider-number-lookup-v1"), material,
+                    hashlib.sha256).hexdigest()
+
+
 def event_digest(instance, provider_id):
     material = f"{instance}\0{provider_id}".encode("utf-8")
     return hmac.new(_derived_key(b"quarantine-event-v1"), material, hashlib.sha256).hexdigest()

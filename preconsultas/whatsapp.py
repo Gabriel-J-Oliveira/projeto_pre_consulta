@@ -4,13 +4,11 @@ import json
 import logging
 import os
 import re
-import hmac
 import hashlib
-from secrets import randbelow, token_hex
-from django.db.models import Q
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from . import interview, conversational_ai, ai_session_gate
@@ -18,79 +16,29 @@ from .answer_evaluation import DECLINE as DECLINE_ANSWERS, UNKNOWN as UNKNOWN_AN
 from .models import (Consultation, InterviewEvent, InterviewSession, PilotWhatsAppDeliveryAttempt,
                      Patient, PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOperationalEvent, PilotWhatsAppOutbound,
-                     PilotWhatsAppQuarantinedEvent, PilotWhatsAppIdentityProof,
-                     PilotWhatsAppTestIdentityLink, PilotWhatsAppTestContactAuthorization,
-                     PilotWhatsAppInvitationIdentityLink)
+                     PilotWhatsAppQuarantinedEvent)
 from .pilot_contracts import fingerprint, validate
 from .pilot_contracts.validation import event_identity
 from .phone_numbers import PhoneNumberError, normalize_phone
 from .state_engine import authorized_roles
-from .permissions import reception_clinics
 from .whatsapp_evolution import (EvolutionClient, EvolutionConfig, SendReceipt, TransportError,
                                  phone_jid, valid_message_id)
 from .whatsapp_identity import (decrypt_payload, encrypt_payload, event_digest, identities_from_key,
-                                identity_digest, voice_challenge_digest)
+                                identity_digest, provider_number_digest)
 
-REPLY = re.compile(r"(ACEITO|RECUSO) ([A-F0-9]{12})", re.ASCII | re.IGNORECASE)
 MAX_WEBHOOK_BYTES = 65536
 CLAIM_TIMEOUT = timedelta(seconds=90)
 BACKOFF = (5, 30)
 logger = logging.getLogger(__name__)
 
 
-def single_operator_identity_proof_enabled():
-    """Opt-in pilot mode; independent review remains the safe default."""
-    return os.getenv("PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF", "false").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
-
-
-def test_identity_link_enabled():
-    """Two explicit settings are required; every other environment is closed."""
-    enabled = os.getenv("PILOT_WA_TEST_IDENTITY_LINK_ENABLED", "false").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
-    environment = os.getenv("PRECONSULTA_DEPLOYMENT_ENV", "production").strip().lower()
-    return enabled and environment == "homologation"
-
-
-def test_identity_allowlist_patient_ids():
-    """Patient records explicitly allowed for the single-operator test tool."""
-    raw = os.getenv("PILOT_WA_TEST_ALLOWED_PATIENT_IDS", "")
-    values = set()
-    for item in raw.split(","):
-        item = item.strip()
-        if not item or not item.isascii() or not item.isdecimal():
-            return set()
-        patient_id = int(item)
-        if patient_id <= 0:
-            return set()
-        values.add(patient_id)
-    return values
-
-
 def test_automation_enabled():
-    """Auto-invite and invite-code identity linking are opt-in for homologation only."""
+    """Automatic fictitious pilot actions are opt-in for homologation only."""
     enabled = os.getenv("PILOT_WA_TEST_AUTOMATION_ENABLED", "false").strip().lower() in {
         "1", "true", "yes", "on",
     }
     environment = os.getenv("PRECONSULTA_DEPLOYMENT_ENV", "production").strip().lower()
     return enabled and environment == "homologation"
-
-
-def _is_test_identity_operator(actor):
-    return bool(actor and actor.is_authenticated and actor.is_active
-                and actor.is_staff and actor.is_superuser and test_identity_link_enabled())
-
-
-def _is_homologation_reception_operator(actor, clinic_id, patient_id=None):
-    if not (actor and actor.is_authenticated and actor.is_active and test_identity_link_enabled()
-            and test_automation_enabled() and patient_id in test_identity_allowlist_patient_ids()):
-        return False
-    try:
-        return reception_clinics(actor).filter(pk=clinic_id).exists()
-    except PermissionDenied:
-        return False
 
 
 def _plain_consent_decision(text):
@@ -105,9 +53,58 @@ def _plain_consent_decision(text):
     return None
 
 
+def _has_trusted_identity_evidence(binding):
+    return (binding.provenance == "provider_pair"
+            or (bool(binding.provider_number_digest) and binding.provider_number_verified_at is not None))
+
+
+def _binding_matches_phone(binding, instance, phone):
+    if binding.provenance == "provider_pair":
+        return True
+    try:
+        return (binding.provider_number_verified_at is not None
+                and binding.provider_number_digest == provider_number_digest(instance, phone))
+    except PhoneNumberError:
+        return False
+
+
+def _receipt_matches_provider_binding(invite, receipt):
+    """Accept an alternate send JID only when this exact identity was provider-resolved."""
+    if (not isinstance(receipt, SendReceipt) or not valid_message_id(receipt.message_id)
+            or not receipt.provider_identities):
+        return False
+    consultation = invite.session.consultation
+    try:
+        phone = normalize_phone(invite.recipient)
+        expected_phone_digest = provider_number_digest(invite.instance, phone)
+    except PhoneNumberError:
+        return False
+    verified = False
+    for identity in receipt.provider_identities:
+        digest = identity_digest(invite.instance, identity)
+        bindings = PilotWhatsAppIdentityBinding.objects.filter(
+            instance=invite.instance, identity_digest=digest, identity_kind=identity.kind,
+        )
+        if bindings.exclude(patient_id=consultation.patient_id).exists():
+            return False
+        scoped = bindings.filter(
+            clinic_id=consultation.clinic_id, patient_id=consultation.patient_id,
+        )
+        if scoped.exists() and any(
+            binding.provider_number_digest == expected_phone_digest
+            and binding.provider_number_verified_at is not None
+            and _binding_matches_phone(binding, invite.instance, phone)
+            for binding in scoped
+        ):
+            verified = True
+    return verified
+
+
 def _untagged_consent_invites(instance, recipient, decision, occurred_at):
     """Find one time-valid P0/P9 destination without guessing between sessions."""
-    eligible_states = {"sending", "accepted", "uncertain"}
+    # An authenticated reply may race the provider's send receipt. Retain a
+    # matching inbound for the worker to apply only after acceptance is known.
+    eligible_states = {"pending", "sending", "accepted", "uncertain"}
     queryset = PilotWhatsAppInvite.objects.select_for_update().filter(
         instance=instance, active=True, state__in=eligible_states,
         session__consultation__appointment_status=Consultation.APPOINTMENT_SCHEDULED,
@@ -262,8 +259,21 @@ def queue_invite(session_id, *, actor, expected_revision, recipient, config):
         return existing.pk
     return PilotWhatsAppInvite.objects.create(
         session=session, operator=operator, instance=config.instance, recipient=recipient,
-        expected_revision=expected_revision, reply_code=token_hex(6).upper(),
+        expected_revision=expected_revision,
     ).pk
+
+
+def _invitation_message(invite):
+    """Minimal appointment details plus the single, code-free consent choice."""
+    consultation = invite.session.consultation
+    scheduled = timezone.localtime(consultation.scheduled_for)
+    return (
+        f"Olá, {consultation.patient.name}! Você tem uma consulta agendada com "
+        f"{consultation.doctor.name}, no dia {scheduled:%d/%m/%Y}, às {scheduled:%H:%M}, "
+        f"na {consultation.clinic.name}.\n\n"
+        "Confirma os dados e concorda em iniciar seu pré-atendimento por WhatsApp?\n\n"
+        "Responda CONFIRMO para continuar ou RECUSO caso não queira participar."
+    )
 
 
 @transaction.atomic
@@ -491,21 +501,28 @@ def receive_webhook(raw, config):
                                                parsed["occurred"])
     correlation = event_digest(config.instance, provider_id)
     logger.info("pilot_wa stage=webhook_event outcome=parsed correlation=%s", correlation[:16])
+    # A delivered webhook retry may arrive after P0 has already been consumed.
+    # Deduplicate by the authenticated provider event before matching the
+    # command against the now-advanced interview state.
+    stable = {"provider_message_id": provider_id, "text": text, "occurred_at": occurred.isoformat()}
+    event_version = fingerprint(stable)
+    known_event = PilotWhatsAppIncoming.objects.filter(correlation_digest=correlation).first()
+    if known_event:
+        if known_event.event_version == event_version:
+            logger.info("pilot_wa stage=inbox outcome=duplicate correlation=%s", correlation[:16])
+            return "duplicate"
+        logger.warning("pilot_wa stage=inbox outcome=rejected reason=event_conflict correlation=%s",
+                       correlation[:16])
+        return "conflict"
     if parsed["identity_conflict"]:
         return _quarantine_unresolved(parsed, config)
     bindings = []
     if recipient is None:
-        accepted_provenances = ["provider_pair", "independent_voice_call"]
-        if test_identity_link_enabled():
-            accepted_provenances.append("pilot_test_manual")
-        if test_automation_enabled():
-            accepted_provenances.append("homologation_invite_code")
         for identity in parsed["identities"]:
             bindings.extend(PilotWhatsAppIdentityBinding.objects.select_related("patient", "clinic").filter(
                 instance=config.instance,
                 identity_digest=identity_digest(config.instance, identity),
-                provenance__in=accepted_provenances,
-            ))
+            ).filter(Q(provenance="provider_pair") | Q(provider_number_digest__gt="")))
         bindings = list({item.pk: item for item in bindings}.values())
         patients = {item.patient_id for item in bindings}
         if len(patients) == 1 and bindings:
@@ -514,6 +531,9 @@ def receive_webhook(raw, config):
                 recipient = normalize_phone(patient.phone)
             except PhoneNumberError:
                 recipient = None
+            if recipient and not all(_binding_matches_phone(item, config.instance, recipient)
+                                     for item in bindings):
+                recipient = None
         if recipient is None:
             return _quarantine_unresolved(parsed, config)
     else:
@@ -521,7 +541,7 @@ def receive_webhook(raw, config):
             bindings.extend(PilotWhatsAppIdentityBinding.objects.select_related("patient", "clinic").filter(
                 instance=config.instance,
                 identity_digest=identity_digest(config.instance, identity),
-            ))
+            ).filter(Q(provenance="provider_pair") | Q(provider_number_digest__gt="")))
         # A provider ID already bound to another patient is a conflict even if a
         # second JID field happens to look like a canonical phone.
         for item in bindings:
@@ -531,24 +551,16 @@ def receive_webhook(raw, config):
                 return _quarantine_unresolved(parsed, config)
             if mapped_phone != recipient:
                 return _quarantine_unresolved(parsed, config)
+            if not _binding_matches_phone(item, config.instance, recipient):
+                return _quarantine_unresolved(parsed, config)
     if text is None:
         return "ignored"
-    tagged = REPLY.fullmatch(text)
     plain_decision = _plain_consent_decision(text)
-    if tagged:
-        decision, code = (part.upper() for part in tagged.groups())
-        invites = PilotWhatsAppInvite.objects.select_for_update().filter(
-            Q(state__in=("sending", "accepted", "uncertain"))
-            | Q(state="pending", recovery_used=True),
-            instance=config.instance, reply_code=code,
-        ).select_related("session")
-    elif plain_decision:
+    if plain_decision:
         # CONFIRMO/RECUSO can identify P0; CONFIRMO can also identify P9.
-        # The state/question and a unique exact recipient match disambiguate them.
-        decision, code = plain_decision, None
-        invites = _untagged_consent_invites(config.instance, recipient, decision, occurred)
+        # Session stage and a unique, provider-linked invite disambiguate them.
+        invites = _untagged_consent_invites(config.instance, recipient, plain_decision, occurred)
     else:
-        decision, code = None, None
         invites = PilotWhatsAppInvite.objects.select_for_update().filter(
             instance=config.instance, active=True, state="accepted",
             session__state__in=("in_progress", "awaiting_confirmation", "paused"),
@@ -565,6 +577,9 @@ def receive_webhook(raw, config):
         invites = candidates
     invites = list(invites)
     if bindings:
+        if len(invites) > 1:
+            logger.warning("pilot_wa stage=invite_match outcome=quarantined reason=ambiguous_active_invites")
+            return _quarantine_unresolved(parsed, config)
         binding_scopes = {(item.patient_id, item.clinic_id) for item in bindings}
         invites = [item for item in invites
                    if (item.session.consultation.patient_id,
@@ -577,15 +592,15 @@ def receive_webhook(raw, config):
         logger.warning("pilot_wa stage=invite_match outcome=rejected reason=ambiguous_active_recipient")
         return "ignored"
     if invite is None:
-        logger.warning("pilot_wa stage=invite_match outcome=rejected tagged_reply=%s plain_consent=%s",
-                       bool(tagged), bool(plain_decision))
+        logger.warning("pilot_wa stage=invite_match outcome=rejected plain_consent=%s",
+                       bool(plain_decision))
     else:
         logger.info("pilot_wa stage=invite_match outcome=matched")
     first_started = (invite.delivery_attempts.order_by("started_at").values_list("started_at", flat=True).first()
                      if invite else None)
     first_started = first_started or (invite.started_at if invite else None)
     if invite is None:
-        if invite is None and parsed["recipient"] is None:
+        if parsed["recipient"] is None or bindings:
             return _quarantine_unresolved(parsed, config)
         logger.warning("pilot_wa stage=inbox outcome=ignored reason=invite_not_unique")
         return "ignored"
@@ -603,14 +618,9 @@ def receive_webhook(raw, config):
     identity_verified = (
         any(item.kind == "pn" and item.phone == recipient for item in parsed["identities"])
         or any(item.patient_id == patient_id and item.clinic_id == clinic_id
-               and item.provenance in {"provider_pair", "independent_voice_call"}
+               and _has_trusted_identity_evidence(item)
+               and _binding_matches_phone(item, config.instance, recipient)
                for item in bindings)
-        or (test_identity_link_enabled() and any(
-            item.patient_id == patient_id and item.clinic_id == clinic_id
-            and item.provenance == "pilot_test_manual"
-            and item.test_link_audits.filter(fictitious_record_confirmed=True).exists()
-            for item in bindings
-        ))
     )
     for identity in parsed["identities"]:
         if identity.kind != "lid":
@@ -619,15 +629,13 @@ def receive_webhook(raw, config):
                             for item in parsed["identities"])
         if not provider_pair:
             continue
-        binding, created_binding = PilotWhatsAppIdentityBinding.objects.get_or_create(
+        binding = PilotWhatsAppIdentityBinding.objects.select_for_update().filter(
             instance=config.instance, clinic_id=clinic_id,
             identity_digest=identity_digest(config.instance, identity),
-            defaults={"patient_id": patient_id, "identity_kind": "lid", "provenance": "provider_pair"},
-        )
-        if not created_binding and binding.patient_id != patient_id:
+            provenance="provider_pair",
+        ).first()
+        if binding and (binding.patient_id != patient_id or binding.identity_kind != "lid"):
             return _quarantine_unresolved(parsed, config)
-    stable = {"provider_message_id": provider_id, "text": text, "occurred_at": occurred.isoformat()}
-    event_version = fingerprint(stable)
     event = validate({
         "contract_version": "channel.v1", "operation": "message_received",
         "request_id": f"wa-{event_version}", "session_id": invite.session_id, "expected_revision": None,
@@ -688,807 +696,7 @@ def _quarantine_unresolved(parsed, config):
     else:
         logger.info("pilot_wa stage=identity_quarantine outcome=duplicate state=%s correlation=%s",
                     event.state, event.event_digest[:16])
-    if event.state == "pending" and test_automation_enabled():
-        try:
-            result = _auto_link_homologation_acceptance(event, config)
-        except IntegrityError:
-            logger.info("pilot_wa stage=homologation_identity outcome=deferred "
-                        "reason=concurrent_identity_conflict correlation=%s", event.event_digest[:16])
-            result = None
-        except (ChannelError, PermissionDenied, ValidationError) as error:
-            # Expected eligibility/race failures must not discard the already
-            # authenticated encrypted event from quarantine.
-            logger.info("pilot_wa stage=homologation_identity outcome=deferred reason=%s correlation=%s",
-                        str(error)[:48], event.event_digest[:16])
-            result = None
-        if result in {"recorded", "duplicate"}:
-            return result
     return "quarantined" if created else "duplicate"
-
-
-@transaction.atomic
-def verify_and_reprocess_quarantined_event(event_id, *, actor, patient_id, clinic_id,
-                                           identity_proof=None, test_identity_link=None,
-                                           invitation_identity_links=()):
-    """Reprocess with exact PN, provider mapping, or a completed voice proof.
-
-    A caller-supplied confirmation flag is not identity evidence. An independent
-    proof must include a valid one-time challenge and independently reviewable
-    call record before it can authorize a new identity binding.
-    """
-    event = PilotWhatsAppQuarantinedEvent.objects.select_for_update().filter(
-        pk=event_id, state="pending", expires_at__gt=timezone.now(),
-    ).first()
-    if event is None:
-        raise ChannelError("quarantine_not_reprocessable")
-    payload = decrypt_payload(event.encrypted_payload)
-    text = payload.get("text")
-    match = REPLY.fullmatch(text or "")
-    plain_decision = _plain_consent_decision(text)
-    test_plain = bool(
-        match is None and plain_decision in {"CONFIRMO", "RECUSO"}
-        and test_identity_link is not None and test_identity_link.event_id == event.pk
-        and test_identity_link.justification == "homologation_one_click_allowlisted_test"
-        and _is_homologation_reception_operator(actor, clinic_id, patient_id)
-    )
-    if not match and not test_plain:
-        raise ChannelError("verified_reply_not_supported")
-    occurred_at = datetime.fromisoformat(payload["occurred_at"])
-    identities = identities_from_key(payload.get("key", {}))
-    if not identities:
-        raise ChannelError("quarantine_identity_missing")
-    patient = Patient.objects.filter(pk=patient_id).first()
-    if patient is None:
-        raise ChannelError("verified_identity_invite_mismatch")
-    try:
-        recipient = normalize_phone(patient.phone)
-    except PhoneNumberError:
-        raise ChannelError("patient_contact_missing") from None
-    canonical_pns = {identity.phone for identity in identities
-                     if identity.kind == "pn" and identity.phone is not None}
-    if len(canonical_pns) > 1:
-        raise ChannelError("identity_provider_conflict")
-    exact_pn = any(identity.kind == "pn" and identity.phone == recipient for identity in identities)
-    digests = [identity_digest(event.instance, identity) for identity in identities]
-    bindings = list(PilotWhatsAppIdentityBinding.objects.filter(
-        instance=event.instance, clinic_id=clinic_id, identity_digest__in=digests,
-    ))
-    if any(item.patient_id != patient_id for item in bindings):
-        raise ChannelError("identity_already_bound")
-    trusted_provenances = {"provider_pair", "independent_voice_call"}
-    if test_identity_link_enabled():
-        trusted_provenances.add("pilot_test_manual")
-    provider_bound = {item.identity_digest for item in bindings if item.provenance in trusted_provenances}
-    auto_links = list(invitation_identity_links or ())
-    auto_link_bound = bool(
-        test_automation_enabled() and auto_links
-        and all(link.event_id == event.pk and link.instance == event.instance
-                and link.patient_id == patient_id and link.clinic_id == clinic_id
-                and link.identity_digest in digests
-                and link.binding_id and link.binding.provenance == "homologation_invite_code"
-                and link.binding.patient_id == patient_id
-                and link.authorization.participant_authorized
-                and link.authorization.instance == event.instance
-                and link.authorization.consultation_id == link.invite.session.consultation_id
-                and match is not None and link.invite.reply_code == match.group(2).upper()
-                for link in auto_links)
-        and {link.identity_digest for link in auto_links} == {
-            digest for digest in digests
-            if not any(binding.identity_digest == digest and binding.provenance in trusted_provenances
-                       for binding in bindings)
-        }
-    )
-    proof_bound = bool(
-        identity_proof
-        and identity_proof.event_id == event.pk
-        and identity_proof.state == "verified"
-        and identity_proof.instance == event.instance
-        and identity_proof.patient_id == patient_id
-        and identity_proof.clinic_id == clinic_id
-        and identity_proof.identity_digest in digests
-        and identity_proof.verified_at is not None
-        and identity_proof.call_reference
-        and identity_proof.evidence_sha256
-    )
-    test_link_bound = bool(
-        test_identity_link
-        and (_is_test_identity_operator(actor)
-             or _is_homologation_reception_operator(actor, clinic_id, patient_id))
-        and test_identity_link.event_id == event.pk
-        and test_identity_link.operator_id == actor.pk
-        and test_identity_link.patient_id == patient_id
-        and test_identity_link.clinic_id == clinic_id
-        and test_identity_link.instance == event.instance
-        and test_identity_link.fictitious_record_confirmed
-        and test_identity_link.identity_digest in digests
-        and test_identity_link.binding.provenance in {
-            "provider_pair", "independent_voice_call", "pilot_test_manual", "homologation_invite_code",
-        }
-        and test_identity_link.binding.patient_id == patient_id
-        and test_identity_link.justification
-    )
-    has_provider_identity = (exact_pn or any(digest in provider_bound for digest in digests)
-                             or proof_bound or test_link_bound or auto_link_bound)
-    if not has_provider_identity:
-        raise ChannelError("independent_identity_proof_required")
-    provider_pair = exact_pn and any(identity.kind == "lid" for identity in identities)
-    if (not exact_pn and not test_link_bound and not auto_link_bound and any(identity.kind == "lid"
-                             and identity_digest(event.instance, identity) not in provider_bound
-                             for identity in identities)):
-        raise ChannelError("independent_identity_proof_required")
-    if match:
-        candidates = list(PilotWhatsAppInvite.objects.select_for_update().select_related(
-            "session__consultation__patient", "operator",
-        ).filter(
-            instance=event.instance, reply_code=match.group(2).upper(),
-            session__consultation__patient_id=patient_id,
-            session__consultation__clinic_id=clinic_id,
-            state__in=("sending", "accepted", "uncertain"),
-            active=True, session__consultation__appointment_status=Consultation.APPOINTMENT_SCHEDULED,
-            session__consultation__status__in=(Consultation.STATUS_NOT_STARTED,
-                                                Consultation.STATUS_IN_PROGRESS,
-                                                Consultation.STATUS_READY),
-        )[:2])
-    else:
-        # The code-free consent path is available only for the explicitly
-        # audited, allowlisted homologation action and must resolve to one P0.
-        candidates = [item for item in _untagged_consent_invites(
-            event.instance, recipient, plain_decision, occurred_at,
-        ) if item.session.consultation.patient_id == patient_id
-            and item.session.consultation.clinic_id == clinic_id][:2]
-    if len(candidates) != 1:
-        raise ChannelError("verified_identity_invite_mismatch")
-    invite = candidates[0]
-    consultation = invite.session.consultation
-    if not (test_link_bound and _is_test_identity_operator(actor)) and (
-            not authorized_roles(actor, consultation)):
-        raise PermissionDenied
-    try:
-        consultation_recipient = normalize_phone(consultation.patient.phone)
-    except PhoneNumberError:
-        raise ChannelError("patient_contact_missing") from None
-    if consultation_recipient != recipient:
-        raise ChannelError("verified_identity_invite_mismatch")
-    if not _recipient_matches(invite, recipient):
-        raise ChannelError("verified_identity_invite_mismatch")
-    if auto_link_bound:
-        authorization = PilotWhatsAppTestContactAuthorization.objects.filter(
-            consultation=consultation, patient_id=patient_id, clinic_id=clinic_id,
-            instance=event.instance, participant_authorized=True,
-        ).first()
-        if authorization is None or any(link.authorization_id != authorization.pk for link in auto_links):
-            raise ChannelError("test_contact_authorization_missing")
-    binding = next((item for item in bindings if item.provenance in trusted_provenances), None)
-    if auto_link_bound:
-        binding = auto_links[0].binding
-    if proof_bound:
-        binding = next((item for item in bindings
-                        if item.identity_digest == identity_proof.identity_digest), binding)
-    if exact_pn:
-        for identity in identities:
-            if identity.kind != "pn" or identity.phone != recipient:
-                continue
-            digest = identity_digest(event.instance, identity)
-            binding, created = PilotWhatsAppIdentityBinding.objects.get_or_create(
-                instance=event.instance, clinic_id=clinic_id, identity_digest=digest,
-                defaults={"patient_id": patient_id, "identity_kind": "pn", "provenance": "provider_pair"},
-            )
-            if not created and binding.patient_id != patient_id:
-                raise ChannelError("identity_already_bound")
-    if provider_pair:
-        for identity in identities:
-            if identity.kind != "lid":
-                continue
-            digest = identity_digest(event.instance, identity)
-            binding, created = PilotWhatsAppIdentityBinding.objects.get_or_create(
-                instance=event.instance, clinic_id=clinic_id, identity_digest=digest,
-                defaults={"patient_id": patient_id, "identity_kind": "lid", "provenance": "provider_pair"},
-            )
-            if not created and binding.patient_id != patient_id:
-                raise ChannelError("identity_already_bound")
-    replay = {
-        "event": "messages.upsert", "instance": event.instance,
-        "data": {"key": {**payload["key"], "id": payload["provider_id"], "fromMe": False},
-                 "message": {"conversation": text},
-                 "messageTimestamp": int(datetime.fromisoformat(payload["occurred_at"]).timestamp())},
-    }
-    result = receive_webhook(json.dumps(replay, separators=(",", ":")).encode(),
-                             EvolutionConfig(event.instance, "0" * 64, "0" * 64))
-    if result not in {"recorded", "duplicate"}:
-        raise ChannelError("quarantine_reprocess_failed")
-    event.state, event.verified_binding = "reprocessed", binding
-    event.processed_by, event.processed_at = actor, timezone.now()
-    event.save(update_fields=["state", "verified_binding", "processed_by", "processed_at"])
-    if proof_bound:
-        identity_proof.state = "reprocessed"
-        identity_proof.reprocessed_at = timezone.now()
-        identity_proof.save(update_fields=["state", "reprocessed_at"])
-    logger.info("pilot_wa stage=identity_quarantine outcome=reprocessed provenance=provider_verified correlation=%s",
-                event.event_digest[:16])
-    return result
-
-
-@transaction.atomic
-def _auto_link_homologation_acceptance(event, config):
-    """Use a unique, authorized invitation reply as test-channel possession evidence.
-
-    This is deliberately limited to the explicitly enabled homologation mode. It
-    proves access to the invited conversation for this test, not legal ownership
-    of the phone number. No PN digits are edited or guessed.
-    """
-    if (not test_automation_enabled() or config is None or event.instance != config.instance
-            or event.state != "pending" or event.expires_at <= timezone.now()):
-        return None
-    payload = decrypt_payload(event.encrypted_payload)
-    match = REPLY.fullmatch(payload.get("text") or "")
-    if not match or match.group(1).upper() != "ACEITO":
-        return None
-    identities = identities_from_key(payload.get("key", {}))
-    pn_digests = {identity_digest(event.instance, identity)
-                  for identity in identities if identity.kind == "pn"}
-    if len(pn_digests) != 1 or not identities:
-        return None
-    try:
-        occurred_at = datetime.fromisoformat(payload["occurred_at"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    invite_candidates = list(PilotWhatsAppInvite.objects.select_for_update().select_related(
-        "session__consultation__patient", "session__consultation__doctor",
-    ).filter(
-        instance=event.instance, reply_code=match.group(2).upper(), active=True,
-        state__in=("sending", "accepted", "uncertain"),
-        session__consultation__appointment_status=Consultation.APPOINTMENT_SCHEDULED,
-    )[:2])
-    if len(invite_candidates) != 1:
-        return None
-    invite = invite_candidates[0]
-    consultation = invite.session.consultation
-    if (consultation.status == Consultation.STATUS_CANCELLED
-            or not consultation.doctor.clinics.filter(pk=consultation.clinic_id).exists()
-            or invite.started_at is None or occurred_at < invite.started_at.replace(microsecond=0)):
-        return None
-    authorization = PilotWhatsAppTestContactAuthorization.objects.select_for_update().filter(
-        consultation=consultation, patient_id=consultation.patient_id,
-        clinic_id=consultation.clinic_id, instance=event.instance,
-        participant_authorized=True,
-    ).first()
-    if authorization is None or not authorized_roles(authorization.authorized_by, consultation):
-        return None
-    try:
-        recipient = normalize_phone(consultation.patient.phone)
-    except PhoneNumberError:
-        return None
-    if not _recipient_matches(invite, recipient):
-        return None
-    eligible_for_destination = list(PilotWhatsAppInvite.objects.select_for_update().filter(
-        instance=event.instance, recipient=recipient, active=True,
-        state__in=("sending", "accepted", "uncertain"),
-        session__consultation__appointment_status=Consultation.APPOINTMENT_SCHEDULED,
-        started_at__isnull=False,
-    ).values_list("pk", "started_at")[:2])
-    # Provider message timestamps have second precision; match the same
-    # boundary rule used by normal webhook processing.
-    eligible_for_destination = [pk for pk, started_at in eligible_for_destination
-                                if started_at.replace(microsecond=0) <= occurred_at]
-    if eligible_for_destination != [invite.pk]:
-        return None
-    digests = {identity_digest(event.instance, identity): identity for identity in identities}
-    existing = PilotWhatsAppIdentityBinding.objects.filter(
-        instance=event.instance, identity_digest__in=digests,
-    )
-    if existing.exists():
-        return None
-
-    links = []
-    for digest, identity in digests.items():
-        binding = PilotWhatsAppIdentityBinding.objects.create(
-            instance=event.instance, clinic_id=consultation.clinic_id,
-            patient_id=consultation.patient_id, identity_kind=identity.kind,
-            identity_digest=digest, provenance="homologation_invite_code",
-            verified_by=authorization.authorized_by,
-        )
-        links.append(PilotWhatsAppInvitationIdentityLink.objects.create(
-            event=event, invite=invite, authorization=authorization, binding=binding,
-            instance=event.instance, clinic_id=consultation.clinic_id,
-            patient_id=consultation.patient_id, identity_digest=digest,
-            identity_kind=identity.kind,
-        ))
-    try:
-        result = verify_and_reprocess_quarantined_event(
-            event.pk, actor=authorization.authorized_by, patient_id=consultation.patient_id,
-            clinic_id=consultation.clinic_id, invitation_identity_links=links,
-        )
-    except (ChannelError, PermissionDenied, ValidationError):
-        raise
-    logger.info("pilot_wa stage=identity_quarantine outcome=reprocessed "
-                "provenance=homologation_invite_code correlation=%s", event.event_digest[:16])
-    return result
-
-
-@transaction.atomic
-def start_voice_identity_verification(event_id, *, actor, patient_id, clinic_id):
-    """Create a short-lived spoken challenge for a pending quarantined ACEITO.
-
-    The challenge is read to the person during a call to the already registered
-    canonical phone. Completion also requires a reference and SHA-256 checksum
-    of the independently reviewable call record; a boolean/attestation alone
-    cannot authorize the binding.
-    """
-    event = PilotWhatsAppQuarantinedEvent.objects.select_for_update().filter(
-        pk=event_id, state="pending", expires_at__gt=timezone.now(),
-    ).first()
-    if event is None:
-        raise ChannelError("quarantine_not_reprocessable")
-    payload = decrypt_payload(event.encrypted_payload)
-    match = REPLY.fullmatch(payload.get("text") or "")
-    if not match or match.group(1).upper() != "ACEITO":
-        raise ChannelError("verified_acceptance_required")
-    identities = identities_from_key(payload.get("key", {}))
-    pns = {identity_digest(event.instance, identity): identity
-           for identity in identities if identity.kind == "pn"}
-    if len(pns) != 1:
-        raise ChannelError("identity_provider_conflict")
-    digest, identity = next(iter(pns.items()))
-    if identity.phone is not None:
-        # Exact E.164 PN does not need a manual verification workflow.
-        raise ChannelError("exact_provider_identity_available")
-    invite = PilotWhatsAppInvite.objects.select_for_update().select_related(
-        "session__consultation__patient",
-    ).filter(
-        instance=event.instance, reply_code=match.group(2).upper(),
-        session__consultation__patient_id=patient_id,
-        session__consultation__clinic_id=clinic_id,
-        state__in=("sending", "accepted", "uncertain"),
-    ).first()
-    try:
-        recipient = normalize_phone(invite.session.consultation.patient.phone) if invite else None
-    except PhoneNumberError:
-        recipient = None
-    if invite is None or not _recipient_matches(invite, recipient):
-        raise ChannelError("verified_identity_invite_mismatch")
-    consultation = invite.session.consultation
-    if "reception" not in authorized_roles(actor, consultation):
-        raise PermissionDenied
-    existing = PilotWhatsAppIdentityBinding.objects.filter(
-        instance=event.instance, clinic_id=clinic_id, identity_digest=digest,
-    ).first()
-    if existing and existing.patient_id != patient_id:
-        raise ChannelError("identity_already_bound")
-    PilotWhatsAppIdentityProof.objects.filter(
-        event=event, state__in=("pending", "awaiting_review"), expires_at__lte=timezone.now(),
-    ).update(state="expired")
-    if PilotWhatsAppIdentityProof.objects.filter(
-            event=event, state__in=("pending", "awaiting_review")).exists():
-        raise ChannelError("identity_proof_already_pending")
-    code = f"{randbelow(100_000_000):08d}"
-    proof = PilotWhatsAppIdentityProof.objects.create(
-        event=event, instance=event.instance, clinic_id=clinic_id, patient_id=patient_id,
-        identity_digest=digest, challenge_digest="", requested_by=actor,
-        expires_at=timezone.now() + timedelta(minutes=10),
-    )
-    proof.challenge_digest = voice_challenge_digest(proof.pk, code)
-    proof.save(update_fields=["challenge_digest"])
-    logger.info("pilot_wa stage=identity_proof outcome=challenge_created correlation=%s", event.event_digest[:16])
-    return proof.pk, code
-
-
-@transaction.atomic
-def complete_voice_identity_verification(proof_id, *, actor, challenge, call_reference,
-                                         evidence_sha256):
-    """Record the voice challenge and call artifact for an independent review."""
-    proof = PilotWhatsAppIdentityProof.objects.select_for_update().select_related(
-        "event", "patient", "clinic",
-    ).filter(pk=proof_id, state="pending", expires_at__gt=timezone.now()).first()
-    if proof is None:
-        raise ChannelError("identity_proof_expired")
-    if "reception" not in authorized_roles(actor, _consultation_for_proof(proof)):
-        raise PermissionDenied
-    if actor.pk != proof.requested_by_id:
-        raise ChannelError("identity_verifier_mismatch")
-    if not isinstance(challenge, str) or not re.fullmatch(r"[0-9]{8}", challenge):
-        raise ChannelError("identity_challenge_invalid")
-    if not hmac.compare_digest(proof.challenge_digest, voice_challenge_digest(proof.pk, challenge)):
-        raise ChannelError("identity_challenge_invalid")
-    if (not isinstance(call_reference, str)
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{5,119}", call_reference)
-            or not isinstance(evidence_sha256, str)
-            or not re.fullmatch(r"[a-f0-9]{64}", evidence_sha256)):
-        raise ChannelError("independent_call_evidence_required")
-    proof.call_reference = call_reference
-    proof.evidence_sha256 = evidence_sha256
-    proof.verified_by = actor
-    proof.verified_at = timezone.now()
-    proof.state = "awaiting_review"
-    proof.save(update_fields=["call_reference", "evidence_sha256", "verified_by",
-                              "verified_at", "state"])
-    logger.info("pilot_wa stage=identity_proof outcome=awaiting_independent_review correlation=%s",
-                proof.event.event_digest[:16])
-    return "awaiting_review"
-
-
-@transaction.atomic
-def review_voice_identity_verification(proof_id, *, actor, evidence_sha256):
-    """Review the evidence; self-review is opt-in for the isolated pilot only."""
-    proof = PilotWhatsAppIdentityProof.objects.select_for_update().select_related(
-        "event", "patient", "clinic",
-    ).filter(pk=proof_id, state="awaiting_review", expires_at__gt=timezone.now()).first()
-    if proof is None or proof.event.state != "pending" or proof.event.expires_at <= timezone.now():
-        raise ChannelError("identity_proof_expired")
-    single_operator = single_operator_identity_proof_enabled()
-    if actor.pk in {proof.verified_by_id, proof.requested_by_id} and not (
-            single_operator and actor.pk == proof.verified_by_id == proof.requested_by_id):
-        raise ChannelError("independent_reviewer_required")
-    if "reception" not in authorized_roles(actor, _consultation_for_proof(proof)):
-        raise PermissionDenied
-    if not isinstance(evidence_sha256, str) or not hmac.compare_digest(
-            proof.evidence_sha256, evidence_sha256):
-        raise ChannelError("independent_call_evidence_mismatch")
-    identity = _identity_for_proof(proof)
-    binding, created = PilotWhatsAppIdentityBinding.objects.get_or_create(
-        instance=proof.instance, clinic=proof.clinic, identity_digest=proof.identity_digest,
-        defaults={"patient": proof.patient, "identity_kind": identity.kind,
-                  "provenance": "independent_voice_call", "verified_by": actor},
-    )
-    if not created and (binding.patient_id != proof.patient_id
-                        or binding.provenance not in {"provider_pair", "independent_voice_call"}):
-        raise ChannelError("identity_already_bound")
-    proof.reviewed_by = actor
-    proof.reviewed_at = timezone.now()
-    proof.state = "verified"
-    proof.save(update_fields=["reviewed_by", "reviewed_at", "state"])
-    result = verify_and_reprocess_quarantined_event(
-        proof.event_id, actor=actor, patient_id=proof.patient_id,
-        clinic_id=proof.clinic_id, identity_proof=proof,
-    )
-    if result not in {"recorded", "duplicate"}:
-        raise ChannelError("quarantine_reprocess_failed")
-    proof.refresh_from_db()
-    logger.info("pilot_wa stage=identity_proof outcome=reprocessed correlation=%s",
-                proof.event.event_digest[:16])
-    return result
-
-
-@transaction.atomic
-def link_test_identity_and_reprocess(event_id, *, actor, patient_id, clinic_id,
-                                     confirm_fictitious_record, justification, config):
-    """Explicitly associate one unresolved PN in isolated homologation only.
-
-    This is an operational test override, not identity proof or a patient-facing
-    consent mechanism. The operator must explicitly attest that the selected
-    patient record is fictitious and controlled for the pilot.
-    """
-    if not _is_test_identity_operator(actor):
-        raise PermissionDenied
-    if confirm_fictitious_record is not True:
-        raise ChannelError("fictitious_record_confirmation_required")
-    if (not isinstance(justification, str) or len(justification.strip()) < 12
-            or len(justification.strip()) > 500):
-        raise ChannelError("test_link_justification_required")
-    event = PilotWhatsAppQuarantinedEvent.objects.select_for_update().filter(
-        pk=event_id, state="pending", expires_at__gt=timezone.now(),
-    ).first()
-    if event is None or config is None or event.instance != config.instance:
-        raise ChannelError("quarantine_not_reprocessable")
-    payload = decrypt_payload(event.encrypted_payload)
-    match = REPLY.fullmatch(payload.get("text") or "")
-    if not match or match.group(1).upper() != "ACEITO":
-        raise ChannelError("verified_acceptance_required")
-    identities = identities_from_key(payload.get("key", {}))
-    pns = {identity_digest(event.instance, identity): identity
-           for identity in identities if identity.kind == "pn"}
-    if len(pns) != 1:
-        raise ChannelError("test_link_requires_one_unambiguous_pn")
-    digest, identity = next(iter(pns.items()))
-    if PilotWhatsAppTestIdentityLink.objects.filter(event=event).exists():
-        raise ChannelError("test_link_already_recorded")
-    patient = Patient.objects.filter(pk=patient_id).first()
-    if patient is None:
-        raise ChannelError("test_patient_unavailable")
-    invites = list(PilotWhatsAppInvite.objects.select_for_update().select_related(
-        "session__consultation__patient",
-    ).filter(
-        instance=event.instance, reply_code=match.group(2).upper(),
-        session__consultation__patient_id=patient_id,
-        session__consultation__clinic_id=clinic_id,
-        state__in=("sending", "accepted", "uncertain"),
-    )[:2])
-    if len(invites) != 1:
-        raise ChannelError("test_patient_does_not_match_unique_invite")
-    invite = invites[0]
-    consultation = invite.session.consultation
-    try:
-        recipient = normalize_phone(patient.phone)
-        consultation_recipient = normalize_phone(consultation.patient.phone)
-    except PhoneNumberError:
-        raise ChannelError("test_patient_contact_unavailable") from None
-    if recipient != consultation_recipient or not _recipient_matches(invite, recipient):
-        raise ChannelError("test_patient_does_not_match_unique_invite")
-    existing = PilotWhatsAppIdentityBinding.objects.filter(
-        instance=event.instance, identity_digest=digest,
-    )
-    if existing.exists():
-        raise ChannelError("test_identity_already_bound")
-    binding, created = PilotWhatsAppIdentityBinding.objects.get_or_create(
-        instance=event.instance, clinic_id=clinic_id, identity_digest=digest,
-        defaults={"patient": patient, "identity_kind": identity.kind,
-                  "provenance": "pilot_test_manual", "verified_by": actor},
-    )
-    if not created:
-        raise ChannelError("test_identity_already_bound")
-    audit = PilotWhatsAppTestIdentityLink.objects.create(
-        event=event, binding=binding, instance=event.instance,
-        clinic_id=clinic_id, patient=patient, identity_digest=digest,
-        operator=actor, justification=justification.strip(),
-        fictitious_record_confirmed=True,
-    )
-    result = verify_and_reprocess_quarantined_event(
-        event.pk, actor=actor, patient_id=patient.pk, clinic_id=clinic_id,
-        test_identity_link=audit,
-    )
-    logger.warning("pilot_wa stage=test_identity_link outcome=reprocessed correlation=%s",
-                   event.event_digest[:16])
-    return result
-
-
-def _homologation_acceptance_context(event, *, actor, config, for_update=False):
-    """Resolve one pending consent event to a single allowlisted P0 invitation."""
-    if (not test_identity_link_enabled() or not test_automation_enabled() or config is None
-            or event.instance != config.instance or event.state != "pending"
-            or event.expires_at <= timezone.now()):
-        raise ChannelError("quarantine_not_reprocessable")
-    payload = decrypt_payload(event.encrypted_payload)
-    text = payload.get("text")
-    tagged = REPLY.fullmatch(text or "")
-    plain = _plain_consent_decision(text)
-    if tagged:
-        decision, code = (part.upper() for part in tagged.groups())
-        if decision not in {"ACEITO", "RECUSO"}:
-            raise ChannelError("verified_acceptance_required")
-        invite_query = PilotWhatsAppInvite.objects
-        if for_update:
-            invite_query = invite_query.select_for_update()
-        invites = list(invite_query.select_related(
-            "session__consultation__patient", "session__consultation__doctor", "session__consultation__clinic",
-        ).filter(instance=event.instance, reply_code=code,
-                 active=True, state__in=("sending", "accepted", "uncertain"))[:2])
-    elif plain in {"CONFIRMO", "RECUSO"}:
-        decision, code = plain, None
-        occurred = datetime.fromisoformat(payload["occurred_at"])
-        allowlisted = test_identity_allowlist_patient_ids()
-        invite_query = PilotWhatsAppInvite.objects
-        if for_update:
-            invite_query = invite_query.select_for_update()
-        invites = list(invite_query.select_related(
-            "session__consultation__patient", "session__consultation__doctor", "session__consultation__clinic",
-        ).filter(
-            instance=event.instance, active=True, state__in=("sending", "accepted", "uncertain"),
-            session__state__in=("created", "awaiting_acceptance"),
-            session__consultation__patient_id__in=allowlisted,
-            session__consultation__appointment_status=Consultation.APPOINTMENT_SCHEDULED,
-        ).order_by("pk")[:2])
-        invites = [item for item in invites
-                   if item.session.current_question in {None, "P0"}
-                   and PilotWhatsAppTestContactAuthorization.objects.filter(
-                       consultation=item.session.consultation,
-                       patient_id=item.session.consultation.patient_id,
-                       clinic_id=item.session.consultation.clinic_id,
-                       instance=event.instance, participant_authorized=True,
-                   ).exists()]
-    else:
-        raise ChannelError("verified_acceptance_required")
-    if len(invites) != 1:
-        raise ChannelError("ambiguous_invitation")
-    invite = invites[0]
-    session = invite.session
-    consultation = session.consultation
-    if (session.state not in {"created", "awaiting_acceptance"}
-            or session.current_question not in {None, "P0"}
-            or consultation.status == Consultation.STATUS_CANCELLED
-            or consultation.appointment_status != Consultation.APPOINTMENT_SCHEDULED
-            or not consultation.doctor.clinics.filter(pk=consultation.clinic_id).exists()):
-        raise ChannelError("acceptance_not_at_p0")
-    try:
-        occurred = datetime.fromisoformat(payload["occurred_at"])
-        recipient = normalize_phone(consultation.patient.phone)
-    except (KeyError, TypeError, ValueError, PhoneNumberError):
-        raise ChannelError("test_patient_contact_unavailable") from None
-    if not invite.started_at or occurred < invite.started_at.replace(microsecond=0):
-        raise ChannelError("stale_quarantined_event")
-    if consultation.patient_id not in test_identity_allowlist_patient_ids():
-        raise PermissionDenied
-    if not _is_homologation_reception_operator(actor, consultation.clinic_id, consultation.patient_id):
-        raise PermissionDenied
-    authorization = PilotWhatsAppTestContactAuthorization.objects.filter(
-        consultation=consultation, patient_id=consultation.patient_id,
-        clinic_id=consultation.clinic_id, instance=event.instance,
-        participant_authorized=True,
-    ).first()
-    if authorization is None or not authorized_roles(authorization.authorized_by, consultation):
-        raise ChannelError("test_contact_not_authorized")
-    if not _recipient_matches(invite, recipient):
-        raise ChannelError("test_patient_does_not_match_unique_invite")
-    identities = identities_from_key(payload.get("key", {}))
-    pns = {identity_digest(event.instance, item): item for item in identities if item.kind == "pn"}
-    if not pns:
-        raise ChannelError("test_link_requires_pn")
-    canonical_pns = {item.phone for item in pns.values() if item.phone is not None}
-    if len(canonical_pns) > 1:
-        raise ChannelError("identity_provider_conflict")
-    for digest in pns:
-        if PilotWhatsAppIdentityBinding.objects.filter(
-                instance=event.instance, identity_digest=digest,
-        ).exclude(patient_id=consultation.patient_id).exists():
-            raise ChannelError("identity_already_bound")
-    if not tagged:
-        eligible = _untagged_consent_invites(event.instance, recipient, decision, occurred)
-        if [item.pk for item in eligible] != [invite.pk]:
-            raise ChannelError("ambiguous_invitation")
-    return payload, invite, authorization, pns
-
-
-def list_homologation_acceptance_events(*, actor, config):
-    """Return only sanitized, allowlisted consent events scoped to this receptionist."""
-    if not test_identity_link_enabled() or not test_automation_enabled() or config is None:
-        return []
-    now = timezone.now()
-    events = PilotWhatsAppQuarantinedEvent.objects.filter(
-        instance=config.instance, state="pending", expires_at__gt=timezone.now(),
-        received_at__gte=now - timedelta(hours=24),
-    ).order_by("received_at", "pk")[:50]
-    result = []
-    for event in events:
-        try:
-            _, invite, _, _ = _homologation_acceptance_context(event, actor=actor, config=config)
-        except (ChannelError, PermissionDenied, ValueError, TypeError, KeyError):
-            continue
-        consultation = invite.session.consultation
-        result.append({
-            "event": event.pk,
-            "correlation": event.event_digest[:16],
-            "received_at": event.received_at.isoformat(),
-            "patient": consultation.patient_id,
-            "patient_name": consultation.patient.name,
-            "masked_phone": consultation.patient.masked_phone,
-            "clinic": consultation.clinic_id,
-            "clinic_name": consultation.clinic.name,
-            "consultation": consultation.pk,
-            "scheduled_for": consultation.scheduled_for.isoformat(),
-            "result": "pending",
-        })
-    recent = PilotWhatsAppQuarantinedEvent.objects.filter(
-        instance=config.instance, state="reprocessed", processed_at__gte=now - timedelta(hours=24),
-        test_identity_link__isnull=False,
-    ).select_related("test_identity_link__patient").order_by("-processed_at", "-pk")[:20]
-    for event in recent:
-        audit = event.test_identity_link
-        if not _is_homologation_reception_operator(actor, audit.clinic_id, audit.patient_id):
-            continue
-        incoming = PilotWhatsAppIncoming.objects.filter(correlation_digest=event.event_digest).select_related(
-            "invite__session__consultation__clinic",
-        ).first()
-        if incoming is None:
-            continue
-        invite = incoming.invite
-        consultation = invite.session.consultation
-        outbound = PilotWhatsAppOutbound.objects.filter(
-            invite=invite, question_id="P1", kind="question",
-        ).order_by("-pk").first()
-        result.append({
-            "event": event.pk,
-            "correlation": event.event_digest[:16],
-            "received_at": event.received_at.isoformat(),
-            "patient": consultation.patient_id,
-            "patient_name": consultation.patient.name,
-            "masked_phone": consultation.patient.masked_phone,
-            "clinic": consultation.clinic_id,
-            "clinic_name": consultation.clinic.name,
-            "consultation": consultation.pk,
-            "scheduled_for": consultation.scheduled_for.isoformat(),
-            "result": "reprocessed",
-            "inbox_state": incoming.state,
-            "interview_state": invite.session.state,
-            "current_stage": invite.session.current_question,
-            "first_question_delivery": outbound.state if outbound else None,
-        })
-    return result
-
-
-@transaction.atomic
-def continue_homologation_acceptance(event_id, *, actor, config):
-    """One-click, reception-scoped test binding and replay of the preserved event."""
-    event = PilotWhatsAppQuarantinedEvent.objects.select_for_update().filter(pk=event_id).first()
-    if event is None:
-        raise ChannelError("quarantine_not_reprocessable")
-    _, invite, _, pns = _homologation_acceptance_context(event, actor=actor, config=config, for_update=True)
-    consultation = invite.session.consultation
-    bindings = []
-    for digest, identity in pns.items():
-        any_scope = list(PilotWhatsAppIdentityBinding.objects.select_for_update().filter(
-            instance=event.instance, identity_digest=digest,
-        ))
-        if any(binding.patient_id != consultation.patient_id for binding in any_scope):
-            raise ChannelError("identity_already_bound")
-        binding = next((item for item in any_scope
-                        if item.clinic_id == consultation.clinic_id), None)
-        if binding is None:
-            binding = PilotWhatsAppIdentityBinding.objects.create(
-                instance=event.instance, clinic_id=consultation.clinic_id,
-                patient_id=consultation.patient_id, identity_kind="pn",
-                identity_digest=digest, provenance="pilot_test_manual", verified_by=actor,
-            )
-        bindings.append((digest, binding))
-    if not bindings:
-        raise ChannelError("test_link_requires_pn")
-    audit = PilotWhatsAppTestIdentityLink.objects.create(
-        event=event, binding=bindings[0][1], instance=event.instance,
-        clinic_id=consultation.clinic_id, patient_id=consultation.patient_id,
-        identity_digest=bindings[0][0], operator=actor,
-        justification="homologation_one_click_allowlisted_test",
-        fictitious_record_confirmed=True,
-    )
-    result = verify_and_reprocess_quarantined_event(
-        event.pk, actor=actor, patient_id=consultation.patient_id,
-        clinic_id=consultation.clinic_id, test_identity_link=audit,
-    )
-    logger.warning("pilot_wa stage=test_identity_link outcome=reprocessed method=homologation_single_click "
-                   "correlation=%s", event.event_digest[:16])
-    return result
-
-
-def _consultation_for_proof(proof):
-    payload = decrypt_payload(proof.event.encrypted_payload)
-    match = REPLY.fullmatch(payload.get("text") or "")
-    if not match:
-        raise ChannelError("verified_acceptance_required")
-    invite = PilotWhatsAppInvite.objects.select_related("session__consultation").filter(
-        instance=proof.instance, reply_code=match.group(2).upper(),
-        session__consultation__patient_id=proof.patient_id,
-        session__consultation__clinic_id=proof.clinic_id,
-    ).first()
-    if invite is None:
-        raise ChannelError("verified_identity_invite_mismatch")
-    return invite.session.consultation
-
-
-def _identity_for_proof(proof):
-    payload = decrypt_payload(proof.event.encrypted_payload)
-    identities = {identity_digest(proof.instance, identity): identity
-                  for identity in identities_from_key(payload.get("key", {}))
-                  if identity_digest(proof.instance, identity) == proof.identity_digest}
-    if len(identities) != 1:
-        raise ChannelError("quarantine_identity_missing")
-    identity = next(iter(identities.values()))
-    if identity.kind != "pn":
-        raise ChannelError("quarantine_identity_missing")
-    return identity
-
-
-def identity_proof_review_details(proof_id, *, actor):
-    """Expose only the audit material needed by a different scoped reviewer."""
-    proof = PilotWhatsAppIdentityProof.objects.select_related(
-        "event", "patient", "clinic", "requested_by", "verified_by",
-    ).filter(pk=proof_id, state="awaiting_review").first()
-    if proof is None:
-        raise ChannelError("identity_proof_not_reviewable")
-    single_operator = single_operator_identity_proof_enabled()
-    if actor.pk in {proof.verified_by_id, proof.requested_by_id} and not (
-            single_operator and actor.pk == proof.verified_by_id == proof.requested_by_id):
-        raise ChannelError("independent_reviewer_required")
-    if "reception" not in authorized_roles(actor, _consultation_for_proof(proof)):
-        raise PermissionDenied
-    return {
-        "proof": proof.pk,
-        "event": proof.event_id,
-        "patient": proof.patient_id,
-        "patient_name": proof.patient.name,
-        "clinic": proof.clinic_id,
-        "received_at": proof.event.received_at.isoformat(),
-        "method": proof.method,
-        "call_reference": proof.call_reference,
-        "call_verified": bool(proof.verified_by_id and proof.verified_at),
-        "call_verified_at": proof.verified_at.isoformat() if proof.verified_at else None,
-        "expires_at": proof.expires_at.isoformat(),
-    }
 
 
 def expire_quarantined_events():
@@ -1499,7 +707,10 @@ def expire_quarantined_events():
 
 @transaction.atomic
 def _claim(invite_id, config):
-    invite = PilotWhatsAppInvite.objects.select_for_update().select_related("operator").filter(
+    invite = PilotWhatsAppInvite.objects.select_for_update().select_related(
+        "operator", "session__consultation__patient", "session__consultation__doctor",
+        "session__consultation__clinic",
+    ).filter(
         pk=invite_id, instance=config.instance, state="pending", available_at__lte=timezone.now(),
     ).first()
     if invite is None:
@@ -1532,10 +743,17 @@ def _claim(invite_id, config):
 
 @transaction.atomic
 def _finalize(invite_id, state, message_id=None, failure="", *, attempt_id=None,
-              status_code=None, error_category="", stage="send", provider_identity_result=""):
+              status_code=None, error_category="", stage="send", provider_identity_result="",
+              provider_identities=()):
     invite = PilotWhatsAppInvite.objects.select_for_update().select_related("operator").get(pk=invite_id)
     if invite.state != "sending":
         return
+    if state == "accepted" and provider_identities:
+        if not _bind_invitation_provider_identities(invite, provider_identities):
+            # The provider accepted the outbound, so retain that receipt. Only
+            # the identity mapping is withheld and subsequent inbound events
+            # remain quarantined until their identity is unambiguous.
+            provider_identity_result = "provider_identity_conflict"
     invite.state, invite.failure_code = state, failure
     invite.provider_message_id = message_id
     if state == "retry":
@@ -1574,6 +792,166 @@ def _finalize(invite_id, state, message_id=None, failure="", *, attempt_id=None,
         )
 
 
+def _bind_invitation_provider_identities(invite, identities):
+    """Persist only Evolution-supplied PN/LID pairs anchored to the exact invite phone."""
+    consultation = invite.session.consultation
+    try:
+        recipient = normalize_phone(invite.recipient)
+        patient_phone = normalize_phone(consultation.patient.phone)
+    except PhoneNumberError:
+        return False
+    if recipient != patient_phone:
+        return False
+    exact_pns = [item for item in identities
+                 if item.kind == "pn" and item.phone == recipient]
+    if len({identity_digest(invite.instance, item) for item in exact_pns}) != 1:
+        return False
+    # LIDs are trustworthy only when returned alongside the exact canonical PN
+    # for this outbound, never by digit repair, invite code, or text similarity.
+    pair = {identity_digest(invite.instance, item): item for item in exact_pns}
+    if exact_pns:
+        pair.update({identity_digest(invite.instance, item): item
+                     for item in identities if item.kind == "lid"})
+    if not pair:
+        return False
+    for digest, identity in pair.items():
+        binding = PilotWhatsAppIdentityBinding.objects.select_for_update().filter(
+            instance=invite.instance, clinic_id=consultation.clinic_id,
+            identity_digest=digest,
+        ).first()
+        if binding and (binding.patient_id != consultation.patient_id
+                        or binding.identity_kind != identity.kind):
+            return False
+    for digest, identity in pair.items():
+        try:
+            with transaction.atomic():
+                PilotWhatsAppIdentityBinding.objects.get_or_create(
+                    instance=invite.instance, clinic_id=consultation.clinic_id,
+                    identity_digest=digest,
+                    defaults={"patient_id": consultation.patient_id, "identity_kind": identity.kind,
+                              "provenance": "provider_pair"},
+                )
+        except IntegrityError:
+            existing = PilotWhatsAppIdentityBinding.objects.filter(
+                instance=invite.instance, clinic_id=consultation.clinic_id,
+                identity_digest=digest, provenance="provider_pair",
+            ).first()
+            if not existing or existing.patient_id != consultation.patient_id:
+                return False
+    return True
+
+
+@transaction.atomic
+def _bind_provider_number_lookup(invite_id, identity, config):
+    """Store an exact Evolution number lookup as an instance/clinic scoped HMAC."""
+    invite = PilotWhatsAppInvite.objects.select_for_update().select_related(
+        "session__consultation__patient",
+    ).filter(pk=invite_id, instance=config.instance).first()
+    if invite is None:
+        return None
+    consultation = invite.session.consultation
+    try:
+        recipient = normalize_phone(invite.recipient)
+        patient_phone = normalize_phone(consultation.patient.phone)
+    except PhoneNumberError:
+        return None
+    if (recipient != patient_phone or identity.kind not in {"pn", "lid"}
+            or (identity.phone is not None and identity.phone != recipient)):
+        return None
+    digest = identity_digest(invite.instance, identity)
+    number_digest = provider_number_digest(invite.instance, recipient)
+    binding = PilotWhatsAppIdentityBinding.objects.select_for_update().filter(
+        instance=invite.instance, clinic_id=consultation.clinic_id, identity_digest=digest,
+    ).first()
+    if binding:
+        if (binding.patient_id != consultation.patient_id or binding.identity_kind != identity.kind
+                or (binding.provider_number_digest and binding.provider_number_digest != number_digest)):
+            return None
+        if binding.provider_number_digest != number_digest or binding.provider_number_verified_at is None:
+            binding.provider_number_digest = number_digest
+            binding.provider_number_verified_at = timezone.now()
+            binding.save(update_fields=["provider_number_digest", "provider_number_verified_at"])
+        return binding
+    try:
+        with transaction.atomic():
+            return PilotWhatsAppIdentityBinding.objects.create(
+                instance=invite.instance, clinic_id=consultation.clinic_id,
+                patient_id=consultation.patient_id, identity_kind=identity.kind,
+                identity_digest=digest, provenance="provider_number_lookup",
+                provider_number_digest=number_digest, provider_number_verified_at=timezone.now(),
+            )
+    except IntegrityError:
+        binding = PilotWhatsAppIdentityBinding.objects.filter(
+            instance=invite.instance, clinic_id=consultation.clinic_id, identity_digest=digest,
+        ).first()
+        if (binding and binding.patient_id == consultation.patient_id
+                and binding.identity_kind == identity.kind
+                and binding.provider_number_digest == number_digest
+                and binding.provider_number_verified_at is not None):
+            return binding
+        return None
+
+
+@transaction.atomic
+def _reprocess_provider_resolved_quarantine(binding, config):
+    """Replay only preserved CONFIRMO events whose exact JID now has provider proof."""
+    if binding.instance != config.instance or not _has_trusted_identity_evidence(binding):
+        return 0
+    now = timezone.now()
+    events = PilotWhatsAppQuarantinedEvent.objects.select_for_update().filter(
+        instance=config.instance, state="pending", expires_at__gt=now,
+    ).order_by("pk")
+    processed = 0
+    for quarantined in events:
+        try:
+            saved = decrypt_payload(quarantined.encrypted_payload)
+            key = saved.get("key")
+            identities = identities_from_key(key)
+            provider_id = saved.get("provider_id")
+            occurred = datetime.fromisoformat(saved.get("occurred_at", ""))
+            text = saved.get("text")
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if (_plain_consent_decision(text) != "CONFIRMO"
+                or not valid_message_id(provider_id)
+                or not any(identity_digest(config.instance, item) == binding.identity_digest
+                           for item in identities)):
+            continue
+        rebuilt_key = dict(key)
+        rebuilt_key.update({"id": provider_id, "fromMe": False})
+        raw = json.dumps({
+            "event": "messages.upsert", "instance": config.instance,
+            "data": {"key": rebuilt_key, "message": {"conversation": text},
+                     "messageTimestamp": int(occurred.timestamp())},
+        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        result = receive_webhook(raw, config)
+        if result not in {"recorded", "duplicate"}:
+            continue
+        quarantined.state = "reprocessed"
+        quarantined.verified_binding = binding
+        quarantined.processed_at = timezone.now()
+        quarantined.save(update_fields=["state", "verified_binding", "processed_at"])
+        processed += 1
+        logger.info("pilot_wa stage=identity_quarantine outcome=provider_verified_reprocess correlation=%s",
+                    quarantined.event_digest[:16])
+    return processed
+
+
+def resolve_existing_invite_identity(invite_id, client):
+    """Verify an existing invite with Evolution and replay matching consent only."""
+    invite = PilotWhatsAppInvite.objects.select_related("session__consultation__patient").filter(
+        pk=invite_id, instance=client.config.instance,
+    ).first()
+    if invite is None:
+        raise ChannelError("invite_not_found")
+    identity = client.resolve_whatsapp_number(invite.recipient)
+    binding = _bind_provider_number_lookup(invite.pk, identity, client.config)
+    if binding is None:
+        raise ChannelError("provider_identity_conflict")
+    replayed = _reprocess_provider_resolved_quarantine(binding, client.config)
+    return {"binding": binding, "reprocessed": replayed}
+
+
 def _dispatch(invite_id, client):
     claimed = _claim(invite_id, client.config)
     if claimed is None:
@@ -1591,24 +969,45 @@ def _dispatch(invite_id, client):
                   error_category="instance_unavailable", stage="connection_check")
         return
     try:
-        receipt = client.send_invite(invite.recipient, invite.reply_code)
+        resolved_identity = client.resolve_whatsapp_number(invite.recipient)
+    except TransportError as error:
+        result = "failed" if error.status in (401, 403, 404) else "retry"
+        _finalize(invite.pk, result, failure=error.code, attempt_id=attempt.pk,
+                  status_code=error.status, error_category=error.category, stage=error.stage)
+        return
+    binding = _bind_provider_number_lookup(invite.pk, resolved_identity, client.config)
+    if binding is None:
+        _finalize(invite.pk, "failed", failure="identity_binding_conflict", attempt_id=attempt.pk,
+                  error_category="identity_binding_conflict", stage="identity_lookup")
+        return
+    try:
+        receipt = client.send_invite(invite.recipient, _invitation_message(invite))
     except TransportError as error:
         # POST errors are uncertain unless authentication/routing proves the
         # provider rejected the request before delivery. HTTP 400 stays uncertain.
         result = "failed" if error.status in (401, 403, 404) else "uncertain"
         _finalize(invite.pk, result, failure=error.code, attempt_id=attempt.pk,
                   status_code=error.status, error_category=error.category, stage=error.stage)
+        _reprocess_provider_resolved_quarantine(binding, client.config)
     else:
-        if isinstance(receipt, SendReceipt) and not receipt.recipient_verified:
+        receipt_verified = (not isinstance(receipt, SendReceipt) or receipt.recipient_verified
+                            or _receipt_matches_provider_binding(invite, receipt))
+        if not receipt_verified:
             _finalize(invite.pk, "uncertain", message_id=receipt.message_id,
                       failure="provider_recipient_unverified", attempt_id=attempt.pk,
                       error_category="provider_recipient_unverified", stage="send",
                       provider_identity_result=receipt.recipient_identity)
+            _reprocess_provider_resolved_quarantine(binding, client.config)
             return
         message_id = receipt.message_id if isinstance(receipt, SendReceipt) else receipt
+        identity_result = (receipt.recipient_identity if receipt.recipient_verified
+                           else "provider_lookup_match") if isinstance(receipt, SendReceipt) else ""
         _finalize(invite.pk, "accepted", message_id=message_id, attempt_id=attempt.pk,
                   error_category="accepted", stage="send",
-                  provider_identity_result=(receipt.recipient_identity if isinstance(receipt, SendReceipt) else ""))
+                  provider_identity_result=identity_result,
+                  provider_identities=(receipt.provider_identities
+                                       if isinstance(receipt, SendReceipt) and receipt.recipient_verified else ()))
+        _reprocess_provider_resolved_quarantine(binding, client.config)
 
 
 def _semantic_reply_candidate(reply_id):
@@ -1647,7 +1046,7 @@ def _semantic_reply_candidate(reply_id):
             gate_event_id = gate_event.pk
         text = reply.normalized["data"]["content"]["text"]
         command = interview._command(text)
-        if (REPLY.fullmatch(text) or _plain_consent_decision(text) or command in interview.STOP_PHRASES
+        if (_plain_consent_decision(text) or command in interview.STOP_PHRASES
                 or command in UNKNOWN_ANSWERS or command in DECLINE_ANSWERS
                 or command.startswith("corrigir ")):
             return None
@@ -1711,7 +1110,6 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
     if reply.state != "pending":
         return
     text = reply.normalized["data"]["content"]["text"]
-    match = REPLY.fullmatch(text)
     plain_decision = _plain_consent_decision(text)
     session = InterviewSession.objects.select_for_update().get(pk=invite.session_id)
     if invite.active and not ai_session_gate.recipient_route_is_unique(invite):
@@ -1736,13 +1134,11 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
         plain_decision and session.state in {"created", "awaiting_acceptance"}
         and session.current_question in {None, "P0"} and invite.active
         and _untagged_consent_invites(
-            invite.instance, invite.recipient, plain_decision, reply.occurred_at,
+            invite.instance, normalize_recipient(invite.recipient), plain_decision, reply.occurred_at,
         ) == [invite]
     )
-    can_reconcile_late_reply = (
-        match and (invite.state == "uncertain" or (invite.state == "pending" and invite.recovery_used))
-        and session.state == "created" and match.group(2).upper() == invite.reply_code
-    ) or (plain_p0 and invite.state in {"uncertain", "pending"} and session.state == "created")
+    can_reconcile_late_reply = (plain_p0 and invite.state in {"uncertain", "pending"}
+                                and session.state == "created")
     if can_reconcile_late_reply:
         try:
             interview.operate(session.pk, actor=invite.operator,
@@ -1762,21 +1158,15 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
     if invite.state != "accepted":
         logger.warning("pilot_wa stage=reply_worker outcome=blocked reason=invite_not_accepted")
         return
-    if match or (plain_decision and session.current_question == "P0"):
-        if match:
-            decision, code = (part.upper() for part in match.groups())
-        else:
-            decision = "ACEITO" if plain_decision == "CONFIRMO" else "RECUSO"
-            code = None
-        if (session.state != "awaiting_acceptance" or session.current_question != "P0"
-                or (code is not None and code != invite.reply_code)
-                or (code is None and not plain_p0)):
+    if plain_decision and session.current_question == "P0":
+        decision = "ACEITO" if plain_decision == "CONFIRMO" else "RECUSO"
+        if (session.state != "awaiting_acceptance" or not plain_p0):
             reply.state = "recorded"
             reply.save(update_fields=["state"])
             PilotWhatsAppOperationalEvent.objects.create(
                 consultation_id=session.consultation_id, kind="inbound_attention",
             )
-            logger.warning("pilot_wa stage=consent outcome=blocked reason=session_or_code_mismatch")
+            logger.warning("pilot_wa stage=consent outcome=blocked reason=not_unique_p0_invite")
             return
         try:
             with transaction.atomic():
@@ -2045,7 +1435,9 @@ def _dispatch_outbound(message_id, client):
         logger.warning("pilot_wa stage=outbound outcome=error stage_code=%s category=%s http_status=%s correlation=%s",
                        error.stage, error.category, error.status, correlation)
         return
-    if isinstance(receipt, SendReceipt) and not receipt.recipient_verified:
+    receipt_verified = (not isinstance(receipt, SendReceipt) or receipt.recipient_verified
+                        or _receipt_matches_provider_binding(item.invite, receipt))
+    if not receipt_verified:
         with transaction.atomic():
             current = PilotWhatsAppOutbound.objects.select_for_update().get(pk=item.pk)
             if current.state != "sending":
@@ -2069,6 +1461,8 @@ def _dispatch_outbound(message_id, client):
                        correlation)
         return
     provider_id = receipt.message_id if isinstance(receipt, SendReceipt) else receipt
+    identity_result = (receipt.recipient_identity if receipt.recipient_verified
+                       else "provider_lookup_match") if isinstance(receipt, SendReceipt) else ""
     with transaction.atomic():
         current = PilotWhatsAppOutbound.objects.select_for_update().get(pk=item.pk)
         if current.state != "sending":
@@ -2082,7 +1476,7 @@ def _dispatch_outbound(message_id, client):
         if attempt:
             attempt.state, attempt.stage = "accepted", "send"
             attempt.error_category, attempt.completed_at = "accepted", timezone.now()
-            attempt.provider_identity_result = receipt.recipient_identity if isinstance(receipt, SendReceipt) else ""
+            attempt.provider_identity_result = identity_result
             attempt.save(update_fields=["state", "stage", "error_category", "provider_identity_result", "completed_at"])
         session = InterviewSession.objects.get(pk=item.invite.session_id)
         if session.revision != current.revision or session.current_question != current.question_id:

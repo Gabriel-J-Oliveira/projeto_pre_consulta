@@ -38,13 +38,15 @@ posterior ao fechamento. Falhas anteriores ao envio podem voltar à fila; após
 timeout com resultado desconhecido não ocorre retry cego. A próxima pergunta só
 é apresentada no motor depois do aceite do provedor.
 
-P0 exige `ACEITO <código>` ou `RECUSO <código>`. P1–P8 usam E5 e as regras de
+Convites novos não incluem código: enviam nome do paciente, médico, data, horário
+e clínica, seguidos de `CONFIRMO` ou `RECUSO`. Em P0, somente o comando simples
+posterior ao convite e associado a uma conversa única registra consentimento e
+inicia P1. P1–P8 usam E5 e as regras de
 esclarecimento. `PARAR`/`PAUSAR` suspende; `CONTINUAR`/`RETOMAR` restaura o ponto.
 P9 envia recapitulação fiel das respostas registradas e aceita `CONFIRMO` simples
 quando o prompt da versão vigente foi apresentado. A versão continua vinculada
 no servidor ao outbound e ao evento de confirmação; o participante não precisa
-digitar hashes internos. A forma legada `CONFIRMO <versão>` permanece aceita
-somente quando a versão coincide. Uma resposta anterior ao prompt vigente é
+digitar hashes internos. Uma resposta anterior ao prompt vigente é
 marcada obsoleta. `CORRIGIR P1`–`CORRIGIR P8` reabre apenas o bloco escolhido. P7
 informa que anexos não são recebidos nesta etapa. Os limites
 e formas exatas estão também em [FLOWS.md](FLOWS.md#9-entrevista-pelo-whatsapp--e9).

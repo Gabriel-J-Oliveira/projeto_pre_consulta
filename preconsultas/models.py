@@ -815,7 +815,9 @@ class PilotWhatsAppInvite(models.Model):
     operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     instance = models.CharField(max_length=64)
     recipient = models.CharField(max_length=15)
-    reply_code = models.CharField(max_length=12, unique=True)
+    # Nullable so new invitations use the explicit CONFIRMO/RECUSO commands.
+    # Existing codes remain only as historical data for already-sent invitations.
+    reply_code = models.CharField(max_length=12, unique=True, null=True, blank=True)
     expected_revision = models.PositiveBigIntegerField()
     state = models.CharField(max_length=16, default="pending")
     attempts = models.PositiveSmallIntegerField(default=0)
@@ -926,7 +928,7 @@ class PilotWhatsAppDeliveryAttempt(models.Model):
 
 
 class PilotWhatsAppIncoming(models.Model):
-    """Minimal normalized record of a tagged reply from the pilot participant."""
+    """Minimal normalized record of an authenticated participant message."""
 
     invite = models.ForeignKey(PilotWhatsAppInvite, on_delete=models.PROTECT, related_name="replies")
     identity = models.CharField(max_length=64, unique=True)
@@ -946,6 +948,7 @@ class PilotWhatsAppIdentityBinding(models.Model):
     """Clinic and instance scoped, verified mapping from a provider ID to a patient."""
     KIND_CHOICES = [("pn", "Phone JID"), ("lid", "Linked ID")]
     PROVENANCE_CHOICES = [("provider_pair", "Provider supplied PN/LID pair"),
+                          ("provider_number_lookup", "Provider verified phone-to-JID lookup"),
                           ("operator_confirmed", "Legacy unverified operator assertion"),
                           ("independent_voice_call", "Independent voice challenge"),
                           ("pilot_test_manual", "Manual test-only pilot link"),
@@ -957,6 +960,8 @@ class PilotWhatsAppIdentityBinding(models.Model):
     identity_kind = models.CharField(max_length=8, choices=KIND_CHOICES)
     identity_digest = models.CharField(max_length=64)
     provenance = models.CharField(max_length=24, choices=PROVENANCE_CHOICES)
+    provider_number_digest = models.CharField(max_length=64, blank=True, default="")
+    provider_number_verified_at = models.DateTimeField(null=True, blank=True)
     verified_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
                                     on_delete=models.PROTECT, related_name="verified_whatsapp_identities")
     verified_at = models.DateTimeField(default=timezone.now, editable=False)

@@ -262,3 +262,20 @@ reutiliza somente uma identidade exata já vinculada ao mesmo paciente ou a
 registra no escopo da instância/clínica, e reprocessa o evento em quarentena.
 Não altera diretamente a sessão nem prova identidade para uso clínico; o fluxo
 independente de verificação por voz continua disponível.
+
+## Consentimento WhatsApp (I7.1)
+
+O aceite de participação no canal é `CONFIRMO` puro durante P0, associado a uma
+única conversa convidada. `RECUSO` recusa sem iniciar P1. O worker persiste o
+aceite por `record_whatsapp_agreement`, aplica o gate de IA externa já existente
+somente quando a elegibilidade aprovada permitir, e enfileira P1. O comando
+`CONFIRMO` em P9 permanece diferente: ele só confirma a recapitulação da revisão
+atual e passa pelas validações de P9. Mensagens de sessões ambíguas não são
+roteadas.
+
+A associação PN/LID é feita com identidades emparelhadas retornadas pela
+Evolution, sem aproximação de dígitos; ela fica limitada à instância e à clínica.
+Se falta prova do provedor ou há conflito, o evento autenticado permanece na
+quarentena cifrada de curta duração. O código legado e fluxos antigos de prova
+manual não são usados para aceitar ou associar eventos novos; migrações e dados
+históricos são mantidos.

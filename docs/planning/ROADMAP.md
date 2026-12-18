@@ -2916,3 +2916,93 @@ Ajuste médico adicional na mesma PR: leitura rápida, foco e proveniência por
 campo. Verificados em Chromium o candidato, publicação, correção e histórico
 fictícios. CI PostgreSQL/Redis aprovada em 1444771, repetir no HEAD final.
 O E2E de 2ca06b0 detectou a perda do rótulo de resumo preliminar após P9. Restaurado até a publicação explícita e coberto por regressão local.
+
+## 54. I7.1 — Consentimento WhatsApp simplificado e associação PN/LID
+
+Implementação iniciada na branch `codex/i71-whatsapp-consent`, baseada em
+`codex/aurora-astra-reception` no commit `2798a088679e7b7e82ece4bc88fc1d91d51884fd`.
+O desenho Astra não foi alterado. Convites novos usam mensagem contextual mínima
+com paciente, médico, data, hora e clínica e não criam código de aceite; `CONFIRMO`
+ou `RECUSO` puro é aceito somente quando a conversa e a etapa identificam uma
+única sessão. `CONFIRMO` em P0 grava consentimento pelo motor E3, concede o gate
+Groq existente quando o contato é elegível e enfileira P1; em P9 continua sob a
+validação da recapitulação corrente.
+
+A identidade recebida do envio Evolution é vinculada por HMAC apenas quando a
+resposta do provedor inclui PN exatamente igual ao telefone canônico e PN/LID na
+mesma resposta. O vínculo é escopado à instância, clínica e paciente. Não se
+infere o nono dígito brasileiro. PN/LID ausente ou conflitante continua em
+quarentena cifrada de 24 horas e não é associado pelo código do convite.
+
+Rotas de desafio telefônico, revisão manual e vínculo manual de homologação foram
+retiradas do fluxo operacional; os modelos e migrações históricos permanecem
+para preservar registros e auditoria. O campo antigo `reply_code` tornou-se
+nullable por migração aditiva 0029, sem reescrever valores existentes. `manage.py
+check`, `makemigrations --check --dry-run`, os testes focados e a suíte local
+foram executados em SQLite temporário no incremento inicial. A resolução do JID
+via provedor e a implantação final são validadas nesta atualização; registrar aqui
+os resultados reais de CI e homologação após sua execução.
+
+Atualização para resolver o nono dígito: foi feita consulta real, autenticada,
+ao endpoint `/chat/whatsappNumbers/{instance}` da Evolution instalada, usando o
+telefone canônico do atendimento fictício mais recente. A resposta confirmou
+`exists=true`, ecoou exatamente o número consultado e retornou um PN de 12 dígitos
+igual ao PN preservado no webhook em quarentena. Essa resposta do próprio provedor
+é a evidência da relação; o aplicativo não deduz o vínculo removendo ou inserindo
+o nono dígito. O serviço passa a resolver essa associação antes do convite e a
+guardar somente HMACs separados do JID e do telefone consultado, com timestamp da
+prova e escopo por instância/clínica/paciente. A primeira tentativa de replay
+falhou fechada porque havia um vínculo legado `pilot_test_manual` sem evidência
+atual do provedor; nenhuma mensagem nem estado foi alterado. A correção aditiva
+0031 complementa esse vínculo preservando sua proveniência histórica e grava a
+prova exata retornada pela Evolution. O replay
+restrito reprocessa apenas o `CONFIRMO` cifrado e ainda válido que corresponda ao
+JID exato, pelo fluxo normal de webhook, inbox, Celery, consentimento E3 e gate
+Groq existente. Lookups ausentes, respostas ambíguas/conflitantes e mais de uma
+entrevista ativa permanecem bloqueados/quarentenados. Validação local da correção:
+`manage.py check` e `makemigrations --check --dry-run` passaram; suíte completa
+SQLite: 537 testes aprovados, 24 ignorados por limitações/concurrency do SQLite;
+`git diff --check` passou. Teste focado do fluxo WhatsApp: 43 testes aprovados.
+CI PostgreSQL 17/Redis passou no run
+[50353895943](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/50353895943)
+para `6d37b1b`. A migration 0031 foi aplicada no release isolado
+`i71-6d37b1b`; apenas `web` e `worker` foram atualizados. Evolution, banco,
+Redis, worker documental, sessão e volumes mantiveram seus containers. O replay
+real reaplicou um evento da quarentena, reconciliou o convite para `accepted` e
+avançou a sessão para P1 via webhook/inbox/Celery/E3. A primeira saída P1 ficou
+`uncertain`: `sendText` devolveu um PN alternativo, sem correspondência canônica
+que o runtime anterior aceitasse; nenhuma tentativa foi repetida. A consulta
+somente leitura `findMessages` não encontrou o message ID na Evolution. O estado
+de entrega, portanto, não foi promovido artificialmente.
+
+No worker implantado, contato e sessão estavam elegíveis, mas a configuração de
+runtime Groq não estava pronta porque a chave da API não foi fornecida ao processo;
+nenhum evento de concessão Groq foi gravado. P1 seguiu pelo E5. Foi implementada
+uma correção adicional, ainda aguardando CI/deploy: aceitar recibo PN alternativo
+somente se o JID recebido coincidir exatamente com o vínculo e a prova do lookup
+já persistidos; caso contrário mantém `uncertain` sem retry. Teste local específico
+aprovado. Não solicitar novo convite nem mensagem de consentimento. O atendimento
+preservado está em P1; o envio atual não tem confirmação suficiente para afirmar
+entrega, e a ativação Groq requer disponibilização operacional do segredo já
+autorizado, sem registrá-lo em Git ou logs.
+
+### I7.1 — validação e implantação do recibo PN (18/12/2026)
+
+A correção adicional de recibos foi validada no run CI PostgreSQL 17/Redis
+[50358160875](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/50358160875)
+e implantada em `/opt/preconsulta/releases/i71-a9918b4`, commit
+`a9918b4f04ccf1200b9e0bf4b11ae871bc7ff02e`, imagem
+`preconsulta-e2-app:i71-a9918b4` (`sha256:4ef3ff00ead029e0adc1a92ce47015e43f42dc83faad48c637fadb1b48a29fa9`).
+A migration 0031 já estava aplicada; não houve nova migration. Foram atualizados
+somente `web` e `worker`, sem reiniciar Evolution, PostgreSQL, Redis ou worker
+documental. `manage.py check`, verificação de migrations, ping Celery (`pong`)
+e login HTTP 200 passaram. O evento original foi reproduzido antes desta última
+release e permanece aplicado: convite aceito e entrevista em P1. A correção nova
+reconhece recibo PN alternativo apenas quando há correspondência exata com a prova
+Evolution previamente persistida, classificando-o como aceito pelo provedor, sem
+alegar entrega/leitura e sem retry automático. Nenhuma mensagem foi enviada
+durante esta implantação. O outbound P1 anterior continua `uncertain`; uma
+consulta de leitura não encontrou evidência correspondente na Evolution. A
+Groq não foi ativada: no runtime implantado anteriormente faltava a chave
+operacional, portanto o aceite seguiu pelo E5. CI e testes locais não constituem
+confirmação de entrega WhatsApp.

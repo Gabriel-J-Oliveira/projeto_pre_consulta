@@ -49,24 +49,17 @@ def _safe_response(view):
 @require_GET
 @_safe_response
 def aurora_reception(request):
-    # In the explicitly enabled homologation-only test mode, a Django
-    # superuser may open the shell for the isolated identity task card. The
-    # reception data APIs remain clinic-scoped and do not grant clinical access.
-    from .whatsapp import test_automation_enabled, test_identity_link_enabled
-    test_admin = (request.user.is_active and request.user.is_staff
-                  and request.user.is_superuser and test_identity_link_enabled())
-    if not test_admin:
-        try:
-            service.allowed_clinics(request.user)
-        except PermissionDenied:
-            if _demo_policy_ui_enabled(request.user):
-                return redirect("aurora-ai-demo-contact-policy")
-            raise
+    from .whatsapp import test_automation_enabled
+    try:
+        service.allowed_clinics(request.user)
+    except PermissionDenied:
+        if _demo_policy_ui_enabled(request.user):
+            return redirect("aurora-ai-demo-contact-policy")
+        raise
     if request.path.startswith("/recepcao/"):
         return redirect("aurora-home")
     return render(request, "preconsultas/aurora_reception_astra.html", {
         "test_automation_enabled": test_automation_enabled(),
-        "test_identity_link_enabled": test_identity_link_enabled(),
         "ai_demo_policy_ui_enabled": _demo_policy_ui_enabled(request.user),
     })
 

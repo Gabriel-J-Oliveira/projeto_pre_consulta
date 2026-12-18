@@ -94,7 +94,7 @@ class Command(BaseCommand):
         decision = "pendente"
         if applied:
             content = applied.normalized["data"]["content"]["text"]
-            decision = "aceite" if content.startswith("ACEITO ") else "recusa"
+            decision = "aceite" if content.strip().casefold() == "confirmo" else "recusa"
         self.stdout.write(
             f"Convite {invite.pk}: {invite.state}; tentativas: {invite.attempts}; "
             f"resposta: {decision}; sessão: {invite.session.state}; "

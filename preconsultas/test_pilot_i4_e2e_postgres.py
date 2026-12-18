@@ -25,6 +25,7 @@ from .models import (Clinic, Consultation, Doctor, InterviewEvent, InterviewSess
                      PilotWhatsAppOutbound, ReceptionProfile)
 from .state_engine import transition
 from .whatsapp_evolution import EvolutionClient, EvolutionConfig
+from .whatsapp_identity import identities_from_key
 
 
 CONFIG = EvolutionConfig("i4-fictitious-e2e", "a" * 64, "b" * 64)
@@ -67,6 +68,9 @@ class I4EndToEndPostgresTests(TransactionTestCase):
         self.fake.config = CONFIG
         self.fake.state.return_value = "open"
         self.fake.send_invite.return_value = "I4-FAKE-INVITE-RECEIPT"
+        self.fake.resolve_whatsapp_number.return_value = identities_from_key(
+            {"remoteJid": f"{RECIPIENT}@s.whatsapp.net"},
+        )[0]
         self.fake.send_text.side_effect = lambda _recipient, _text: f"I4-FAKE-OUT-{self.fake.send_text.call_count}"
         self.queue = f"i4_{uuid4().hex[:12]}"
         redis_url = os.environ.get("I4_CELERY_BROKER_URL", "")
@@ -173,7 +177,7 @@ class I4EndToEndPostgresTests(TransactionTestCase):
             invite = PilotWhatsAppInvite.objects.get(pk=self.invite_id)
             self.assertEqual(self.fake.send_invite.call_count, 1)
 
-            self._answer(f"ACEITO {invite.reply_code}", "I4-IN-P0", expected="P1")
+            self._answer("CONFIRMO", "I4-IN-P0", expected="P1")
             # The participant can pause and resume before answering P1. Wait
             # for the resume event itself, since the current question remains
             # P1 while paused and is not sufficient evidence of worker progress.

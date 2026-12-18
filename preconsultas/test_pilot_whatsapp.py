@@ -14,10 +14,7 @@ from django.utils import timezone
 
 from . import interview, whatsapp
 from .models import (Consultation, InterviewEvent, InterviewSession, PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming,
-                     PilotWhatsAppInvite, PilotWhatsAppQuarantinedEvent,
-                     PilotWhatsAppIdentityProof, PilotWhatsAppTestIdentityLink,
-                     PilotWhatsAppTestContactAuthorization, PilotWhatsAppInvitationIdentityLink,
-                     PilotWhatsAppOutbound)
+                     PilotWhatsAppInvite, PilotWhatsAppQuarantinedEvent, PilotWhatsAppOutbound)
 from .test_interview import DemoActors
 from .whatsapp_evolution import EvolutionClient, EvolutionConfig, SendReceipt, TransportError
 from .whatsapp_identity import event_digest, identities_from_key, identity_digest
@@ -35,6 +32,9 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.fake.state.return_value = "open"
         self.fake.send_invite.return_value = "OUT-001"
         self.fake.send_text.return_value = "OUT-E9-001"
+        self.fake.resolve_whatsapp_number.return_value = identities_from_key(
+            {"remoteJid": f"{RECIPIENT}@s.whatsapp.net"},
+        )[0]
         self.case.patient.phone = RECIPIENT
         self.case.patient.save(update_fields=["phone"])
         self.invite_id = whatsapp.queue_invite(
@@ -45,7 +45,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
     def invite(self):
         return PilotWhatsAppInvite.objects.get(pk=self.invite_id)
 
-    def event(self, *, decision="ACEITO", id="IN-001", alternate=False, from_me=False):
+    def event(self, *, decision="CONFIRMO", id="IN-001", alternate=False, from_me=False):
         invite = self.invite()
         return {
             "event": "messages.upsert", "instance": CONFIG.instance,
@@ -53,7 +53,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
                 "key": {"id": id, "fromMe": from_me,
                         "remoteJid": "7@lid" if alternate else f"{RECIPIENT}@s.whatsapp.net",
                         "remoteJidAlt": f"{RECIPIENT}@s.whatsapp.net" if alternate else None},
-                "message": {"conversation": f"{decision} {invite.reply_code}"},
+                "message": {"conversation": decision},
                 "messageTimestamp": int(timezone.now().timestamp()),
             },
         }
@@ -63,16 +63,20 @@ class PilotWhatsAppTests(DemoActors, TestCase):
             return self.client.post(PATH, payload, content_type="application/json",
                                     headers={"X-Pilot-Webhook-Secret": secret})
 
-    def test_identity_operations_report_disabled_without_polling_error_when_evolution_is_unconfigured(self):
-        self.client.force_login(self.reception_user)
-        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=None):
-            response = self.client.get("/recepcao/api/whatsapp/verificacoes-identidade/")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "disabled", "events": []})
-
     def test_invite_and_reply_advance_to_p1_and_preserve_channel_evidence(self):
+        self.fake.send_invite.return_value = SendReceipt(
+            "OUT-001", "paired_pn", True,
+            identities_from_key({"remoteJid": f"{RECIPIENT}@s.whatsapp.net",
+                                 "remoteJidAlt": "123456789012345@lid"}),
+        )
         whatsapp.drain(self.fake)
-        self.fake.send_invite.assert_called_once_with(RECIPIENT, self.invite().reply_code)
+        self.assertIsNone(self.invite().reply_code)
+        self.fake.send_invite.assert_called_once_with(RECIPIENT, whatsapp._invitation_message(self.invite()))
+        invitation_text = self.fake.send_invite.call_args.args[1]
+        self.assertIn(self.case.patient.name, invitation_text)
+        self.assertIn(self.case.doctor.name, invitation_text)
+        self.assertIn(self.clinic.name, invitation_text)
+        self.assertIn("Responda CONFIRMO", invitation_text)
         self.assertEqual(self.invite().provider_message_id, "OUT-001")
         self.assertEqual(self.snapshot()["state"], "awaiting_acceptance")
 
@@ -100,14 +104,15 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertEqual(outbound.correlation_digest, expected_correlation)
         trace = "\n".join(webhook_logs.output + worker_logs.output)
         self.assertIn(expected_correlation[:16], trace)
-        for sensitive in (RECIPIENT, self.invite().reply_code, event["data"]["key"]["id"]):
+        for sensitive in (RECIPIENT, event["data"]["key"]["id"]):
             self.assertNotIn(sensitive, trace)
         evidence = InterviewEvent.objects.get(pk=snapshot["answers"][0]["references"][0]["source_id"])
         self.assertEqual(evidence.data["channel_event_id"], stored.pk)
         self.assertEqual(evidence.data["origin"], "whatsapp_evolution")
-        binding = PilotWhatsAppIdentityBinding.objects.get(instance=CONFIG.instance)
-        self.assertEqual((binding.identity_kind, binding.provenance, binding.patient_id),
-                         ("lid", "provider_pair", self.case.patient_id))
+        bindings = list(PilotWhatsAppIdentityBinding.objects.filter(instance=CONFIG.instance))
+        self.assertEqual({binding.identity_kind for binding in bindings}, {"pn", "lid"})
+        self.assertTrue(all(binding.provenance in {"provider_pair", "provider_number_lookup"}
+                            and binding.patient_id == self.case.patient_id for binding in bindings))
         self.case.refresh_from_db()
 
     def test_plain_confirmo_reconciles_uncertain_p0_and_sends_p1_once(self):
@@ -139,7 +144,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
                          ("in_progress", "P1"))
         self.assertEqual(self.invite().outbound_messages.filter(question_id="P1").count(), 1)
         self.fake.send_text.assert_called_once()
-        self.assertEqual(self.post(payload).json(), {"status": "ignored"})
+        self.assertEqual(self.post(payload).json(), {"status": "duplicate"})
         self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
         self.assertEqual(self.invite().outbound_messages.filter(question_id="P1").count(), 1)
 
@@ -157,10 +162,13 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         )
         self.fake.send_invite.side_effect = TransportError("provider_unavailable")
         whatsapp.drain(self.fake)
+        # Model a pre-existing overlapping invite from before provider lookup
+        # prevented a second patient from reusing this WhatsApp identity.
+        PilotWhatsAppInvite.objects.filter(pk=second_invite_id).update(state="uncertain", active=True)
         payload = self.event(id="IN-AMBIGUOUS-CONFIRMO")
         payload["data"]["message"] = {"conversation": "CONFIRMO"}
         response = self.post(payload)
-        self.assertEqual(response.json(), {"status": "ignored"})
+        self.assertEqual(response.json(), {"status": "quarantined"})
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
         self.assertEqual(self.snapshot()["state"], "created")
         self.assertEqual(InterviewSession.objects.get(pk=second_session.session_id).state, "created")
@@ -178,112 +186,6 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertEqual(self.invite().state, "accepted")
         self.assertEqual(self.snapshot()["state"], "declined")
         self.assertFalse(self.invite().outbound_messages.exists())
-
-    def test_homologation_reception_button_reuses_same_patient_binding_and_replays_p1(self):
-        from django.urls import reverse
-        event = self._create_uncertain_quarantined_acceptance("IN-HOMOLOGATION-BUTTON")
-        identity = identities_from_key(whatsapp.decrypt_payload(event.encrypted_payload)["key"])[0]
-        existing_binding = PilotWhatsAppIdentityBinding.objects.create(
-            instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
-            identity_kind="pn", identity_digest=identity_digest(CONFIG.instance, identity),
-            provenance="pilot_test_manual", verified_by=self.admin_user,
-        )
-        PilotWhatsAppTestContactAuthorization.objects.create(
-            consultation=self.case, patient=self.case.patient, clinic=self.clinic,
-            instance=CONFIG.instance, authorized_by=self.reception_user, participant_authorized=True,
-        )
-        client = Client(enforce_csrf_checks=True)
-        client.force_login(self.reception_user)
-        env = {
-            "PILOT_WA_TEST_IDENTITY_LINK_ENABLED": "true",
-            "PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
-            "PILOT_WA_TEST_ALLOWED_PATIENT_IDS": str(self.case.patient_id),
-            "PRECONSULTA_DEPLOYMENT_ENV": "homologation",
-        }
-        with patch.dict(os.environ, env, clear=False):
-            with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-                url = reverse("recepcao:whatsapp_homologation_acceptance_operations")
-                queue = client.get(url)
-                self.assertEqual(queue.status_code, 200)
-                item = queue.json()["events"][0]
-                self.assertEqual((item["event"], item["patient"], item["clinic"]),
-                                 (event.pk, self.case.patient_id, self.clinic.pk))
-                self.assertNotIn(RECIPIENT, json.dumps(item))
-                post_url = reverse("recepcao:whatsapp_homologation_acceptance_continue")
-                rejected_csrf = client.post(post_url, data=json.dumps({"event": event.pk, "confirm": True}),
-                                            content_type="application/json")
-                self.assertEqual(rejected_csrf.status_code, 403)
-                csrf = client.get(reverse("aurora-home"))
-                token = client.cookies["csrftoken"].value
-                response = client.post(post_url, data=json.dumps({"event": event.pk, "confirm": True}),
-                                       content_type="application/json", HTTP_X_CSRFTOKEN=token)
-                self.assertEqual(response.status_code, 202)
-                self.assertEqual(response.json()["status"], "recorded")
-                event.refresh_from_db()
-                self.assertEqual(event.state, "reprocessed")
-                audit = PilotWhatsAppTestIdentityLink.objects.get(event=event)
-                self.assertEqual(audit.binding_id, existing_binding.pk)
-                self.assertEqual((audit.operator_id, audit.patient_id, audit.clinic_id),
-                                 (self.reception_user.pk, self.case.patient_id, self.clinic.pk))
-                self.assertEqual(audit.justification, "homologation_one_click_allowlisted_test")
-                self.assertEqual(self.snapshot()["state"], "created")
-                whatsapp.drain(self.fake)
-                self.assertEqual(PilotWhatsAppIncoming.objects.get().state, "applied")
-                self.assertEqual((self.snapshot()["state"], self.snapshot()["current_question"]),
-                                 ("in_progress", "P1"))
-                self.assertEqual(self.invite().outbound_messages.filter(question_id="P1").count(), 1)
-                self.fake.send_text.assert_called_once()
-                duplicate = client.post(post_url, data=json.dumps({"event": event.pk, "confirm": True}),
-                                        content_type="application/json", HTTP_X_CSRFTOKEN=token)
-                self.assertEqual(duplicate.status_code, 409)
-
-    def test_homologation_button_can_reprocess_code_free_confirmo_from_quarantine(self):
-        event = self._create_uncertain_quarantined_acceptance(
-            "IN-HOMOLOGATION-PLAIN", reply_text=" CONFIRMO ",
-        )
-        PilotWhatsAppTestContactAuthorization.objects.create(
-            consultation=self.case, patient=self.case.patient, clinic=self.clinic,
-            instance=CONFIG.instance, authorized_by=self.reception_user, participant_authorized=True,
-        )
-        env = {
-            "PILOT_WA_TEST_IDENTITY_LINK_ENABLED": "true",
-            "PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
-            "PILOT_WA_TEST_ALLOWED_PATIENT_IDS": str(self.case.patient_id),
-            "PRECONSULTA_DEPLOYMENT_ENV": "homologation",
-        }
-        with patch.dict(os.environ, env, clear=False):
-            self.assertEqual(whatsapp.continue_homologation_acceptance(
-                event.pk, actor=self.reception_user, config=CONFIG,
-            ), "recorded")
-            whatsapp.drain(self.fake)
-        event.refresh_from_db()
-        self.assertEqual(event.state, "reprocessed")
-        self.assertEqual(PilotWhatsAppIncoming.objects.get().state, "applied")
-        self.assertEqual((self.snapshot()["state"], self.snapshot()["current_question"]),
-                         ("in_progress", "P1"))
-        self.assertEqual(self.invite().outbound_messages.filter(question_id="P1").count(), 1)
-
-    def test_new_homologation_action_is_closed_in_production(self):
-        from django.urls import reverse
-        event = self._create_uncertain_quarantined_acceptance("IN-HOMOLOGATION-LOCKED")
-        PilotWhatsAppTestContactAuthorization.objects.create(
-            consultation=self.case, patient=self.case.patient, clinic=self.clinic,
-            instance=CONFIG.instance, authorized_by=self.reception_user, participant_authorized=True,
-        )
-        client = Client()
-        client.force_login(self.reception_user)
-        with patch.dict(os.environ, {
-                "PILOT_WA_TEST_IDENTITY_LINK_ENABLED": "true",
-                "PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
-                "PILOT_WA_TEST_ALLOWED_PATIENT_IDS": str(self.case.patient_id),
-                "PRECONSULTA_DEPLOYMENT_ENV": "production",
-        }, clear=False):
-            with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-                response = client.get(reverse("recepcao:whatsapp_homologation_acceptance_operations"))
-        self.assertEqual(response.status_code, 404)
-        event.refresh_from_db()
-        self.assertEqual(event.state, "pending")
-        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
 
     def test_unmapped_lid_is_quarantined_encrypted_and_deduplicated(self):
         whatsapp.drain(self.fake)
@@ -304,7 +206,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
                          ("pending", "whatsapp_evolution_messages_upsert"))
         self.assertEqual(quarantined.expires_at - quarantined.received_at, timedelta(hours=24))
         self.assertNotIn("123456789012345", quarantined.encrypted_payload)
-        self.assertNotIn(self.invite().reply_code, quarantined.encrypted_payload)
+        self.assertIsNone(self.invite().reply_code)
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
         self.assertEqual(self.post(body).json(), {"status": "duplicate"})
         self.assertEqual(PilotWhatsAppQuarantinedEvent.objects.count(), 1)
@@ -319,14 +221,94 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
         self.assertEqual(self.snapshot()["state"], "awaiting_acceptance")
 
+    def test_provider_lookup_resolves_exact_short_pn_and_reprocesses_preserved_confirmo(self):
+        whatsapp.drain(self.fake)
+        short_pn = f"{RECIPIENT[:4]}{RECIPIENT[5:]}@s.whatsapp.net"
+        provider_identity = identities_from_key({"remoteJid": short_pn})[0]
+        # A historical test-only link must not be trusted alone. The later
+        # exact provider lookup adds proof without rewriting its origin.
+        prior_binding = PilotWhatsAppIdentityBinding.objects.create(
+            instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
+            identity_kind="pn", identity_digest=identity_digest(CONFIG.instance, provider_identity),
+            provenance="pilot_test_manual",
+        )
+        event = self.event(id="IN-PROVIDER-LOOKUP")
+        event["data"]["key"].update({"remoteJid": short_pn, "remoteJidAlt": None})
+        self.assertEqual(self.post(event).json(), {"status": "quarantined"})
+        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
+        self.assertEqual(quarantined.state, "pending")
+
+        self.fake.resolve_whatsapp_number.return_value = provider_identity
+        resolved = whatsapp.resolve_existing_invite_identity(self.invite_id, self.fake)
+        quarantined.refresh_from_db()
+        prior_binding.refresh_from_db()
+        self.assertEqual(prior_binding.provenance, "pilot_test_manual")
+        self.assertTrue(prior_binding.provider_number_digest)
+        self.assertIsNotNone(prior_binding.provider_number_verified_at)
+        self.assertEqual(resolved["reprocessed"], 1)
+        self.assertEqual(quarantined.state, "reprocessed")
+        self.assertEqual(quarantined.verified_binding.provenance, "pilot_test_manual")
+        self.assertTrue(quarantined.verified_binding.provider_number_digest)
+        incoming = PilotWhatsAppIncoming.objects.get()
+        self.assertEqual(incoming.state, "pending")
+        self.assertTrue(incoming.external_ai_identity_verified)
+
+        with patch.object(whatsapp.ai_session_gate, "grant_after_whatsapp_acceptance") as grant:
+            whatsapp.drain(self.fake)
+        session = InterviewSession.objects.get(pk=self.invite().session_id)
+        self.assertEqual((session.state, session.current_question), ("in_progress", "P1"))
+        grant.assert_called_once_with(session.pk)
+        self.assertEqual(self.invite().state, "accepted")
+        self.assertEqual(self.invite().outbound_messages.filter(question_id="P1").count(), 1)
+        self.fake.send_text.assert_called_once()
+
+    def test_provider_resolved_short_pn_confirms_invitation_and_p1_send_receipts(self):
+        short_pn = f"{RECIPIENT[:4]}{RECIPIENT[5:]}@s.whatsapp.net"
+        identity = identities_from_key({"remoteJid": short_pn})[0]
+        self.fake.resolve_whatsapp_number.return_value = identity
+        self.fake.send_invite.return_value = SendReceipt(
+            "OUT-INVITE-SHORT-PN", "pn_mismatch_or_noncanonical", False, (identity,),
+        )
+        self.fake.send_text.return_value = SendReceipt(
+            "OUT-P1-SHORT-PN", "pn_mismatch_or_noncanonical", False, (identity,),
+        )
+
+        whatsapp.drain(self.fake)
+        invite = self.invite()
+        self.assertEqual(invite.state, "accepted")
+        invitation_attempt = invite.delivery_attempts.get()
+        self.assertEqual(invitation_attempt.provider_identity_result, "provider_lookup_match")
+
+        event = self.event(id="IN-SHORT-PN-CONFIRMO")
+        event["data"]["key"].update({"remoteJid": short_pn, "remoteJidAlt": None})
+        self.assertEqual(self.post(event).json(), {"status": "recorded"})
+        whatsapp.drain(self.fake)
+
+        invite.refresh_from_db()
+        session = InterviewSession.objects.get(pk=invite.session_id)
+        outbound = PilotWhatsAppOutbound.objects.get(invite=invite, question_id="P1", kind="question")
+        outbound_attempt = outbound.delivery_attempts.get()
+        self.assertEqual((session.state, session.current_question), ("in_progress", "P1"))
+        self.assertEqual(outbound.state, "accepted")
+        self.assertEqual(outbound_attempt.provider_identity_result, "provider_lookup_match")
+
+    def test_unresolved_provider_lookup_prevents_sending_invitation(self):
+        self.fake.resolve_whatsapp_number.side_effect = TransportError(
+            "identity_lookup_unresolved", category="identity_lookup_unresolved", stage="identity_lookup",
+        )
+        whatsapp.drain(self.fake)
+        self.fake.send_invite.assert_not_called()
+        self.assertEqual(self.invite().state, "pending")
+        self.assertEqual(self.invite().delivery_attempts.get().stage, "identity_lookup")
+
     def test_conflicting_provider_pn_fields_are_quarantined_even_if_one_is_bound(self):
         whatsapp.drain(self.fake)
         identity = identities_from_key({"remoteJid": "5511999000101@s.whatsapp.net"})[0]
-        PilotWhatsAppIdentityBinding.objects.create(
+        self.assertTrue(PilotWhatsAppIdentityBinding.objects.filter(
             instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
             identity_kind="pn", identity_digest=identity_digest(CONFIG.instance, identity),
-            provenance="provider_pair",
-        )
+            provenance="provider_number_lookup",
+        ).exists())
         event = self.event()
         event["data"]["key"].update({
             "remoteJid": "5511999000101@s.whatsapp.net",
@@ -337,48 +319,6 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertEqual(response.json(), {"status": "quarantined"})
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
         self.assertEqual(self.snapshot()["state"], "awaiting_acceptance")
-
-    def test_quarantined_event_requires_provider_proof_before_replay(self):
-        self.fake.send_invite.side_effect = TransportError("provider_unavailable")
-        whatsapp.drain(self.fake)
-        event = self.event()
-        event["data"]["key"].update({"remoteJid": "123456789012345@lid", "remoteJidAlt": None})
-        response = self.post(event)
-        self.assertEqual(response.json(), {"status": "quarantined"})
-        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
-        with self.assertRaises(whatsapp.ChannelError):
-            whatsapp.verify_and_reprocess_quarantined_event(
-                quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
-                clinic_id=self.clinic.pk,
-            )
-        # A naked operator flag is no longer a proof mechanism or accepted input.
-        with self.assertRaises(TypeError):
-            whatsapp.verify_and_reprocess_quarantined_event(
-                quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
-                clinic_id=self.clinic.pk, confirmation_method="independent_contact",
-            )
-        lid = identities_from_key({"remoteJid": "123456789012345@lid"})[0]
-        PilotWhatsAppIdentityBinding.objects.create(
-            instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
-            identity_kind="lid", identity_digest=identity_digest(CONFIG.instance, lid),
-            provenance="provider_pair",
-        )
-        result = whatsapp.verify_and_reprocess_quarantined_event(
-            quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
-            clinic_id=self.clinic.pk,
-        )
-        self.assertEqual(result, "recorded")
-        quarantined.refresh_from_db()
-        self.assertEqual(quarantined.state, "reprocessed")
-        self.assertEqual(quarantined.processed_by_id, self.reception_user.pk)
-        self.assertEqual(PilotWhatsAppIdentityBinding.objects.get().provenance, "provider_pair")
-        self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
-        incoming = PilotWhatsAppIncoming.objects.get()
-        self.assertEqual(incoming.correlation_digest, quarantined.event_digest)
-        whatsapp.drain(self.fake)
-        self.assertEqual(self.snapshot()["current_question"], "P1")
-        self.assertEqual(self.invite().outbound_messages.get().correlation_digest,
-                         quarantined.event_digest)
 
     def test_legacy_operator_flag_binding_does_not_resolve_a_sender(self):
         whatsapp.drain(self.fake)
@@ -391,493 +331,6 @@ class PilotWhatsAppTests(DemoActors, TestCase):
             provenance="operator_confirmed", verified_by=self.reception_user,
         )
         self.assertEqual(self.post(event).json(), {"status": "quarantined"})
-        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
-
-    def test_voice_challenge_audits_and_reprocesses_original_quarantined_pn(self):
-        whatsapp.drain(self.fake)
-        event = self.event(id="IN-VOICE-PROOF")
-        event["data"]["key"].update({
-            "remoteJid": "551199000101@s.whatsapp.net",
-            "remoteJidAlt": "551199000101@s.whatsapp.net",
-        })
-        self.assertEqual(self.post(event).json(), {"status": "quarantined"})
-        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
-
-        proof_id, spoken_challenge = whatsapp.start_voice_identity_verification(
-            quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
-            clinic_id=self.clinic.pk,
-        )
-        proof = PilotWhatsAppIdentityProof.objects.get(pk=proof_id)
-        self.assertEqual(proof.state, "pending")
-        self.assertNotIn(spoken_challenge, proof.challenge_digest)
-        with self.assertRaises(whatsapp.ChannelError):
-            whatsapp.complete_voice_identity_verification(
-                proof.pk, actor=self.reception_user, challenge="00000000",
-                call_reference="call-log-20261214-01", evidence_sha256="a" * 64,
-            )
-        with self.assertRaises(whatsapp.ChannelError):
-            whatsapp.complete_voice_identity_verification(
-                proof.pk, actor=self.reception_user, challenge=spoken_challenge,
-                call_reference="", evidence_sha256="a" * 64,
-            )
-        self.assertFalse(PilotWhatsAppIdentityBinding.objects.exists())
-        self.assertEqual(PilotWhatsAppIncoming.objects.count(), 0)
-
-        self.assertEqual(whatsapp.complete_voice_identity_verification(
-            proof.pk, actor=self.reception_user, challenge=spoken_challenge,
-            call_reference="call-log-20261214-01", evidence_sha256="a" * 64,
-        ), "awaiting_review")
-        proof.refresh_from_db()
-        self.assertEqual(proof.state, "awaiting_review")
-        self.assertFalse(PilotWhatsAppIdentityBinding.objects.exists())
-        self.assertEqual(PilotWhatsAppIncoming.objects.count(), 0)
-        with self.assertRaises(whatsapp.ChannelError):
-            whatsapp.review_voice_identity_verification(
-                proof.pk, actor=self.reception_user, evidence_sha256="a" * 64,
-            )
-        from django.contrib.auth import get_user_model
-        from .models import ReceptionProfile
-        reviewer = get_user_model().objects.create_user(username="independent-reviewer")
-        profile = ReceptionProfile.objects.create(user=reviewer)
-        profile.clinics.add(self.clinic)
-        with self.assertRaises(whatsapp.ChannelError):
-            whatsapp.review_voice_identity_verification(
-                proof.pk, actor=reviewer, evidence_sha256="b" * 64,
-            )
-
-        result = whatsapp.review_voice_identity_verification(
-            proof.pk, actor=reviewer, evidence_sha256="a" * 64,
-        )
-        self.assertEqual(result, "recorded")
-        proof.refresh_from_db()
-        quarantined.refresh_from_db()
-        binding = PilotWhatsAppIdentityBinding.objects.get()
-        self.assertEqual((proof.state, proof.method, proof.verified_by_id, proof.reviewed_by_id),
-                         ("reprocessed", "voice_call", self.reception_user.pk, reviewer.pk))
-        self.assertEqual((binding.provenance, binding.patient_id, binding.clinic_id),
-                         ("independent_voice_call", self.case.patient_id, self.clinic.pk))
-        self.assertEqual((quarantined.state, quarantined.verified_binding_id),
-                         ("reprocessed", binding.pk))
-        self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
-        whatsapp.drain(self.fake)
-        self.assertEqual(self.snapshot()["current_question"], "P1")
-        client = Client()
-        client.force_login(reviewer)
-        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-            status = client.get("/recepcao/api/whatsapp/verificacoes-identidade/")
-        self.assertEqual(status.status_code, 200)
-        outcome = status.json()["events"][0]
-        self.assertEqual((outcome["result"], outcome["current_stage"],
-                          outcome["first_question_delivery"]), ("reprocessed", "P1", "accepted"))
-        rendered = json.dumps(outcome)
-        self.assertNotIn(spoken_challenge, rendered)
-        self.assertNotIn("ACEITO", rendered)
-        self.assertEqual(self.invite().outbound_messages.get().kind, "question")
-
-    def test_voice_challenge_requires_same_scoped_invite_and_rejects_conflict(self):
-        whatsapp.drain(self.fake)
-        event = self.event(id="IN-VOICE-CONFLICT")
-        event["data"]["key"].update({
-            "remoteJid": "551199000101@s.whatsapp.net",
-            "remoteJidAlt": "551199000101@s.whatsapp.net",
-        })
-        self.post(event)
-        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
-        identity = identities_from_key(event["data"]["key"])[0]
-        other = type(self.case.patient).objects.create(name="Paciente fictício conflitante")
-        PilotWhatsAppIdentityBinding.objects.create(
-            instance=CONFIG.instance, clinic=self.clinic, patient=other,
-            identity_kind="pn", identity_digest=identity_digest(CONFIG.instance, identity),
-            provenance="provider_pair",
-        )
-        with self.assertRaises(whatsapp.ChannelError):
-            whatsapp.start_voice_identity_verification(
-                quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
-                clinic_id=self.clinic.pk,
-            )
-        self.assertEqual(PilotWhatsAppQuarantinedEvent.objects.get().state, "pending")
-
-    def test_voice_identity_proof_endpoints_require_login_and_csrf(self):
-        client = Client(enforce_csrf_checks=True)
-        response = client.post("/pilot/whatsapp/identity-proof/", data="{}",
-                               content_type="application/json")
-        self.assertEqual(response.status_code, 403)
-        client.force_login(self.reception_user)
-        response = client.post("/pilot/whatsapp/identity-proof/", data="{}",
-                               content_type="application/json")
-        self.assertEqual(response.status_code, 403)
-
-    def test_aurora_identity_queue_is_clinic_scoped_and_contains_no_message_or_jid(self):
-        whatsapp.drain(self.fake)
-        event = self.event(id="IN-AURORA-IDENTITY")
-        event["data"]["key"].update({
-            "remoteJid": "551199000101@s.whatsapp.net",
-            "remoteJidAlt": "551199000101@s.whatsapp.net",
-        })
-        self.assertEqual(self.post(event).json(), {"status": "quarantined"})
-        client = Client()
-        client.force_login(self.reception_user)
-        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-            response = client.get("/recepcao/api/whatsapp/verificacoes-identidade/")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.json()["events"]), 1)
-        item = response.json()["events"][0]
-        self.assertEqual((item["event"], item["patient"], item["clinic"]),
-                         (PilotWhatsAppQuarantinedEvent.objects.get().pk,
-                          self.case.patient_id, self.clinic.pk))
-        rendered = json.dumps(item)
-        for sensitive in (RECIPIENT, self.invite().reply_code, "551199000101@s.whatsapp.net"):
-            self.assertNotIn(sensitive, rendered)
-        self.assertTrue(item["can_start"])
-
-        client.force_login(self.doctor_user)
-        with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-            denied_scope = client.get("/recepcao/api/whatsapp/verificacoes-identidade/")
-        self.assertEqual(denied_scope.json(), {"events": []})
-
-    def _create_uncertain_quarantined_acceptance(self, provider_id="IN-TEST-LINK", reply_text=None):
-        self.fake.send_invite.side_effect = TransportError("provider_unavailable")
-        whatsapp.drain(self.fake)
-        self.assertEqual(self.invite().state, "uncertain")
-        payload = self.event(id=provider_id)
-        # This synthetic PN is deliberately a 12-digit Brazilian provider identity.
-        payload["data"]["key"].update({
-            "remoteJid": "551199000101@s.whatsapp.net",
-            "remoteJidAlt": None,
-            "senderPn": None,
-        })
-        if reply_text is not None:
-            payload["data"]["message"] = {"conversation": reply_text}
-        self.assertEqual(self.post(payload).json(), {"status": "quarantined"})
-        return PilotWhatsAppQuarantinedEvent.objects.get()
-
-    def _test_link_payload(self, event, **overrides):
-        return {
-            "event": event.pk,
-            "patient": self.case.patient_id,
-            "clinic": self.clinic.pk,
-            "confirm_fictitious_record": True,
-            "justification": "Cadastro fictício controlado no ensaio E4.",
-            **overrides,
-        }
-
-    def test_manual_identity_link_is_disabled_by_default_and_in_production(self):
-        from django.urls import reverse
-        event = self._create_uncertain_quarantined_acceptance("IN-TEST-OFF")
-        client = Client()
-        client.force_login(self.admin_user)
-        url = reverse("recepcao:whatsapp_test_identity_operations")
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("PILOT_WA_TEST_IDENTITY_LINK_ENABLED", None)
-            os.environ.pop("PRECONSULTA_DEPLOYMENT_ENV", None)
-            with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-                self.assertEqual(client.get(url).status_code, 404)
-        with patch.dict(os.environ, {
-                "PILOT_WA_TEST_IDENTITY_LINK_ENABLED": "true",
-                "PRECONSULTA_DEPLOYMENT_ENV": "production"}, clear=False):
-            with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-                self.assertEqual(client.get(url).status_code, 404)
-        self.assertEqual(event.state, "pending")
-        self.assertFalse(PilotWhatsAppTestIdentityLink.objects.exists())
-        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
-
-    def test_manual_test_identity_link_requires_active_superuser(self):
-        from django.urls import reverse
-        event = self._create_uncertain_quarantined_acceptance("IN-TEST-AUTH")
-        client = Client()
-        client.force_login(self.reception_user)
-        with patch.dict(os.environ, {
-                "PILOT_WA_TEST_IDENTITY_LINK_ENABLED": "true",
-                "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}, clear=False):
-            with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-                self.assertEqual(client.get(reverse("recepcao:whatsapp_test_identity_operations")).status_code, 404)
-                response = client.post(reverse("recepcao:whatsapp_test_identity_link"),
-                                       data=json.dumps(self._test_link_payload(event)),
-                                       content_type="application/json")
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(event.state, "pending")
-        self.assertFalse(PilotWhatsAppTestIdentityLink.objects.exists())
-
-    def test_admin_can_open_only_the_test_identity_shell_and_post_requires_csrf(self):
-        from django.urls import reverse
-        client = Client(enforce_csrf_checks=True)
-        client.force_login(self.admin_user)
-        with patch.dict(os.environ, {
-                "PILOT_WA_TEST_IDENTITY_LINK_ENABLED": "true",
-                "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}, clear=False):
-            with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-                page = client.get(reverse("aurora-home"))
-                self.assertEqual(page.status_code, 200)
-                self.assertContains(page, 'id="wa-test-identity-operations"')
-                self.assertContains(page, "aurora_identity_verification.js")
-                denied = client.post(reverse("recepcao:whatsapp_test_identity_link"), data="{}",
-                                     content_type="application/json")
-        self.assertEqual(denied.status_code, 403)
-
-    def test_manual_link_requires_fictional_confirmation_and_justification(self):
-        from django.urls import reverse
-        event = self._create_uncertain_quarantined_acceptance("IN-TEST-ACK")
-        client = Client()
-        client.force_login(self.admin_user)
-        with patch.dict(os.environ, {
-                "PILOT_WA_TEST_IDENTITY_LINK_ENABLED": "true",
-                "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}, clear=False):
-            with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-                response = client.post(reverse("recepcao:whatsapp_test_identity_link"),
-                    data=json.dumps(self._test_link_payload(event, confirm_fictitious_record=False)),
-                    content_type="application/json")
-        self.assertEqual(response.status_code, 409)
-        self.assertFalse(PilotWhatsAppTestIdentityLink.objects.exists())
-        self.assertFalse(PilotWhatsAppIdentityBinding.objects.exists())
-        self.assertEqual(event.state, "pending")
-
-    def test_test_only_manual_link_audits_replays_and_worker_sends_p1(self):
-        from django.urls import reverse
-        event = self._create_uncertain_quarantined_acceptance("IN-TEST-LINK-SUCCESS")
-        client = Client()
-        client.force_login(self.admin_user)
-        env = {"PILOT_WA_TEST_IDENTITY_LINK_ENABLED": "true",
-               "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}
-        with patch.dict(os.environ, env, clear=False):
-            with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-                queue = client.get(reverse("recepcao:whatsapp_test_identity_operations"))
-                self.assertEqual(queue.status_code, 200)
-                item = queue.json()["events"][0]
-                self.assertEqual((item["event"], item["patient"], item["clinic"], item["pn_digits"]),
-                                 (event.pk, self.case.patient_id, self.clinic.pk, 12))
-                rendered = json.dumps(item)
-                self.assertNotIn("551199000101", rendered)
-                response = client.post(reverse("recepcao:whatsapp_test_identity_link"),
-                    data=json.dumps(self._test_link_payload(event)),
-                    content_type="application/json")
-            self.assertEqual(response.status_code, 202)
-            event.refresh_from_db()
-            audit = PilotWhatsAppTestIdentityLink.objects.get(event=event)
-            binding = audit.binding
-            self.assertEqual((event.state, event.processed_by_id), ("reprocessed", self.admin_user.pk))
-            self.assertEqual((audit.patient_id, audit.clinic_id, audit.instance, audit.operator_id),
-                             (self.case.patient_id, self.clinic.pk, CONFIG.instance, self.admin_user.pk))
-            self.assertTrue(audit.fictitious_record_confirmed)
-            self.assertEqual(audit.justification, "Cadastro fictício controlado no ensaio E4.")
-            self.assertEqual(binding.provenance, "pilot_test_manual")
-            self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
-            incoming = PilotWhatsAppIncoming.objects.get()
-            self.assertEqual((incoming.state, incoming.correlation_digest), ("pending", event.event_digest))
-            self.assertEqual(self.snapshot()["state"], "created")
-            whatsapp.drain(self.fake)
-            incoming.refresh_from_db()
-            self.assertEqual(incoming.state, "applied")
-            self.assertEqual((self.snapshot()["state"], self.snapshot()["current_question"]),
-                             ("in_progress", "P1"))
-            first_question = self.invite().outbound_messages.get(question_id="P1", kind="question")
-            self.assertEqual(first_question.state, "accepted")
-            self.fake.send_text.assert_called_once()
-            with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-                duplicate = client.post(reverse("recepcao:whatsapp_test_identity_link"),
-                    data=json.dumps(self._test_link_payload(event)), content_type="application/json")
-                status = client.get(reverse("recepcao:whatsapp_test_identity_operations"))
-            self.assertEqual(duplicate.status_code, 409)
-            self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
-            self.assertEqual(status.json()["events"][0]["current_stage"], "P1")
-
-    def test_homologation_invite_code_reconciles_original_uncertain_acceptance_and_reuses_identity(self):
-        event = self._create_uncertain_quarantined_acceptance("IN-HOMOLOGATION-AUTO")
-        PilotWhatsAppTestContactAuthorization.objects.create(
-            consultation=self.case, patient=self.case.patient, clinic=self.clinic,
-            instance=CONFIG.instance, authorized_by=self.reception_user, participant_authorized=True,
-        )
-        payload = self.event(id="IN-HOMOLOGATION-AUTO")
-        payload["data"]["key"].update({
-            "remoteJid": "551199000101@s.whatsapp.net", "remoteJidAlt": None,
-        })
-        session_count = self.case.interviews.count()
-        invite_count = PilotWhatsAppInvite.objects.count()
-        env = {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
-               "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}
-        with patch.dict(os.environ, env, clear=False):
-            response = self.post(payload)
-            event.refresh_from_db()
-            self.assertEqual(response.json(), {"status": "recorded"})
-            self.assertEqual(event.state, "reprocessed")
-            self.assertEqual(PilotWhatsAppIncoming.objects.count(), 1)
-            self.assertEqual(PilotWhatsAppInvitationIdentityLink.objects.filter(event=event).count(), 1)
-            binding = PilotWhatsAppIdentityBinding.objects.get(instance=CONFIG.instance)
-            self.assertEqual((binding.identity_kind, binding.provenance, binding.patient_id),
-                             ("pn", "homologation_invite_code", self.case.patient_id))
-            self.assertEqual(self.case.interviews.count(), session_count)
-            self.assertEqual(PilotWhatsAppInvite.objects.count(), invite_count)
-            whatsapp.drain(self.fake)
-            self.assertEqual(self.snapshot()["current_question"], "P1")
-            self.fake.send_text.assert_called_once()
-            answer = self.event(decision="", id="IN-HOMOLOGATION-P1")
-            answer["data"]["key"].update({
-                "remoteJid": "551199000101@s.whatsapp.net", "remoteJidAlt": None,
-            })
-            answer["data"]["message"] = {"conversation": "Dor fictícia no joelho."}
-            self.assertEqual(self.post(answer).json(), {"status": "recorded"})
-            whatsapp.drain(self.fake)
-            self.assertEqual(self.snapshot()["current_question"], "P2")
-            self.assertEqual(self.fake.send_text.call_count, 2)
-            duplicate = self.post(payload)
-            self.assertEqual(duplicate.json(), {"status": "duplicate"})
-            self.assertEqual(PilotWhatsAppIncoming.objects.count(), 2)
-            self.assertEqual(self.case.interviews.count(), session_count)
-            self.assertEqual(PilotWhatsAppInvite.objects.count(), invite_count)
-
-    def test_homologation_identity_automation_is_closed_outside_homologation(self):
-        event = self._create_uncertain_quarantined_acceptance("IN-HOMOLOGATION-OFF")
-        PilotWhatsAppTestContactAuthorization.objects.create(
-            consultation=self.case, patient=self.case.patient, clinic=self.clinic,
-            instance=CONFIG.instance, authorized_by=self.reception_user, participant_authorized=True,
-        )
-        payload = self.event(id="IN-HOMOLOGATION-OFF")
-        payload["data"]["key"].update({"remoteJid": "551199000101@s.whatsapp.net", "remoteJidAlt": None})
-        with patch.dict(os.environ, {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
-                                     "PRECONSULTA_DEPLOYMENT_ENV": "production"}, clear=False):
-            self.post(payload)
-        event.refresh_from_db()
-        self.assertEqual(event.state, "pending")
-        self.assertFalse(PilotWhatsAppIdentityBinding.objects.exists())
-        self.assertFalse(PilotWhatsAppInvitationIdentityLink.objects.exists())
-        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
-
-    def test_homologation_identity_conflict_keeps_original_event_quarantined(self):
-        event = self._create_uncertain_quarantined_acceptance("IN-HOMOLOGATION-CONFLICT")
-        PilotWhatsAppTestContactAuthorization.objects.create(
-            consultation=self.case, patient=self.case.patient, clinic=self.clinic,
-            instance=CONFIG.instance, authorized_by=self.reception_user, participant_authorized=True,
-        )
-        payload = self.event(id="IN-HOMOLOGATION-CONFLICT")
-        payload["data"]["key"].update({"remoteJid": "551199000101@s.whatsapp.net", "remoteJidAlt": None})
-        identity = identities_from_key(payload["data"]["key"])[0]
-        other_patient = type(self.case.patient).objects.create(name="Outro paciente de teste")
-        PilotWhatsAppIdentityBinding.objects.create(
-            instance=CONFIG.instance, clinic=self.clinic, patient=other_patient,
-            identity_kind="pn", identity_digest=identity_digest(CONFIG.instance, identity),
-            provenance="provider_pair",
-        )
-        with patch.dict(os.environ, {"PILOT_WA_TEST_AUTOMATION_ENABLED": "true",
-                                     "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}, clear=False):
-            self.post(payload)
-        event.refresh_from_db()
-        self.assertEqual(event.state, "pending")
-        self.assertEqual(PilotWhatsAppIdentityBinding.objects.count(), 1)
-        self.assertFalse(PilotWhatsAppInvitationIdentityLink.objects.exists())
-        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
-
-    def test_manual_link_rejects_conflicting_identity_and_mismatched_patient(self):
-        from django.urls import reverse
-        event = self._create_uncertain_quarantined_acceptance("IN-TEST-LINK-CONFLICT")
-        from .whatsapp_identity import identities_from_key
-        payload = whatsapp.decrypt_payload(event.encrypted_payload)
-        identity = identities_from_key(payload["key"])[0]
-        other = type(self.case.patient).objects.create(name="Outro paciente fictício")
-        PilotWhatsAppIdentityBinding.objects.create(
-            instance=event.instance, clinic=self.clinic, patient=other,
-            identity_kind="pn", identity_digest=identity_digest(event.instance, identity),
-            provenance="provider_pair",
-        )
-        client = Client()
-        client.force_login(self.admin_user)
-        with patch.dict(os.environ, {
-                "PILOT_WA_TEST_IDENTITY_LINK_ENABLED": "true",
-                "PRECONSULTA_DEPLOYMENT_ENV": "homologation"}, clear=False):
-            with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-                conflict = client.post(reverse("recepcao:whatsapp_test_identity_link"),
-                    data=json.dumps(self._test_link_payload(event)), content_type="application/json")
-                wrong_patient = client.post(reverse("recepcao:whatsapp_test_identity_link"),
-                    data=json.dumps(self._test_link_payload(event, patient=other.pk)),
-                    content_type="application/json")
-        self.assertEqual((conflict.status_code, wrong_patient.status_code), (409, 409))
-        self.assertEqual(event.state, "pending")
-        self.assertFalse(PilotWhatsAppTestIdentityLink.objects.exists())
-        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
-
-    def test_aurora_independent_review_does_not_disclose_expected_evidence_hash(self):
-        whatsapp.drain(self.fake)
-        event = self.event(id="IN-AURORA-REVIEW")
-        event["data"]["key"].update({
-            "remoteJid": "551199000101@s.whatsapp.net",
-            "remoteJidAlt": "551199000101@s.whatsapp.net",
-        })
-        self.post(event)
-        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
-        proof_id, challenge = whatsapp.start_voice_identity_verification(
-            quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
-            clinic_id=self.clinic.pk,
-        )
-        whatsapp.complete_voice_identity_verification(
-            proof_id, actor=self.reception_user, challenge=challenge,
-            call_reference="call-log-review-01", evidence_sha256="a" * 64,
-        )
-        from django.contrib.auth import get_user_model
-        from .models import ReceptionProfile
-        reviewer = get_user_model().objects.create_user(username="aurora-reviewer")
-        reviewer_profile = ReceptionProfile.objects.create(user=reviewer)
-        reviewer_profile.clinics.add(self.clinic)
-        client = Client()
-        client.force_login(reviewer)
-        response = client.get(f"/pilot/whatsapp/identity-proof/{proof_id}/")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["call_reference"], "call-log-review-01")
-        self.assertNotIn("evidence_sha256", response.json())
-        self.assertNotIn("a" * 64, response.content.decode())
-
-    def test_single_operator_review_is_explicit_pilot_opt_in(self):
-        whatsapp.drain(self.fake)
-        event = self.event(id="IN-AURORA-SINGLE-OP-PILOT")
-        event["data"]["key"].update({
-            "remoteJid": "551199000101@s.whatsapp.net",
-            "remoteJidAlt": "551199000101@s.whatsapp.net",
-        })
-        self.post(event)
-        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
-        proof_id, challenge = whatsapp.start_voice_identity_verification(
-            quarantined.pk, actor=self.reception_user, patient_id=self.case.patient_id,
-            clinic_id=self.clinic.pk,
-        )
-        whatsapp.complete_voice_identity_verification(
-            proof_id, actor=self.reception_user, challenge=challenge,
-            call_reference="pilot-call-20261214", evidence_sha256="b" * 64,
-        )
-        client = Client()
-        client.force_login(self.reception_user)
-        with patch.dict(os.environ, {"PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF": "true"}), \
-                patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
-            queue = client.get("/recepcao/api/whatsapp/verificacoes-identidade/").json()["events"]
-        self.assertTrue(queue[0]["single_operator"])
-        self.assertTrue(queue[0]["can_review"])
-        with patch.dict(os.environ, {"PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF": "false"}):
-            with self.assertRaises(whatsapp.ChannelError):
-                whatsapp.review_voice_identity_verification(
-                    proof_id, actor=self.reception_user, evidence_sha256="b" * 64,
-                )
-        with patch.dict(os.environ, {"PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF": "true"}):
-            self.assertEqual(whatsapp.identity_proof_review_details(
-                proof_id, actor=self.reception_user,
-            )["call_reference"], "pilot-call-20261214")
-            self.assertEqual(whatsapp.review_voice_identity_verification(
-                proof_id, actor=self.reception_user, evidence_sha256="b" * 64,
-            ), "recorded")
-        quarantined.refresh_from_db()
-        self.assertEqual(quarantined.state, "reprocessed")
-        self.assertEqual(PilotWhatsAppIdentityBinding.objects.get().provenance,
-                         "independent_voice_call")
-
-    def test_cannot_bind_quarantine_to_another_patient_using_invite_code(self):
-        self.fake.send_invite.side_effect = TransportError("provider_unavailable")
-        whatsapp.drain(self.fake)
-        event = self.event()
-        event["data"]["key"].update({"remoteJid": "123456789012345@lid", "remoteJidAlt": None})
-        self.post(event)
-        quarantined = PilotWhatsAppQuarantinedEvent.objects.get()
-        from .models import Patient
-        other = Patient.objects.create(name="Outra pessoa fictícia")
-        with self.assertRaises(whatsapp.ChannelError):
-            whatsapp.verify_and_reprocess_quarantined_event(
-                quarantined.pk, actor=self.reception_user, patient_id=other.pk,
-                clinic_id=self.clinic.pk,
-            )
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
 
     def test_lid_binding_is_isolated_by_instance_and_clinic(self):
@@ -907,6 +360,51 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
         self.assertEqual(self.case.status, self.case.STATUS_NOT_STARTED)
 
+    def test_provider_pair_from_first_invite_resolves_recurring_contact_in_same_clinic(self):
+        provider_pair = identities_from_key({
+            "remoteJid": f"{RECIPIENT}@s.whatsapp.net",
+            "remoteJidAlt": "123456789012345@lid",
+        })
+        self.fake.send_invite.return_value = SendReceipt("OUT-RECURRENT-1", "paired_pn", True, provider_pair)
+        whatsapp.drain(self.fake)
+        self.assertEqual(PilotWhatsAppIdentityBinding.objects.filter(
+            instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
+            provenance="provider_pair",
+        ).count(), 1)
+        self.assertEqual(PilotWhatsAppIdentityBinding.objects.filter(
+            instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
+            provenance="provider_number_lookup",
+        ).count(), 1)
+
+        whatsapp.cancel_interview_session(
+            self.current.session_id, actor=self.reception_user,
+            expected_revision=InterviewSession.objects.get(pk=self.current.session_id).revision,
+            reason="Encerramento de sessão fictícia de teste.",
+        )
+        next_case = Consultation.objects.create(
+            slug="demo-contato-recorrente-segunda-consulta", clinic=self.clinic,
+            doctor=self.doctor, patient=self.case.patient, scheduled_for=timezone.now(),
+            status=Consultation.STATUS_NOT_STARTED,
+        )
+        session_id, invite_id = whatsapp.start_from_consultation(
+            next_case.pk, actor=self.reception_user, recipient=RECIPIENT,
+            config=CONFIG, send_authorized=True,
+        )
+        self.fake.send_invite.return_value = SendReceipt("OUT-RECURRENT-2", "paired_pn", True, provider_pair)
+        whatsapp.drain(self.fake)
+        response = {
+            "event": "messages.upsert", "instance": CONFIG.instance,
+            "data": {"key": {"id": "IN-RECURRENT-LID", "fromMe": False,
+                               "remoteJid": "123456789012345@lid"},
+                     "message": {"conversation": "CONFIRMO"},
+                     "messageTimestamp": int(timezone.now().timestamp())},
+        }
+        self.assertEqual(self.post(response).json(), {"status": "recorded"})
+        whatsapp.drain(self.fake)
+        session = InterviewSession.objects.get(pk=session_id)
+        self.assertEqual((session.state, session.current_question), ("in_progress", "P1"))
+        self.assertTrue(PilotWhatsAppIncoming.objects.get(invite_id=invite_id).external_ai_identity_verified)
+
     def test_decline_closes_session_at_p0(self):
         whatsapp.drain(self.fake)
         self.assertEqual(self.post(self.event(decision="RECUSO")).status_code, 202)
@@ -928,7 +426,9 @@ class PilotWhatsAppTests(DemoActors, TestCase):
     def test_webhook_sender_matches_invite_with_legacy_brazilian_national_number(self):
         PilotWhatsAppInvite.objects.filter(pk=self.invite_id).update(recipient="11999000101")
         whatsapp.drain(self.fake)
-        self.assertEqual(self.post(self.event()).json(), {"status": "recorded"})
+        event = self.event()
+        event["data"]["key"]["remoteJid"] = "5511999000101@s.whatsapp.net"
+        self.assertEqual(self.post(event).json(), {"status": "recorded"})
         whatsapp.drain(self.fake)
         self.assertEqual(self.snapshot()["current_question"], "P1")
 
@@ -987,7 +487,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         event = self.event()
         self.assertEqual(self.post(event).json(), {"status": "recorded"})
         self.assertEqual(self.post(event).json(), {"status": "duplicate"})
-        event["data"]["message"]["conversation"] = f"RECUSO {self.invite().reply_code}"
+        event["data"]["message"]["conversation"] = "RECUSO"
         self.assertEqual(self.post(event).json(), {"status": "conflict"})
         whatsapp.drain(self.fake)
         whatsapp.drain(self.fake)
@@ -995,7 +495,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertEqual(self.snapshot()["state"], "in_progress")
         self.fake.send_invite.assert_called_once()
 
-    def test_accepts_only_tagged_reply_from_the_allowed_private_jid(self):
+    def test_accepts_plain_consent_from_the_allowed_private_jid(self):
         whatsapp.drain(self.fake)
         invalid = [
             ("instance", "outra-instancia"),
@@ -1007,8 +507,9 @@ class PilotWhatsAppTests(DemoActors, TestCase):
             ("message", {"conversation": "ACEITO 0123456789AA"}),
             ("messageTimestamp", 1),
         ]
-        for field, value in invalid:
+        for index, (field, value) in enumerate(invalid):
             event = self.event()
+            event["data"]["key"]["id"] = f"IN-INVALID-{index}"
             if field in {"instance", "event"}:
                 event[field] = value
             else:
@@ -1269,6 +770,25 @@ class PilotWhatsAppTests(DemoActors, TestCase):
 
 
 class EvolutionClientTests(TestCase):
+    def test_whatsapp_numbers_lookup_returns_exact_provider_jid_without_phone_heuristics(self):
+        client = EvolutionClient(CONFIG)
+        short_pn = f"{RECIPIENT[:4]}{RECIPIENT[5:]}"
+        response = [{"exists": True, "number": RECIPIENT, "jid": f"{short_pn}@s.whatsapp.net"}]
+        with patch.object(client, "_request", return_value=response) as request:
+            identity = client.resolve_whatsapp_number(RECIPIENT)
+        self.assertEqual(request.call_args.args[0], f"/chat/whatsappNumbers/{CONFIG.instance}")
+        self.assertEqual(request.call_args.args[1], {"numbers": [RECIPIENT]})
+        self.assertEqual((identity.kind, identity.phone), ("pn", None))
+        self.assertEqual(len(identity.value.split("@")[0]), len(RECIPIENT) - 1)
+
+    def test_whatsapp_numbers_lookup_rejects_nonmatching_provider_result(self):
+        client = EvolutionClient(CONFIG)
+        response = [{"exists": True, "number": "5511999000102", "jid": "551199000102@s.whatsapp.net"}]
+        with patch.object(client, "_request", return_value=response):
+            with self.assertRaises(TransportError) as captured:
+                client.resolve_whatsapp_number(RECIPIENT)
+        self.assertEqual(captured.exception.stage, "identity_lookup")
+
     def test_configure_sets_only_the_authenticated_internal_callback(self):
         client = EvolutionClient(CONFIG)
         configured = {"url": client.webhook_url, "enabled": True, "events": ["MESSAGES_UPSERT"],
@@ -1284,19 +804,13 @@ class EvolutionClientTests(TestCase):
         client = EvolutionClient(CONFIG)
         receipt = {"key": {"remoteJid": f"{RECIPIENT}@s.whatsapp.net", "fromMe": True, "id": "OUT-001"}}
         with patch.object(client, "_request", return_value=receipt) as request:
-            accepted = client.send_invite(RECIPIENT, "0123456789AB")
+            accepted = client.send_invite(RECIPIENT, "Olá, paciente fictício. Responda CONFIRMO ou RECUSO.")
             self.assertEqual(accepted, SendReceipt("OUT-001", "exact_pn", True))
         invite_text = request.call_args.args[1]["text"]
-        self.assertIn("responda CONFIRMO", invite_text)
-        self.assertIn("responda RECUSO", invite_text)
-        self.assertNotIn("0123456789AB", invite_text)
-        self.assertEqual(invite_text, (
-            "Esta é uma pré-consulta de demonstração da Lume Saúde, com dados fictícios. "
-            "Para participar, responda CONFIRMO. Para não participar, responda RECUSO."
-        ))
+        self.assertEqual(invite_text, "Olá, paciente fictício. Responda CONFIRMO ou RECUSO.")
         receipt["key"]["remoteJid"] = "15550100002@s.whatsapp.net"
         with patch.object(client, "_request", return_value=receipt):
-            uncertain = client.send_invite(RECIPIENT, "0123456789AB")
+            uncertain = client.send_invite(RECIPIENT, "mensagem fictícia")
         self.assertFalse(uncertain.recipient_verified)
         self.assertEqual(uncertain.recipient_identity, "pn_mismatch_or_noncanonical")
 
