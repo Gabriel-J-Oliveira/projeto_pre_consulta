@@ -2916,3 +2916,29 @@ Ajuste médico adicional na mesma PR: leitura rápida, foco e proveniência por
 campo. Verificados em Chromium o candidato, publicação, correção e histórico
 fictícios. CI PostgreSQL/Redis aprovada em 1444771, repetir no HEAD final.
 O E2E de 2ca06b0 detectou a perda do rótulo de resumo preliminar após P9. Restaurado até a publicação explícita e coberto por regressão local.
+
+## 54. I7.1 — Consentimento WhatsApp simplificado e associação PN/LID
+
+Implementação iniciada na branch `codex/i71-whatsapp-consent`, baseada em
+`codex/aurora-astra-reception` no commit `2798a088679e7b7e82ece4bc88fc1d91d51884fd`.
+O desenho Astra não foi alterado. Convites novos usam mensagem contextual mínima
+com paciente, médico, data, hora e clínica e não criam código de aceite; `CONFIRMO`
+ou `RECUSO` puro é aceito somente quando a conversa e a etapa identificam uma
+única sessão. `CONFIRMO` em P0 grava consentimento pelo motor E3, concede o gate
+Groq existente quando o contato é elegível e enfileira P1; em P9 continua sob a
+validação da recapitulação corrente.
+
+A identidade recebida do envio Evolution é vinculada por HMAC apenas quando a
+resposta do provedor inclui PN exatamente igual ao telefone canônico e PN/LID na
+mesma resposta. O vínculo é escopado à instância, clínica e paciente. Não se
+infere o nono dígito brasileiro. PN/LID ausente ou conflitante continua em
+quarentena cifrada de 24 horas e não é associado pelo código do convite.
+
+Rotas de desafio telefônico, revisão manual e vínculo manual de homologação foram
+retiradas do fluxo operacional; os modelos e migrações históricos permanecem
+para preservar registros e auditoria. O campo antigo `reply_code` tornou-se
+nullable por migração aditiva 0029, sem reescrever valores existentes. `manage.py
+check`, `makemigrations --check --dry-run`, os 78 testes focados e a suíte local
+completa (533 aprovados, 24 ignorados por exigirem PostgreSQL) passaram em SQLite
+temporário. CI PostgreSQL/Redis e implantação em homologação continuam pendentes;
+nenhum dado real ou mensagem WhatsApp foi usado.

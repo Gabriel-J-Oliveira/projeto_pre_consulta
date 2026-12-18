@@ -10,7 +10,8 @@ from django.utils import timezone
 from . import ai_session_gate, interview, whatsapp
 from .models import (InterviewSession, PilotConversationalAIDemoContactPolicyEvent,
                      PilotConversationalAISessionGateEvent, PilotWhatsAppIncoming,
-                     PilotWhatsAppInvite, PilotWhatsAppOutbound, PilotWhatsAppTestContactAuthorization)
+                     PilotWhatsAppInvite, PilotWhatsAppOutbound, PilotWhatsAppQuarantinedEvent,
+                     PilotWhatsAppTestContactAuthorization)
 from .test_interview import DemoActors
 from .test_pilot_whatsapp_e9 import WhatsAppE9Fixture
 from .test_pilot_whatsapp import CONFIG, RECIPIENT
@@ -361,7 +362,7 @@ class AutomaticGroqTests(WhatsAppE9Fixture, TestCase):
         self.assertFalse(PilotConversationalAISessionGateEvent.objects.exists())
         self.assertEqual(InterviewSession.objects.get(pk=self.session_id).state, "declined")
 
-    def test_invite_code_only_binding_does_not_authorize_external_ai(self):
+    def test_legacy_invite_code_binding_does_not_resolve_sender_or_authorize_ai(self):
         from .models import PilotWhatsAppIdentityBinding
         from .whatsapp_identity import identities_from_key, identity_digest
 
@@ -377,11 +378,9 @@ class AutomaticGroqTests(WhatsAppE9Fixture, TestCase):
             event = self.event("CONFIRMO", "CODE-ONLY-P0")
             event["data"]["key"]["remoteJid"] = raw_jid
             self.assertEqual(self.post(event).status_code, 202)
-            whatsapp.drain(self.fake)
-            reply = self.invite.replies.get()
-            self.assertEqual(reply.state, "applied")
-            self.assertFalse(reply.external_ai_identity_verified)
-            self.assertEqual(InterviewSession.objects.get(pk=self.session_id).current_question, "P1")
+            self.assertFalse(self.invite.replies.exists())
+            self.assertEqual(PilotWhatsAppQuarantinedEvent.objects.count(), 1)
+            self.assertEqual(InterviewSession.objects.get(pk=self.session_id).state, "awaiting_acceptance")
             self.assertIsNone(ai_session_gate.active_external_gate_event(self.session_id))
         self.assertFalse(PilotConversationalAISessionGateEvent.objects.exists())
 
@@ -389,7 +388,7 @@ class AutomaticGroqTests(WhatsAppE9Fixture, TestCase):
         self.boot_invitation()
         _, second_id, _ = self.another_invite(RECIPIENT)
         with self.policy(self.case):
-            for text in ("CONFIRMO", f"ACEITO {self.invite.reply_code}"):
+            for text in ("CONFIRMO", "CONFIRMO"):
                 response = self.post(self.event(text, f"AMBIGUOUS-{len(text)}"))
                 self.assertEqual(response.json(), {"status": "ignored"})
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())

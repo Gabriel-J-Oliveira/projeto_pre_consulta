@@ -75,7 +75,7 @@ class WhatsAppE9Fixture(DemoActors):
 class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
     def test_semantic_interpreter_resolves_natural_p2_and_queues_p3_without_loop(self):
         self.boot_invitation()
-        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-AI")
+        self.answer("CONFIRMO", "IN-P0-AI")
         self.answer(FIXTURE_ANSWERS["P1"][0], "IN-P1-AI")
         state = InterviewSession.objects.get(pk=self.session_id)
         self.assertEqual(state.current_question, "P2")
@@ -107,7 +107,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
 
     def test_interpreter_failure_uses_improved_e5_fallback_for_natural_p2_reply(self):
         self.boot_invitation()
-        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-FAIL")
+        self.answer("CONFIRMO", "IN-P0-FAIL")
         self.answer(FIXTURE_ANSWERS["P1"][0], "IN-P1-FAIL")
         answer = "Ha 3 dias, era uma dor fraca e agora estou muita dificuldade de engolir."
         with patch("preconsultas.whatsapp.conversational_ai.interpret_answer",
@@ -125,7 +125,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
         from .whatsapp_evolution import TransportError
 
         self.boot_invitation()
-        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-I65")
+        self.answer("CONFIRMO", "IN-P0-I65")
         impact = "mal consigo dormir nem ficar em pé"
         self.answer(f"Dor fictícia, {impact}.", "IN-P1-I65")
         self.fake.send_text.side_effect = TransportError("provider_unavailable")
@@ -149,7 +149,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
 
     def test_medication_clarification_keeps_use_and_accepts_name_without_dose(self):
         self.boot_invitation()
-        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-MED")
+        self.answer("CONFIRMO", "IN-P0-MED")
         for index in range(1, 5):
             self.answer(FIXTURE_ANSWERS[f"P{index}"][0], f"IN-P{index}-MED")
         use = "Tomo remédios controlados."
@@ -174,7 +174,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
 
     def test_short_negative_and_unknown_remain_distinct(self):
         self.boot_invitation()
-        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-NEG")
+        self.answer("CONFIRMO", "IN-P0-NEG")
         for index in range(1, 5):
             self.answer(FIXTURE_ANSWERS[f"P{index}"][0], f"IN-P{index}-NEG")
         self.answer("Não.", "IN-P5-NEG")
@@ -190,7 +190,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
         self.assertEqual(Patient.objects.count(), self.patient_count)
         self.assertEqual(Consultation.objects.count(), self.consultation_count)
         self.boot_invitation()
-        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0")
+        self.answer("CONFIRMO", "IN-P0")
         self.assertEqual(interview.progress(self.session_id, actor=self.reception_user).question_id, "P1")
         for index in range(1, 9):
             question = f"P{index}"
@@ -247,7 +247,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
     def test_simple_p9_confirmation_uses_current_recap_after_uncertain_prompt_interaction(self):
         from .whatsapp_evolution import TransportError
         self.boot_invitation()
-        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-P9-UNCERTAIN")
+        self.answer("CONFIRMO", "IN-P0-P9-UNCERTAIN")
         for index in range(1, 8):
             self.answer(FIXTURE_ANSWERS[f"P{index}"][0], f"IN-P{index}-P9-UNCERTAIN")
 
@@ -300,7 +300,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
 
     def test_duplicate_inbound_is_idempotent_and_operational_api_is_sanitized(self):
         self.boot_invitation()
-        payload = self.event(f"ACEITO {self.invite.reply_code}", "IN-1")
+        payload = self.event("CONFIRMO", "IN-1")
         self.assertEqual(self.post(payload).json(), {"status": "recorded"})
         self.assertEqual(self.post(payload).json(), {"status": "duplicate"})
         whatsapp.drain(self.fake)
@@ -338,7 +338,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
             TransportError("provider_unavailable", category="provider_unavailable", stage="send"),
             "OUT-P2",
         ]
-        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0-UNCERTAIN-PROMPT")
+        self.answer("CONFIRMO", "IN-P0-UNCERTAIN-PROMPT")
         state = InterviewSession.objects.get(pk=self.session_id)
         prompt = PilotWhatsAppOutbound.objects.get(invite=self.invite, question_id="P1")
         self.assertEqual((prompt.state, prompt.failure_code), ("uncertain", "provider_unavailable"))
@@ -450,7 +450,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
         )
         whatsapp.drain(self.fake)
         self.assertEqual(self.invite.state, "uncertain")
-        self.assertEqual(self.post(self.event(f"ACEITO {self.invite.reply_code}", "IN-LATE-UNCERTAIN")).status_code, 202)
+        self.assertEqual(self.post(self.event("CONFIRMO", "IN-LATE-UNCERTAIN")).status_code, 202)
         whatsapp.drain(self.fake)
         self.invite.refresh_from_db()
         self.assertEqual(self.invite.state, "accepted")
@@ -469,7 +469,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
             response = self.client.post(reverse("recepcao:whatsapp_recover", args=[self.case.pk]),
                                         json.dumps({"confirm_send": True}), content_type="application/json")
         self.assertEqual(response.status_code, 202)
-        self.assertEqual(self.post(self.event(f"ACEITO {self.invite.reply_code}", "IN-LATE-RECOVERY")).status_code, 202)
+        self.assertEqual(self.post(self.event("CONFIRMO", "IN-LATE-RECOVERY")).status_code, 202)
         whatsapp.drain(self.fake)
         self.invite.refresh_from_db()
         self.assertEqual(self.invite.state, "accepted")
@@ -539,7 +539,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
 
     def test_insufficient_answer_uses_e5_clarification_without_advancing_early(self):
         self.boot_invitation()
-        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0")
+        self.answer("CONFIRMO", "IN-P0")
         self.answer(FIXTURE_ANSWERS["P1"][0], "IN-P1")
         state = InterviewSession.objects.get(pk=self.session_id)
         self.assertEqual(state.current_question, "P2")
@@ -557,7 +557,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
 
     def test_reply_before_outbound_receipt_is_retained_then_applied_after_presentation(self):
         self.boot_invitation()
-        self.assertEqual(self.post(self.event(f"ACEITO {self.invite.reply_code}", "IN-P0")).status_code, 202)
+        self.assertEqual(self.post(self.event("CONFIRMO", "IN-P0")).status_code, 202)
         p0 = PilotWhatsAppIncoming.objects.get(normalized__data__provider_message_id="IN-P0")
         whatsapp.apply_reply(p0.pk)
         self.assertTrue(PilotWhatsAppOutbound.objects.filter(invite=self.invite, state="pending").exists())
@@ -583,7 +583,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
     def test_out_of_order_arrival_is_ignored_after_newer_answer_is_applied(self):
         from datetime import timedelta
         self.boot_invitation()
-        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0")
+        self.answer("CONFIRMO", "IN-P0")
         base = timezone.now()
         older = self.post(self.event(FIXTURE_ANSWERS["P1"][0], "IN-OLD", timestamp=base))
         newer = self.post(self.event(FIXTURE_ANSWERS["P1"][0], "IN-NEW", timestamp=base + timedelta(seconds=30)))
@@ -600,7 +600,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
 
     def test_late_message_is_retained_as_inbox_only_after_completion(self):
         self.boot_invitation()
-        self.answer(f"ACEITO {self.invite.reply_code}", "IN-P0")
+        self.answer("CONFIRMO", "IN-P0")
         for index in range(1, 9):
             self.answer(FIXTURE_ANSWERS[f"P{index}"][0], f"IN-{index}")
         state = InterviewSession.objects.get(pk=self.session_id)

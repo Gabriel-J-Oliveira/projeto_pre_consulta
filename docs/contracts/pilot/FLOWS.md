@@ -150,18 +150,17 @@ temporal e deduplicação do canal entram na E4.
 ## 7. Recorte implementado na E4
 
 O ensaio E4 cobre o convite em texto e a decisão do P0. O comando interno
-vincula um número internacional autorizado a uma sessão fictícia. O convite
-inclui um código de 12 caracteres e solicita ACEITO ou RECUSO seguido dele.
-Esse código permite distinguir respostas antigas e sessões diferentes do
-mesmo telefone. O telefone fica no vínculo privado; a representação
-channel.v1 usa referência opaca.
+vincula um número internacional autorizado a uma sessão fictícia. Convites
+novos informam apenas paciente, médico, data, horário e clínica e solicitam
+`CONFIRMO` ou `RECUSO`, sem código de resposta. O telefone fica no vínculo
+privado; a representação channel.v1 usa referência opaca.
 
 O webhook aceita messages.upsert da instância dedicada, com o segredo do
-callback e conversa privada do participante. Somente decisões com código
-válido são persistidas. A fila retém respostas adiantadas até o recibo do
+callback e conversa privada do participante. Somente comandos simples associados
+ao convite e à etapa correta são aplicados. A fila retém respostas adiantadas até o recibo do
 convite. Reentregas recebem confirmação sem novo registro e conflitos
 preservam o primeiro evento. A decisão aplicada usa o evento original como
-origem no histórico do motor. O aceite posiciona P1 para futura apresentação.
+origem no histórico do motor. `CONFIRMO` em P0 registra o aceite e inicia P1.
 
 Integração de outras mensagens, status de entrega, edições/exclusões,
 agrupamento de respostas e arquivos ficam fora do ensaio P0. A verificação
@@ -190,8 +189,8 @@ já existente; não cria `Patient` nem `Consultation`. O serviço exige perfil c
 acesso à consulta, compatibilidade médico-clínica e que o número confirmado seja
 o mesmo contato cadastrado, após normalização. O envio exige confirmação explícita.
 
-Depois do convite, ACEITO/RECUSO ainda exige o código de 12 caracteres de P0.
-Somente após aceite, mensagens de texto da conversa privada são vinculadas à
+Depois do convite, `CONFIRMO`/`RECUSO` simples resolve P0. Somente após aceite,
+mensagens de texto da conversa privada são vinculadas à
 única sessão ativa daquela instância e número. Se houver mais de uma sessão
 compatível, a mensagem é ignorada como ambígua; não há roteamento por nome,
 telefone isolado ou clínica presumida. Reentrega é deduplicada pelo identificador
@@ -204,7 +203,7 @@ recibo de aceitação do provedor. Falha de conexão antes do envio pode aguarda
 nova tentativa; timeout depois de possível envio fica `uncertain` e não é repetido
 automaticamente. A confirmação P9 pode ser apenas `CONFIRMO`; o servidor vincula-a
 ao prompt e à versão corrente apresentados, rejeita respostas anteriores/obsoletas
-e mantém a forma legada com hash somente sob igualdade exata. `CORRIGIR P1` a
+e não depende de hash digitado pelo participante. `CORRIGIR P1` a
 `CORRIGIR P8` reabre apenas o bloco indicado e invalida a recapitulação anterior.
 P7 registra apenas a decisão; arquivos e
 anexos enviados pelo WhatsApp são ignorados nesta etapa e continuam no escopo E10.

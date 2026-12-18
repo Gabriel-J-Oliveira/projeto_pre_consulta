@@ -173,7 +173,7 @@ class I4EndToEndPostgresTests(TransactionTestCase):
             invite = PilotWhatsAppInvite.objects.get(pk=self.invite_id)
             self.assertEqual(self.fake.send_invite.call_count, 1)
 
-            self._answer(f"ACEITO {invite.reply_code}", "I4-IN-P0", expected="P1")
+            self._answer("CONFIRMO", "I4-IN-P0", expected="P1")
             # The participant can pause and resume before answering P1. Wait
             # for the resume event itself, since the current question remains
             # P1 while paused and is not sufficient evidence of worker progress.

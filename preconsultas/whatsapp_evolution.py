@@ -1,5 +1,5 @@
 """HTTP client for the dedicated local EvolutionAPI 2.3.7 service."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 import re
@@ -7,7 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .phone_numbers import PhoneNumberError, normalize_phone
-from .whatsapp_identity import identities_from_key
+from .whatsapp_identity import ProviderIdentity, identities_from_key
 
 
 class TransportError(Exception):
@@ -26,6 +26,8 @@ class SendReceipt:
     message_id: str
     recipient_identity: str
     recipient_verified: bool
+    # Keep provider identifiers in memory only; the caller persists scoped HMACs.
+    provider_identities: tuple[ProviderIdentity, ...] = field(default=(), compare=False, repr=False)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -128,11 +130,9 @@ class EvolutionClient:
     def start_pairing(self):
         return self._request(f"/instance/connect/{self.config.instance}")
 
-    def send_invite(self, recipient, reply_code=None):
-        return self.send_text(recipient, (
-            "Esta é uma pré-consulta de demonstração da Lume Saúde, com dados fictícios. "
-            "Para participar, responda CONFIRMO. Para não participar, responda RECUSO."
-        ))
+    def send_invite(self, recipient, message):
+        """Send the appointment-specific, code-free consent invitation."""
+        return self.send_text(recipient, message)
 
     def send_text(self, recipient, text):
         if not isinstance(text, str) or not 1 <= len(text) <= 4000:
@@ -154,12 +154,12 @@ class EvolutionClient:
         if exact:
             representation = ("paired_pn" if any(item.kind == "lid" for item in identities)
                               or exact.field != "remoteJid" else "exact_pn")
-            return SendReceipt(message_id, representation, True)
+            return SendReceipt(message_id, representation, True, identities)
         if any(item.kind == "lid" for item in identities):
-            return SendReceipt(message_id, "lid_unresolved", False)
+            return SendReceipt(message_id, "lid_unresolved", False, identities)
         if any(item.kind == "pn" for item in identities):
-            return SendReceipt(message_id, "pn_mismatch_or_noncanonical", False)
-        return SendReceipt(message_id, "provider_id_only", False)
+            return SendReceipt(message_id, "pn_mismatch_or_noncanonical", False, identities)
+        return SendReceipt(message_id, "provider_id_only", False, identities)
 
 
 def phone_jid(key):

@@ -815,7 +815,9 @@ class PilotWhatsAppInvite(models.Model):
     operator = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     instance = models.CharField(max_length=64)
     recipient = models.CharField(max_length=15)
-    reply_code = models.CharField(max_length=12, unique=True)
+    # Nullable so new invitations use the explicit CONFIRMO/RECUSO commands.
+    # Existing codes remain only as historical data for already-sent invitations.
+    reply_code = models.CharField(max_length=12, unique=True, null=True, blank=True)
     expected_revision = models.PositiveBigIntegerField()
     state = models.CharField(max_length=16, default="pending")
     attempts = models.PositiveSmallIntegerField(default=0)
@@ -926,7 +928,7 @@ class PilotWhatsAppDeliveryAttempt(models.Model):
 
 
 class PilotWhatsAppIncoming(models.Model):
-    """Minimal normalized record of a tagged reply from the pilot participant."""
+    """Minimal normalized record of an authenticated participant message."""
 
     invite = models.ForeignKey(PilotWhatsAppInvite, on_delete=models.PROTECT, related_name="replies")
     identity = models.CharField(max_length=64, unique=True)

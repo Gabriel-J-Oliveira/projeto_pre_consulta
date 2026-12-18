@@ -787,7 +787,7 @@ convite por sessão. Convites novos orientam o participante a responder
 `CONFIRMO` ou `RECUSO`, sem código visível. A entrada sem código só pode ser
 associada quando o remetente corresponde exatamente ao destino e há uma única
 sessão elegível na instância. `CONFIRMO` em P0 e P9 é diferenciado pelo estado e
-pela pergunta corrente; código em convites legados continua aceito. Resposta
+pela pergunta corrente; códigos existentes são apenas históricos e não são aceitos em novos eventos. Resposta
 antiga, sessão cancelada e correspondência ambígua não avançam o motor. A caixa
 de entrada registra a resposta normalizada e elimina duplicidades antes de
 processá-la.
@@ -800,13 +800,10 @@ aguardando aceite. A decisão P0 usa a resposta persistida como evidência.
 Após aceite, P1 fica pronta para apresentação. A E4 não interpreta conteúdo
 livre nem envia perguntas seguintes. [Guia de teste](../deploy.md#14-piloto-whatsapp--e4).
 
-A recuperação operacional de um ACEITO autenticado em quarentena, quando o PN
-não pode ser associado automaticamente, é um atalho exclusivamente de
-homologação. Exige allowlist explícita do cadastro fictício, autorização de
-contato para a consulta, recepção vinculada à clínica e ação auditada na Central.
-O procedimento não prova identidade clínica; não faz aproximação nem altera o
-PN recebido. O reprocessamento segue o inbox, worker e E3 normais. Detalhes e
-encerramento do opt-in ficam em [deploy](../deploy.md).
+Esse parágrafo registra um procedimento de homologação já aposentado em I7.1.
+Atualmente, evento sem identidade PN/LID comprovada pelo provedor ou com conflito
+permanece na quarentena cifrada; os dados/migrações históricos permanecem para
+auditoria, mas os endpoints operacionais foram removidos.
 
 
 ## 25. Avaliação local da entrevista — E5
@@ -985,62 +982,32 @@ dependente E9 não significa integração/implantação na VM compartilhada.
 
 ## 32. Identidade WhatsApp PN/LID e quarentena
 
-Telefone E.164, PN JID (`@s.whatsapp.net`) e LID (`@lid`) são identidades
-distintas. Um PN de 12 dígitos que não passe na validação do contato não é
-convertido ao telefone canônico por inserção/remoção do nono dígito. A associação
-normal exige PN canônico exato; a alternativa LID exige par PN/LID do provedor que
-coincida exatamente com o paciente e o convite, ou um vínculo verificado por
-confirmação independente. O código de convite, sozinho, nunca identifica o
-remetente. Vínculos incluem instância e clínica.
+Telefone E.164, PN JID (@s.whatsapp.net) e LID (@lid) são identidades
+distintas. PN só é telefone quando validado integralmente como número canônico;
+não se adiciona nem remove o nono dígito brasileiro. LID só é associado por par
+PN/LID fornecido pela Evolution no envio ou na mensagem e coincidente com o
+paciente, convite e clínica. Vínculos incluem instância e clínica.
 
-Eventos autenticados sem remetente resolvido entram em quarentena privada. O
-payload mínimo fica cifrado por até 24 horas; deduplicação usa HMAC e o worker
-limpa eventos expirados a cada cinco minutos. Só após verificação explícita por
-usuário autorizado o serviço associa o vínculo e reprocessa o evento. A quarentena
-não é exposta à recepção nem ao Admin. Detalhes e limitações operacionais estão em
-[deploy §19](../deploy.md#19-entrevista-pelo-whatsapp--e9) e no [ROADMAP](ROADMAP.md).
+Eventos autenticados sem identidade resolvida entram em quarentena cifrada por
+até 24 horas, deduplicada por HMAC e limpa pelo worker. Eventos sem prova confiável
+não são associados nem reprocessados por procedimento manual. A quarentena não é
+exposta à recepção nem ao Admin. Consulte o
+[procedimento vigente](../deploy.md#30-operação-vigente-do-whatsapp--i71).
 
-## 33. Verificação auditada de identidade WhatsApp no piloto
+## 33. Verificação auditada de identidade WhatsApp no piloto — aposentada em I7.1
 
-Quando um evento autenticado contém ACEITO, mas o PN não corresponde exatamente
-ao telefone canônico, o evento permanece cifrado em quarentena. A consulta
-Evolution `IsOnWhatsapp` não é prova de identidade: a versão 2.3.7 consulta uma
-cache cujas opções brasileiras incluem formas com e sem o nono dígito. A recepção
-pode usar o painel de verificação na Aurora para iniciar uma ligação ao contato
-cadastrado, confirmar um desafio temporário falado durante a ligação e registrar
-referência verificável e hash de evidência externa. O serviço cria o vínculo por
-instância, clínica e paciente e reprocessa somente o evento preservado após a
-revisão autorizada; não altera diretamente os estados da entrevista.
+> Histórico: os endpoints, tela, desafio por ligação, revisão e vínculo manual
+> foram removidos do runtime. Migrações, modelos e registros anteriores permanecem
+> intactos para preservar a auditoria.
 
-A revisão por pessoa diferente é o padrão seguro. Somente o piloto isolado pode
-habilitar `PILOT_WA_SINGLE_OPERATOR_IDENTITY_PROOF=true` explicitamente para
-permitir que o mesmo operador confira o artefato e conclua. `false` é o padrão no
-Compose. Antes de uso com pacientes reais, manter/repor `false` e recriar os
-containers Django que executam o serviço. Nenhum fluxo automatiza ligações ou
-envia convite novo. Consulte o procedimento operacional em
-[docs/deploy.md](../deploy.md).
+### 34. Vínculo manual de identidade exclusivo para homologação — aposentado em I7.1
 
-### 34. Vínculo manual de identidade exclusivo para homologação
-
-O fluxo independente por ligação, desafio e evidência permanece disponível e
-inalterado. Para um piloto controlado com cadastro fictício, há uma alternativa
-manual separada, desativada por padrão. Ela exige simultaneamente a configuração
-`PILOT_WA_TEST_IDENTITY_LINK_ENABLED=true` e
-`PRECONSULTA_DEPLOYMENT_ENV=homologation`, além de um superusuário ativo do Django.
-Qualquer outro ambiente — especialmente `production` — não expõe a opção nem
-aceita o endpoint.
-
-O operador vê o evento cifrado pendente e o cadastro associado ao único convite
-compatível, seleciona explicitamente esse paciente, confirma que é um registro
-fictício controlado e informa uma justificativa. A auditoria guarda operador,
-horário, paciente, clínica, instância, evento, digest da identidade e justificativa.
-O PN é usado exatamente como recebido; não se adiciona nem remove dígitos. Vínculos
-conflitantes ou repetidos são rejeitados. O serviço reprocessa o evento original
-através da inbox e do Celery, sem alterar a sessão diretamente. Como o evento é
-ACEITO, sua aplicação pode avançar P0→P1 e colocar a pergunta real na outbox; use
-somente com dados de teste e transporte autorizado no piloto. Desative a opção ao
-concluir o ensaio. Consulte [docs/deploy.md](../deploy.md) para configuração e
-operação.
+O endpoint, a interface e as flags de vínculo manual foram retirados. O fluxo por
+ligação/prova também está aposentado para eventos novos. Modelos e registros
+históricos não são apagados. Eventos autenticados sem associação confiável da
+Evolution permanecem em quarentena cifrada por 24 horas; não há associação por
+aproximação de número ou pelo código do convite. Consulte o
+[procedimento atual](../deploy.md#30-operação-vigente-do-whatsapp--i71).
 
 ## 35. Aurora Médica I3.1 — histórico e progresso compartilhados
 
