@@ -218,7 +218,24 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                 if session.state == "completed":
                     metrics["completed"] += 1
                 else:
-                    self.fail(f"synthetic interview {index + 1} did not complete through P9")
+                    session.refresh_from_db()
+                    recent = session.events.filter(kind="response").order_by("-pk")[:12]
+                    safe_events = [{
+                        "question": event.question_id,
+                        "provider": event.data.get("interpreter", {}).get("provider"),
+                        "field_names": sorted(event.data.get("fields", {}).keys()),
+                    } for event in recent]
+                    safe_answers = {
+                        key: {"outcome": value.get("outcome"), "field_names": sorted(value.get("fields", {}).keys()),
+                              "has_references": bool(value.get("references"))}
+                        for key, value in session.answers.items()
+                    }
+                    self.fail(
+                        f"synthetic interview {index + 1} did not complete through P9; "
+                        f"sanitized state={{'session_state': {session.state!r}, "
+                        f"'question': {session.current_question!r}, 'answers': {safe_answers!r}, "
+                        f"'recent_events': {safe_events!r}, 'metrics': {metrics!r}}}"
+                    )
                 session.refresh_from_db()
                 if any(not session.answers.get(f"P{number}", {}).get("references")
                        for number in range(1, 9)):
