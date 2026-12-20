@@ -96,7 +96,7 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
         ]
         stage_answers = {
             "P2": ("Começou há quatro dias e ontem piorou.", "Faz três dias; no começo era leve e aumentou ontem."),
-            "P3": ("Dificulta subir escadas e caminhar.", "Atrapalha dormir, mas consigo trabalhar."),
+            "P3": ("Tenho dificuldade para subir escadas.", "Não afetou minhas atividades."),
             "P4": ("Não lembro de cirurgia ou internação anterior.", "Tenho histórico fictício de uma cirurgia antiga."),
             "P5": ("Não uso medicamentos atualmente.", "Tomo o medicamento fictício Alfa diariamente."),
             "P6": ("Não tenho alergias conhecidas.", "Não sei se tenho alguma alergia."),
@@ -149,8 +149,21 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                 invite = type(self.invite).objects.get(pk=invite_id)
                 if invite.state == "pending":
                     whatsapp.drain(self.fake)
-                incoming(recipient, "CONFIRMO", f"I72C2-{index:02d}-P0")
-                self.assertIsNotNone(ai_session_gate.active_external_gate_event(session_id))
+                p0_reply = incoming(recipient, "CONFIRMO", f"I72C2-{index:02d}-P0")
+                gate = ai_session_gate.active_external_gate_event(session_id)
+                if gate is None:
+                    invite.refresh_from_db()
+                    session = InterviewSession.objects.get(pk=session_id)
+                    diagnostic = {
+                        "session_state": session.state, "question": session.current_question,
+                        "invite_state": invite.state, "invite_active": invite.active,
+                        "p0_inbox_state": p0_reply.state,
+                        "identity_verified": p0_reply.external_ai_identity_verified,
+                        "route_unique": ai_session_gate.recipient_route_is_unique(invite),
+                        "operator_present": ai_session_gate._policy_operator() is not None,
+                        "external_runtime_ready": ai_session_gate._external_runtime_ready(),
+                    }
+                    self.fail(f"synthetic P0 gate did not open; sanitized state={diagnostic}")
                 for stage_index, stage in enumerate(("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8")):
                     session = InterviewSession.objects.get(pk=session_id)
                     required = set(session.script["questions"][int(stage[1:])]["required_fields"])
