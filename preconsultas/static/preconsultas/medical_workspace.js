@@ -51,7 +51,7 @@
       tab.setAttribute("aria-pressed", String(tab.dataset.section === section));
     }
     for (const panel of document.querySelectorAll("[data-panel]")) {
-      panel.classList.toggle("inactive", panel.dataset.panel !== section);
+      panel.classList.toggle("inactive", panel.dataset.panel !== (section === "documents" ? "overview" : section));
     }
   }
   for (const button of document.querySelectorAll("[data-section]")) {
@@ -81,8 +81,74 @@
   for (const el of sources) el.ontoggle = () => {
     all.textContent = sources.every(item => item.open) ? "Ocultar fontes" : "Ver fontes";
   };
-  for (const btn of split.querySelectorAll("[data-source]")) btn.onclick = () => {
-    const source = btn.closest(".visit").querySelector(".source");
-    source.open = !source.open;
+  const evidence = split.querySelector(".evidence");
+  const back = evidence.querySelector("[data-return]");
+  let previous;
+  function show(view, navigate = false) {
+    split.classList.remove("focus");
+    split.querySelector('[data-toggle-view="focus"]').setAttribute("aria-pressed", "false");
+    for (const button of evidence.querySelectorAll("[data-view]")) {
+      const selected = button.dataset.view === view;
+      button.classList.toggle("on", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    }
+    for (const panel of evidence.querySelectorAll("[data-evidence]")) {
+      panel.hidden = panel.dataset.evidence !== view;
+    }
+    if (navigate) evidence.scrollIntoView({block:"nearest"});
+  }
+  for (const button of evidence.querySelectorAll("[data-view]")) {
+    button.onclick = () => show(button.dataset.view);
+  }
+  function syncPanel() {
+    show(location.hash === "#documents" ? "documents" : "chat", location.hash === "#documents");
+    back.hidden = true;
+  }
+  syncPanel();
+  window.addEventListener("hashchange", syncPanel);
+  split.querySelectorAll("[data-stage]").forEach(button => {
+    button.onclick = () => {
+      location.hash = "interview";
+      const stage = document.getElementById("stage-" + button.dataset.stage);
+      stage.open = true;
+      requestAnimationFrame(() => stage.querySelector("summary").focus());
+    };
+  });
+  back.onclick = () => {
+    previous.focus();
+    previous.scrollIntoView({block:"center"});
+    back.hidden = true;
   };
+  document.querySelector('[data-section="documents"]').addEventListener("click", () => show("documents", true));
+  const assisted = new Set([...split.querySelectorAll("[data-assisted]")].map(el => el.dataset.assisted));
+  const messages = [...evidence.querySelectorAll(".bubble.patient")];
+  for (const button of split.querySelectorAll("[data-origin]")) {
+    const source = button.parentElement.querySelector(".source");
+    const matches = messages.filter(message => button.dataset.origin &&
+      message.dataset.at === button.dataset.origin &&
+      message.querySelector("p").textContent === source.querySelector("p").textContent);
+    if (matches.length === 1 && assisted.has(button.dataset.origin)) {
+      const badge = document.createElement("span");
+      badge.className = "badge forest";
+      badge.textContent = "Estruturado com IA";
+      source.before(badge);
+    }
+    button.onclick = () => {
+      if (matches.length !== 1) {
+        source.open = true;
+        source.scrollIntoView({block:"center"});
+        return;
+      }
+      previous = button;
+      show("chat", true);
+      back.hidden = false;
+      const message = matches[0];
+      const thread = message.parentElement;
+      thread.scrollTop += message.getBoundingClientRect().top - thread.getBoundingClientRect().top -
+        Math.max(0, (thread.clientHeight - message.offsetHeight) / 2);
+      message.focus({preventScroll:true});
+      evidence.querySelector(".highlight")?.classList.remove("highlight");
+      message.classList.add("highlight");
+    };
+  }
 })();
