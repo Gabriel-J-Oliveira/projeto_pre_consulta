@@ -371,9 +371,9 @@ class SemanticInterviewTests(DemoActors, TestCase):
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
             question_id="P2", source_text=text, semantic_result=self._candidate(text, values),
         )
-        self.assertEqual(result.progress.question_id, "P3")
+        self.assertEqual(result.progress.question_id, "P5")
         session = InterviewSession.objects.get(pk=self.current.session_id)
-        self.assertNotIn("P6", session.answers)
+        self.assertEqual(session.answers["P6"]["outcome"], "answered")
         event = session.events.get(kind="response", question_id="P2")
         memory = interview.semantic_memory(session)
         self.assertEqual(memory["allergies"]["value"], values["allergies"])
@@ -400,6 +400,150 @@ class SemanticInterviewTests(DemoActors, TestCase):
             ("Acho que pode ser alergia", "uncertain"), ("Prefiro não informar", "declined"),
         ):
             self.assertEqual(interview._observation_status(text), status)
+
+    def test_natural_cross_stage_correction_replaces_answer_with_its_own_source(self):
+        from .medical_workspace import _question_rows
+
+        self._start_at_p2()
+        self.respond("Começou ontem e permaneceu igual.", fields=FIXTURE_ANSWERS["P2"][1])
+        self.operate("present")
+        text = "Na verdade, começou faz cinco dias. Não afetou minhas atividades."
+        proposal = self._candidate(text, {"onset": "começou faz cinco dias",
+                                         "impact": "Não afetou minhas atividades"},
+                                   classification="sufficient", clarification=None)
+        proposal["question_id"] = "P3"
+        updated = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P3", source_text=text, semantic_result=proposal,
+        )
+        self.assertEqual(updated.progress.question_id, "P4")
+        session = InterviewSession.objects.get(pk=self.current.session_id)
+        rows = {row["question_id"]: row for row in _question_rows(session, True)}
+        self.assertEqual(rows["P2"]["fields"][0]["value"], "começou faz cinco dias")
+        self.assertEqual(rows["P2"]["fields"][0]["source_text"], text)
+        self.assertEqual(rows["P2"]["fields"][1]["source_text"], FIXTURE_ANSWERS["P2"][0])
+
+    def test_twenty_complete_adaptive_interviews(self):
+        from unittest.mock import patch
+
+        from .medical_workspace import _question_rows
+        from .pilot_publication import _answer_content
+
+        reason = "dor no joelho depois da caminhada"
+        onset = "começou faz três dias"
+        evolution = "piorou bastante hoje"
+        impact = "tenho muita dificuldade para caminhar"
+        history = "fiz cirurgia no joelho em 2022"
+        negative = "não tive alergias neste ano"
+        values = dict(reason=reason, onset=onset, evolution=evolution, impact=impact,
+                      history=history, allergies=negative)
+        profiles = (
+            ("prolixo", tuple(values)),
+            ("lacônico", ("reason",)),
+            ("fora de ordem", ("allergies", "history", "impact", "reason")),
+            ("lacuna no início", ("reason", "evolution", "impact")),
+            ("lacuna na evolução", ("reason", "onset", "impact")),
+            ("negativa temporal", ("allergies", "reason")),
+            ("objetivo", ("reason", "onset", "evolution")),
+            ("contexto fragmentado", ("history", "reason", "onset")),
+            ("impacto espontâneo", ("impact", "reason")),
+            ("histórico espontâneo", ("reason", "history")),
+            ("alergia antes do motivo", ("allergies", "reason", "onset", "evolution")),
+            ("histórico antes do motivo", ("history", "reason", "onset", "evolution")),
+            ("impacto antes da evolução", ("reason", "impact", "evolution")),
+            ("cronologia invertida", ("evolution", "onset", "reason")),
+            ("explicação final", ("impact", "history", "allergies", "reason")),
+            ("dois dados temporais", ("onset", "reason", "allergies")),
+            ("rotina e histórico", ("history", "impact", "reason", "onset")),
+            ("relato em partes", ("evolution", "history", "reason")),
+            ("confuso", ("reason", "onset")),
+            ("contraditório", ("reason", "onset", "evolution", "allergies")),
+        )
+        tally = {"before": [0, 0, 0], "after": [0, 0, 0]}
+        for mode in tally:
+            for index, (profile, keys) in enumerate(profiles):
+                with self.subTest(mode=mode, profile=profile):
+                    case = Consultation.objects.create(
+                        slug=f"adaptive-{mode}-{index}", clinic=self.clinic, doctor=self.doctor,
+                        patient=self.case.patient, scheduled_for=timezone.now(),
+                        status=Consultation.STATUS_NOT_STARTED,
+                    )
+                    self.current = interview.create_session(case.pk, actor=self.reception_user)
+                    self.start()
+                    self.operate("present")
+                    given = {key: values[key] for key in keys}
+                    text = ". ".join(given.values())
+                    proposal = self._candidate(text, given, classification="sufficient", clarification=None)
+                    proposal["question_id"] = "P1"
+                    with patch.object(interview, "_resolve_observed_answers", wraps=interview._resolve_observed_answers
+                                      if mode == "after" else lambda session: None):
+                        self.current = interview.evaluate_response(
+                            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+                            question_id="P1", source_text=text, semantic_result=proposal,
+                        ).progress
+                    session = InterviewSession.objects.get(pk=self.current.session_id)
+                    source = session.events.get(question_id="P1", kind="response")
+                    asked = []
+                    while self.current.question_id != "P9":
+                        stage = self.current.question_id
+                        asked.append(stage)
+                        self.operate("present")
+                        if profile == "contraditório" and stage == "P3" and asked.count("P3") == 1:
+                            text_conflict = "Não afetou minhas atividades, e começou faz cinco dias."
+                            correction = self._candidate(text_conflict, {"impact": "Não afetou minhas atividades",
+                                                                          "onset": "começou faz cinco dias"},
+                                                         classification="sufficient", clarification=None)
+                            correction["question_id"] = stage
+                            with patch.object(interview, "_resolve_observed_answers", wraps=interview._resolve_observed_answers
+                                              if mode == "after" else lambda session: None):
+                                self.current = interview.evaluate_response(
+                                    self.current.session_id, actor=self.doctor_user,
+                                    expected_revision=self.current.revision, question_id=stage,
+                                    source_text=text_conflict, semantic_result=correction,
+                                ).progress
+                            if mode == "after":
+                                self.assertEqual(self.current.question_id, "P2")
+                            continue
+                        if profile == "confuso" and stage == "P2":
+                            for _ in range(3):
+                                result = interview.evaluate_response(
+                                    self.current.session_id, actor=self.doctor_user,
+                                    expected_revision=self.current.revision, question_id=stage,
+                                    source_text="Talvez, lembro mais ou menos.",
+                                )
+                                self.current = result.progress
+                                if result.prompt_kind == "clarification":
+                                    self.clarify("accepted")
+                            self.assertEqual(result.prompt_kind, "decision")
+                        self.respond(FIXTURE_ANSWERS[stage][0], fields=FIXTURE_ANSWERS[stage][1])
+                    self.operate("present")
+                    self.respond("Confirmo", recap_version=self.current.recap_version)
+                    session.refresh_from_db()
+                    self.assertEqual(session.state, "completed")
+                    fields = [field for row in _question_rows(session, True) for field in row["fields"]]
+                    publication, _, _, _ = _answer_content(session)
+                    published = {key: value for row in publication for key, value in row.get("structured_fields", {}).items()}
+                    exactly_sourced = {item["value"] for item in fields if item["source_text"] == text}
+                    tally[mode][0] += len(asked) + 3 + (3 if profile == "confuso" else 0)
+                    redundant = {semantic_stage for semantic_stage, requirements in (
+                        ("P2", {"onset", "evolution"}), ("P3", {"impact"}), ("P4", {"history"}),
+                        ("P6", {"allergies"})) if requirements <= given.keys()}
+                    if profile == "contraditório":
+                        redundant.discard("P2")
+                    tally[mode][1] += len(redundant.intersection(asked))
+                    tally[mode][2] += sum(published.get(key) == value and value in exactly_sourced
+                                          for key, value in given.items())
+                    if mode == "after":
+                        for key in given:
+                            if interview.semantic_catalog(session)[key] in redundant:
+                                self.assertEqual(published[key], given[key])
+                                self.assertIn(given[key], exactly_sourced)
+                        if "P2" in redundant:
+                            self.assertEqual(session.answers["P2"]["references"][1], interview._reference(source))
+        print(f"I7.2C (turns, redundant stages, spontaneous fields with original source): {tally}")
+        self.assertLess(tally["after"][0], tally["before"][0])
+        self.assertEqual(tally["after"][1], 0)
+        self.assertGreater(tally["after"][2], tally["before"][2])
 
     def test_natural_p2_answer_resolves_both_requirements_without_repeating_question(self):
         self._start_at_p2()

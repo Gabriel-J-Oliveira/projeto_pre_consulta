@@ -3025,3 +3025,29 @@ medição pontual. Outras chamadas no ensaio exploratório encontraram limite
 de taxa. O teste E2E passou a repetir o timestamp do evento original, como
 um retry do provedor. A mudança de contrato dispensa migração e nova
 configuração de deploy.
+
+
+## I7.2C — Condução adaptativa
+
+Base `26dbbab` (PR #36), branch `codex/i72c-adaptive-interview`.
+O E3 resolve etapas com requisitos cobertos por fatos literais, associando
+cada campo à mensagem original. P7 e P9 exigem suas decisões explícitas.
+Divergências em campos obrigatórios reabrem a etapa. Uma correção com
+evidência atual preserva os eventos anteriores. A sequência permanece a do
+roteiro entre as etapas que ainda precisam de resposta.
+
+Comparação determinística de 20 entrevistas completas por versão, com
+propostas semânticas controladas e consentimento e confirmação no E3.
+Turnos do participante de 203 para 175. Etapas redundantes de 28 para zero.
+Campos espontâneos com valor correto na publicação e com a fonte original
+no resumo de 20 para 53. Houve teste de esclarecimentos até o limite,
+contradição e correção natural, com dados fictícios.
+
+No ensaio separado com Groq, a mensagem sobre início, piora e impacto
+passou de 2/3 para 3/3 campos. O impacto faltou na proposta de referência.
+O prompt agora explicita que dificuldade em uma atividade é evidência
+de impacto, inclusive quando o paciente está respondendo P2. A validação
+também descarta campos inválidos individualmente no contrato global.
+Nesse caso, 561 para 1.206 ms e 671/106 para 718/159 tokens de entrada/saída.
+Latências são amostras por chamada. O limite de taxa afeta a avaliação
+externa. O ambiente usa o mecanismo existente de release e dispensa migração.

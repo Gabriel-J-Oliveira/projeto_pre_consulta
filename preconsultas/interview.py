@@ -173,7 +173,7 @@ def _pause(session):
         session.clarification_reservation = None
 
 
-def _advance(session):
+def _advance(session, *, use_memory=False):
     # A correction to P1 can add/remove an applicability decision without deleting a real answer.
     for definition in session.script["questions"]:
         key = definition["question_id"]
@@ -187,6 +187,8 @@ def _advance(session):
             }
         elif not session.routine_visit and answer and answer["outcome"] == "not_applicable":
             del session.answers[key]
+    if use_memory:
+        _resolve_observed_answers(session)
     for key in QUESTIONS[1:9]:
         if key not in session.answers:
             session.state = "in_progress"
@@ -342,9 +344,12 @@ def _answer_regular(session, actor, source_text, outcome, fields, routine_visit,
                    origin=origin, channel_incoming=channel_incoming)
     _resolved_answer(session, outcome, source_text if outcome in {"answered", "partial"} else None, event,
                      previous_event=previous_event)
+    if interpreter and interpreter.get("field_origins"):
+        origins = session.events.filter(pk__in=set(interpreter["field_origins"].values()))
+        session.answers[key]["references"].extend(_reference(origin) for origin in origins)
     if key == "P1":
         session.routine_visit = routine_visit
-    _advance(session)
+    _advance(session, use_memory=interpreter is not None or channel_incoming is not None)
 
 
 def _commit_agreement(session, actor, source_text, accepted, channel_event_id=None, channel_incoming=None):
@@ -474,6 +479,8 @@ def semantic_memory(session, *, since=None, verified_channel_only=False):
         events = events.filter(channel_incoming__external_ai_identity_verified=True)
     for event in events.order_by("pk"):
         data = event.data
+        if data.get("derived_from_observations"):
+            continue
         for key, observation in data.get("interpreter", {}).get("observations", {}).items():
             if key in memory:
                 _merge_observation(memory, key, {**observation, "source_event_id": event.pk})
@@ -483,6 +490,8 @@ def semantic_memory(session, *, since=None, verified_channel_only=False):
             if question_id != event.question_id:
                 continue
             value = data.get("fields", {}).get(key)
+            if key in data.get("interpreter", {}).get("field_origins", {}):
+                continue
             source = data.get("source_text") or ""
             outcome = data.get("outcome")
             if outcome in {"unknown", "declined"} and key in session.script["questions"][int(question_id[1:])]["required_fields"]:
@@ -495,10 +504,103 @@ def semantic_memory(session, *, since=None, verified_channel_only=False):
                            if item["field"] == key and item.get("source") == "this_response"]
                 if literal:
                     value = " … ".join(literal)
-                corrected = _command(source).startswith("corrigindo:")
+                corrected = _is_correction(source)
+                prior = memory[key]
+                if prior["status"] == "contradictory":
+                    variants = (prior["value"], prior["alternative"]["value"])
+                    corrected = corrected or any(conversational_ai.same_normalized_value(value, item)
+                                                 for item in variants)
                 _merge_observation(memory, key, {"status": _observation_status(value), "value": value,
                                                 "source_event_id": event.pk, "correction": corrected})
     return memory
+
+
+def _is_correction(text):
+    return bool(re.match(
+        r"^(?:corrigindo\b|me enganei\b|eu me enganei\b|quis dizer\b|eu quis dizer\b|"
+        r"na verdade\b|retificando\b)", _command(text),
+    ))
+
+
+def _resolve_observed_answers(session):
+    """Commit supported observations through the existing answer projection."""
+    memory = semantic_memory(session)
+    corrections = dict(session.events.filter(kind="correction_requested").order_by("pk").values_list("question_id", "pk"))
+    for definition in session.script["questions"][2:9]:
+        question_id = definition["question_id"]
+        if question_id == "P7":
+            continue
+        answer = session.answers.get(question_id)
+        if answer and answer["outcome"] != "answered":
+            continue
+        reference = answer["references"][0]["source_id"] if answer else 0
+        observations = {
+            key: memory[key] for key in definition["allowed_fields"]
+            if key in memory and memory[key]["status"] in {"known", "negated"}
+            and memory[key]["source_event_id"] > corrections.get(question_id, 0)
+        }
+        if answer:
+            contested = any(
+                key in memory and memory[key]["status"] == "contradictory"
+                and memory[key]["alternative"]["source_event_id"] > reference
+                for key in definition["required_fields"]
+            )
+            if contested:
+                session.answers.pop(question_id)
+                continue
+            if not any(item.get("correction") and item["source_event_id"] > reference
+                       for item in observations.values()):
+                continue
+        if set(definition["required_fields"]) - observations.keys():
+            continue
+        sources = InterviewEvent.objects.filter(
+            session=session, pk__in={item["source_event_id"] for item in observations.values()},
+        ).in_bulk()
+        fields = {key: item["value"] for key, item in observations.items()}
+        text = " / ".join(dict.fromkeys(fields.values()))
+        if len(text) > 2000:
+            continue
+        origins = {key: item["source_event_id"] for key, item in observations.items()}
+        event = _event(
+            session, None, "response", question_id=question_id, late=True,
+            data={"fields": fields, "outcome": "answered", "classification": "sufficient",
+                  "derived_from_observations": True, "field_origins": origins},
+        )
+        _resolved_answer(session, "answered", text, event)
+        session.answers[question_id]["references"].extend(_reference(source) for source in sources.values())
+
+
+def _correction_boundary(session, question_id):
+    return (session.events.filter(question_id=question_id, kind="correction_requested")
+            .order_by("-pk").values_list("pk", flat=True).first() or 0)
+
+
+def adaptive_question_prompt(session):
+    """Ask only about an unmet part of a question the script still requires."""
+    question_id = session.current_question
+    if question_id not in {"P2", "P3", "P4", "P5", "P6", "P8"}:
+        return None
+    memory = semantic_memory(session)
+    definition = session.script["questions"][int(question_id[1:])]
+    if any(memory.get(key, {}).get("status") == "contradictory" for key in definition["required_fields"]):
+        return {
+            "P2": "Recebi informações diferentes sobre quando começou ou como evoluiu. Qual delas devo considerar?",
+            "P3": "Recebi informações diferentes sobre o impacto na rotina. Qual delas devo considerar?",
+            "P4": "Recebi informações diferentes sobre seu histórico. Qual delas devo considerar?",
+            "P5": "Recebi informações diferentes sobre o uso de medicamentos. Qual delas devo considerar?",
+            "P6": "Recebi informações diferentes sobre alergias. Qual delas devo considerar?",
+            "P8": "Recebi complementos diferentes. Qual informação devo considerar?",
+        }[question_id]
+    if question_id != "P2":
+        return None
+    boundary = _correction_boundary(session, question_id)
+    known = {key for key in ("onset", "evolution")
+             if memory.get(key, {}).get("status") in {"known", "negated"}
+             and memory[key]["source_event_id"] > boundary}
+    return {
+        frozenset({"onset"}): "Desde que começou, o que mudou no que você está sentindo?",
+        frozenset({"evolution"}): "Quando você percebeu isso pela primeira vez?",
+    }.get(frozenset(known))
 
 
 def _merge_observation(memory, key, observation):
@@ -506,7 +608,16 @@ def _merge_observation(memory, key, observation):
     if observation.get("correction") or "value" not in prior:
         memory[key] = observation
     elif not conversational_ai.same_normalized_value(prior["value"], observation["value"]):
-        memory[key] = {**prior, "status": "contradictory", "alternative": observation}
+        # Only treat an explicit literal extension as a supplement. Temporal or
+        # polarity changes remain unresolved unless the patient corrects them.
+        prior_phrase = _command(prior["value"])
+        next_phrase = _command(observation["value"])
+        extra = next_phrase.removeprefix(prior_phrase)
+        if (prior["status"] == observation["status"] == "known"
+                and extra != next_phrase and extra.startswith((" e também ", ", além de "))):
+            memory[key] = observation
+        else:
+            memory[key] = {**prior, "status": "contradictory", "alternative": observation}
 
 
 
@@ -636,7 +747,9 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
     # Preserve deterministic control decisions. A language model is permitted
     # to interpret free text, but it cannot turn an E5-detected off-topic or
     # contradictory answer into a completed clinical step.
-    if (result.intent != "answer" or result.conflict or result.classification in {"off_topic", "contradictory"}
+    if (result.intent != "answer" or result.conflict
+            or result.classification == "off_topic"
+            or result.classification == "contradictory" and not _is_correction(source_text)
             or command.startswith("corrigindo:") and result.classification == "sufficient"):
         semantic_result = None
     interpreter = None
@@ -663,11 +776,9 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
             conversational_ai.validate_anchored_fields(fields, semantic_result["evidence"], turn_sources,
                                                        previous_fields=previous)
             conversational_ai.validate_spontaneous_fields(fields, semantic_result["evidence"], allowed, source_text)
-            # A cross-stage observation is evidence for later interpretation,
-            # never a completed answer or a request to change question order.
             observations = {
                 key: {"value": value, "status": _observation_status(value),
-                      "correction": command.startswith("corrigindo:")}
+                      "correction": _is_correction(source_text)}
                 for key, value in fields.items() if key not in allowed
             } if classification != "off_topic" else {}
             fields = {key: value for key, value in fields.items()
@@ -676,16 +787,15 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
             conflicts = {key for key, value in fields.items()
                          if key in previous and not conversational_ai.same_normalized_value(previous[key], value)}
             explicit_correction = (
-                bool(conflicts) and command.startswith("corrigindo:")
-                and result.classification == "sufficient"
-                and all(key in result.fields and conversational_ai.same_normalized_value(result.fields[key], fields[key])
+                bool(conflicts) and _is_correction(source_text)
+                and all(any(anchor["turn"] == "current" for anchor in semantic_result["evidence"][key])
                         for key in conflicts)
             )
             if (conflicts and not explicit_correction) or classification == "contradictory":
                 result = type(result)("contradictory", clarification=
                                       "Essa informação parece diferente do que você já informou. Qual resposta devo considerar?")
-            elif classification == "ambiguous" and not fields and observations:
-                # Keep E5's current-stage evaluation alongside the new evidence.
+            elif classification in {"ambiguous", "partial"} and not fields:
+                # Keep E5's current-stage evaluation alongside any new evidence.
                 pass
             elif classification == "off_topic":
                 result = type(result)("off_topic", clarification=semantic_result.get("clarification") or definition["prompt"])
@@ -719,6 +829,14 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
             interpreter = {"provider": semantic_result["provider"], "model": semantic_result["model"],
                            "latency_ms": semantic_result["latency_ms"],
                            "evidence_contract": "anchored_quote_v1", "anchors": anchor_records}
+            field_origins = {}
+            for key in result.fields.keys() & semantic_result["evidence"].keys():
+                anchors = semantic_result["evidence"][key]
+                if all(anchor["turn"] == anchors[0]["turn"] for anchor in anchors) and anchors[0]["turn"] != "current":
+                    index = int(anchors[0]["turn"].removeprefix("prior_")) - 1
+                    field_origins[key] = prior_turns[index]["event_id"]
+            if field_origins:
+                interpreter["field_origins"] = field_origins
             if observations:
                 interpreter["observations"] = observations
         except (KeyError, TypeError, ValueError):
@@ -728,6 +846,20 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
             and "medication_use" in result.fields and "medication_name" not in (previous | result.fields)):
         result = type(result)("partial", fields=result.fields,
                               clarification="Quais medicamentos você usa, se souber?")
+    if question_id == "P2" and result.intent == "answer" and result.classification in {"partial", "sufficient"}:
+        memory = semantic_memory(session)
+        boundary = _correction_boundary(session, question_id)
+        carried = {key: memory[key] for key in ("onset", "evolution")
+                   if memory.get(key, {}).get("status") in {"known", "negated"} and key not in result.fields
+                   and memory[key]["source_event_id"] > boundary}
+        sourced = {key: item["value"] for key, item in carried.items()}
+        combined = sourced | previous | result.fields
+        if carried and result.fields and set(definition["required_fields"]) <= combined.keys():
+            interpreter = interpreter or {"provider": "memory", "model": "literal"}
+            interpreter.setdefault("field_origins", {}).update(
+                {key: item["source_event_id"] for key, item in carried.items() if key not in previous},
+            )
+            result = type(result)("sufficient", fields=combined)
     if result.classification != "sufficient" and result.intent == "answer":
         result = _distinct_clarification(session, definition, result, previous, result.fields)
     prompt = prompt_kind = None

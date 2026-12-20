@@ -94,7 +94,7 @@ def _question_rows(session, include_content):
                 referenced = events.get(reference.get("source_id"))
                 if referenced:
                     source_events.append(referenced)
-                    if referenced.kind == "response":
+                    if referenced.kind == "response" and referenced.question_id == question_id:
                         source_event = referenced
             if source_event is None:
                 source_event = next((event for event in source_events
@@ -105,10 +105,11 @@ def _question_rows(session, include_content):
         fields = {}
         origins = {}
         for event in reversed(source_events):
-            if event.kind == "response":
+            if event.kind == "response" and event.question_id == question_id:
+                field_origins = event.data.get("field_origins") or event.data.get("interpreter", {}).get("field_origins", {})
                 for key, value in event.data.get("fields", {}).items():
                     fields[key] = value
-                    origins[key] = event
+                    origins[key] = events.get(field_origins.get(key), event)
         required = definition.get("required_fields", [])
         missing = ([FIELD_TITLES.get(key, key) for key in required if key not in fields]
                    if answer and answer.get("outcome") == "partial" else [])

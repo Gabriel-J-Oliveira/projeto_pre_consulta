@@ -354,8 +354,8 @@ class GlobalInterpretationTests(TestCase):
             "classification": "ambiguous", "clarification": None,
             "extracted": [{"key": "allergies", "value": "Não tem", "evidence": [{"turn": "current", "quote": "Não tem"}]}],
         })
-        with self.assertRaises(InterpretationError):
-            interpret_answer(question(2), "Não tem", provider=provider, field_catalog={"allergies": "P6"})
+        reply = interpret_answer(question(2), "Não tem", provider=provider, field_catalog={"allergies": "P6"})
+        self.assertEqual(reply.fields, {})
 
     def test_off_topic_proposal_does_not_add_observations(self):
         provider = FakeProvider({
@@ -366,3 +366,17 @@ class GlobalInterpretationTests(TestCase):
         reply = interpret_answer(question(2), "gosto muito de futebol", provider=provider,
                                  field_catalog={"history": "P4"})
         self.assertEqual(reply.fields, {})
+
+
+    def test_global_p2_keeps_impact_and_drops_a_separate_invalid_field(self):
+        text = "Começou há três dias, piorou bastante hoje e tenho dificuldade para caminhar e ficar em pé."
+        values = {"onset": "há três dias", "evolution": "piorou bastante hoje",
+                  "impact": "tenho dificuldade para caminhar e ficar em pé", "history": "cirurgia inventada"}
+        provider = FakeProvider({
+            "classification": "sufficient", "clarification": None,
+            "extracted": [{"key": key, "value": "mobilidade limitada" if key == "impact" else value,
+                           "evidence": [{"turn": "current", "quote": value}]} for key, value in values.items()],
+        })
+        reply = interpret_answer(question(2), text, provider=provider,
+                                 field_catalog={"onset": "P2", "evolution": "P2", "impact": "P3", "history": "P4"})
+        self.assertEqual(reply.fields, {key: values[key] for key in ("onset", "evolution", "impact")})
