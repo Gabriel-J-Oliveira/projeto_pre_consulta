@@ -1097,25 +1097,24 @@ O código I5 foi implantado após CI em release isolado
 [deploy](../deploy.md#24-i5--evidência-semântica-e-release-de-homologação) e
 [ROADMAP](ROADMAP.md).
 
-## 38. Cancelamento transacional de sessão WhatsApp (I6.1)
+## 38. Cancelamento transacional de sessão WhatsApp (I6.1, atualizado em I7.2C.1)
 
-O cancelamento de uma entrevista iniciada por WhatsApp é uma operação de domínio
-única: valida ator e revisão pelo E3, grava o evento de cancelamento e desativa
-o convite. Intenções ainda pendentes são canceladas; recibos aceitos e envios
-incertos continuam no histórico. Se o convite ou uma mensagem estiver em
-`sending`, a operação recusa sem alterar registros para não encobrir o resultado
-de uma requisição externa em andamento. Repetir um cancelamento já concluído é
-idempotente. A operação mantém o bloqueio clínico por médico/clínica e não
-promove consultas nem altera seus agendamentos.
+O serviço de cancelamento de agendamento agora integra o encerramento E3 da
+entrevista e o ciclo WhatsApp na mesma transação. Desativa convite, encerra
+sessões ativas, revoga o gate de IA por evento auditável, cancela outbounds
+pendentes e marca respostas ainda pendentes como obsoletas. Recibos enviados ou
+incertos e registros históricos não são apagados. Uma requisição externa já em
+`sending` impede a operação completa sem alteração parcial; depois da
+finalização/reconciliação, a recepção pode repetir. Repetição após cancelamento
+é idempotente.
 
-O diagnóstico operacional é dry-run por padrão; execução requer ID confirmado,
-ator autorizado, revisão atual e motivo. Não é criada uma consulta ou sessão pela
-rotina de cancelamento. Para uma nova consulta do mesmo paciente, E9 cria outra
-entrevista `generic-2`, sem reaproveitar a sessão encerrada. Mensagens antigas
-anteriores ao começo do novo convite são recusadas pela marca temporal. Texto
-livre não marcado enviado tardiamente depois do começo da nova entrevista não
-contém identificador suficiente para distinguir a sessão antiga da atual; não
-há heurística de identidade para contornar essa limitação.
+Convites e outbounds validam o estado agendado antes do despacho. A criação de
+convites para uma mesma identidade de destinatário/instância é serializada no
+PostgreSQL. Respostas que encontram uma ambiguidade histórica não são descartadas:
+ficam cifradas em quarentena por 24 horas e o worker pode reprocessá-las pelo
+webhook normal após a rota conflitante ser regularizada. A expiração remove o
+payload cifrado, mas preserva a linha de auditoria e as relações protegidas.
+Detalhes e limitações da entrega estão no [ROADMAP](ROADMAP.md#i72c1-ciclo-de-vida-de-agendamentos-entrevistas-e-convites).
 
 ## 39. Aurora A1–A3 — integração funcional em preparação
 

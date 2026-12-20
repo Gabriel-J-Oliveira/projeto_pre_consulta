@@ -225,22 +225,29 @@ Detalhes do contrato e rotas: [conceito E8](planning/README.md#29-e8--publicaç�
 
 ### Encerramento de entrevista ligada ao WhatsApp
 
-Use `preconsultas.whatsapp.cancel_interview_session()` para cancelar pelo E3 e
-desativar o convite na mesma transação. A autorização e a revisão são
-revalidadas pelo serviço da entrevista. Convites e mensagens pendentes são
-desativados/cancelados; recibos aceitos e resultados incertos permanecem
-imutáveis. Um convite ou outbound em `sending` bloqueia o cancelamento sem
-alterações: aguarde o resultado ou a reconciliação do worker e repita com a
-revisão vigente. A repetição depois de cancelado retorna `already_cancelled`.
+O cancelamento do agendamento chama
+`preconsultas.whatsapp.cancel_consultation_interviews()` e, para cada sessão,
+reutiliza `cancel_interview_session()` dentro da transação do serviço da Aurora.
+A autorização da recepção e do médico/clínica é verificada; a sessão ativa é
+encerrada pelo E3, o convite é desativado, o gate externo da IA recebe evento
+append-only de revogação, mensagens de saída pendentes são canceladas e entradas
+pendentes ficam `stale`. Recibos enviados, incertos e eventos históricos são
+preservados. Repetir a operação é idempotente e também regulariza sessões
+terminais que ainda tenham convite ativo.
 
-A ordem de locks é convite, outbound e sessão, compatível com o finalizador de
-envio. Sem convite existente, o serviço trava a sessão e verifica novamente se
-uma fila concorrente criou um convite; nesse caso retorna para nova tentativa em
-vez de inverter a ordem. O comando
-`manage.py cancel_pilot_interview <id> --actor <usuário>` é somente diagnóstico
-por padrão. Execução exige `--execute`, confirmação do mesmo ID, revisão atual e
-justificativa. Nenhum estado de entrevista deve ser alterado diretamente no
-banco.
+Convite ou outbound em `sending` bloqueia a transação inteira com
+`dispatch_in_progress`: não se altera parcialmente o agendamento; após a
+requisição externa ser finalizada ou classificada como incerta, a operação pode
+ser repetida. A fila de convite e a de saída revalidam o agendamento cancelado
+antes de qualquer novo despacho. A criação de duas rotas ativas para o mesmo
+destinatário/instância é serializada por advisory lock PostgreSQL; uma rota
+legada ambígua recebida pelo webhook fica na quarentena cifrada e pode ser
+reprocessada pelo worker depois que o conflito for removido.
+
+A expiração da quarentena apaga somente o payload cifrado após 24 horas e muda
+itens pendentes para `expired`; mantém o registro e seus vínculos de auditoria,
+provas e metadados. Nenhum estado de entrevista deve ser alterado diretamente
+no banco.
 
 ### Decisão de consentimento no canal WhatsApp
 

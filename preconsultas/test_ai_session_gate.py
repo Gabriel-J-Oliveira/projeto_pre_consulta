@@ -309,7 +309,8 @@ class AutomaticGroqTests(WhatsAppE9Fixture, TestCase):
             with patch("preconsultas.conversational_ai.interpret_answer", return_value=None) as interpret:
                 self.answer("Motivo fictício para a consulta.", "AUTO-NEXT-P1")
             self.assertEqual(interpret.call_args.kwargs["previous_answers"], [])
-        self.assertEqual(PilotConversationalAISessionGateEvent.objects.count(), 2)
+        self.assertEqual(PilotConversationalAISessionGateEvent.objects.filter(enabled=True).count(), 2)
+        self.assertEqual(PilotConversationalAISessionGateEvent.objects.filter(enabled=False).count(), 1)
 
     def test_two_contacts_have_separate_context_and_revocation_is_respected(self):
         self.boot_invitation()
@@ -384,13 +385,13 @@ class AutomaticGroqTests(WhatsAppE9Fixture, TestCase):
             self.assertIsNone(ai_session_gate.active_external_gate_event(self.session_id))
         self.assertFalse(PilotConversationalAISessionGateEvent.objects.exists())
 
-    def test_same_contact_blocks_plain_and_tagged_acceptance(self):
+    def test_same_contact_rejects_a_second_invite_before_acceptance(self):
         self.boot_invitation()
-        _, second_id, _ = self.another_invite(RECIPIENT)
+        with self.assertRaises(whatsapp.ChannelError) as error:
+            self.another_invite(RECIPIENT)
+        self.assertEqual(str(error.exception), "active_interview_conflict")
+        self.assertEqual(PilotWhatsAppInvite.objects.filter(instance=CONFIG.instance).count(), 1)
         with self.policy(self.case):
-            for index, text in enumerate(("CONFIRMO", "CONFIRMO"), start=1):
-                response = self.post(self.event(text, f"AMBIGUOUS-{index}"))
-                self.assertEqual(response.json(), {"status": "quarantined"})
-        self.assertFalse(PilotWhatsAppIncoming.objects.exists())
-        self.assertFalse(PilotConversationalAISessionGateEvent.objects.exists())
-        self.assertEqual(InterviewSession.objects.get(pk=second_id).state, "awaiting_acceptance")
+            self.answer("CONFIRMO", "UNAMBIGUOUS-P0")
+        self.assertEqual(InterviewSession.objects.get(pk=self.session_id).current_question, "P1")
+        self.assertEqual(PilotConversationalAISessionGateEvent.objects.filter(enabled=True).count(), 1)

@@ -7,7 +7,7 @@ import re
 import hashlib
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -108,7 +108,9 @@ def _untagged_consent_invites(instance, recipient, decision, occurred_at):
     queryset = PilotWhatsAppInvite.objects.select_for_update().filter(
         instance=instance, active=True, state__in=eligible_states,
         session__consultation__appointment_status=Consultation.APPOINTMENT_SCHEDULED,
-    ).select_related("session", "session__consultation__patient")
+    ).exclude(session__consultation__status=Consultation.STATUS_CANCELLED).select_related(
+        "session", "session__consultation__patient",
+    )
     candidates = []
     for invite in queryset.order_by("pk"):
         session = invite.session
@@ -171,6 +173,32 @@ def _recipient_matches(invite, recipient):
         return normalize_recipient(invite.recipient) == recipient
     except ChannelError:
         return False
+
+
+def _has_other_active_recipient_route(instance, recipient, *, exclude_session_id=None,
+                                      exclude_consultation_id=None):
+    invites = PilotWhatsAppInvite.objects.filter(
+        instance=instance, active=True, state__in=("pending", "sending", "uncertain", "accepted"),
+        session__state__in=("created", "awaiting_acceptance", "in_progress", "awaiting_confirmation", "paused"),
+        session__consultation__appointment_status=Consultation.APPOINTMENT_SCHEDULED,
+    ).exclude(session__consultation__status=Consultation.STATUS_CANCELLED)
+    if exclude_session_id is not None:
+        invites = invites.exclude(session_id=exclude_session_id)
+    if exclude_consultation_id is not None:
+        invites = invites.exclude(session__consultation_id=exclude_consultation_id)
+    return any(_recipient_matches(invite, recipient) for invite in invites.select_related(
+        "session__consultation__patient",
+    ).order_by("pk"))
+
+
+def _lock_recipient_route(instance, recipient):
+    """Serialize route creation for one instance/destination on PostgreSQL."""
+    if connection.vendor != "postgresql":
+        return
+    digest = hashlib.sha256(f"{instance}\0{recipient}".encode("utf-8")).digest()[:8]
+    key = int.from_bytes(digest, "big", signed=True)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
 
 
 def _object(pairs):
@@ -246,10 +274,23 @@ def _parse(raw, instance):
 
 @transaction.atomic
 def queue_invite(session_id, *, actor, expected_revision, recipient, config):
+    consultation_id = InterviewSession.objects.filter(pk=session_id).values_list(
+        "consultation_id", flat=True,
+    ).first()
+    if consultation_id is None:
+        raise PermissionDenied
+    consultation = Consultation.objects.select_for_update().filter(pk=consultation_id).first()
+    if (consultation is None or consultation.appointment_status != Consultation.APPOINTMENT_SCHEDULED
+            or consultation.status == Consultation.STATUS_CANCELLED):
+        raise ChannelError("appointment_cancelled")
+    Patient.objects.select_for_update().get(pk=consultation.patient_id)
     session, operator = interview._locked(session_id, actor, expected_revision)
     if session.state != "created":
         raise ChannelError("not_invitable")
     recipient = normalize_recipient(recipient)
+    _lock_recipient_route(config.instance, recipient)
+    if _has_other_active_recipient_route(config.instance, recipient, exclude_session_id=session_id):
+        raise ChannelError("active_interview_conflict")
     existing = PilotWhatsAppInvite.objects.filter(session=session).first()
     if existing:
         if (existing.recipient, existing.instance, existing.operator_id) != (
@@ -293,6 +334,7 @@ def start_from_consultation(consultation_id, *, actor, recipient, config, send_a
         raise ChannelError("appointment_cancelled")
     if not case.doctor.clinics.filter(pk=case.clinic_id).exists():
         raise PermissionDenied
+    Patient.objects.select_for_update().get(pk=case.patient_id)
     recipient = normalize_recipient(recipient)
     try:
         registered_number = normalize_recipient(case.patient.phone)
@@ -300,6 +342,9 @@ def start_from_consultation(consultation_id, *, actor, recipient, config, send_a
         raise ChannelError("patient_contact_missing") from None
     if recipient != registered_number:
         raise ChannelError("recipient_mismatch")
+    _lock_recipient_route(config.instance, recipient)
+    if _has_other_active_recipient_route(config.instance, recipient, exclude_consultation_id=case.pk):
+        raise ChannelError("active_interview_conflict")
     current = case.interviews.filter(state__in=("created", "awaiting_acceptance", "in_progress",
                                                  "awaiting_confirmation", "paused")).order_by("-pk").first()
     if current is not None:
@@ -363,6 +408,9 @@ def cancel_interview_session(session_id, *, actor, expected_revision, reason):
     invite_id = PilotWhatsAppInvite.objects.filter(session_id=session_id).values_list("pk", flat=True).first()
     invite = (PilotWhatsAppInvite.objects.select_for_update().filter(pk=invite_id).first()
               if invite_id is not None else None)
+    incoming = list(PilotWhatsAppIncoming.objects.select_for_update().filter(
+        invite_id=invite_id, state="pending",
+    ).order_by("pk")) if invite_id is not None else []
     outbounds = list(PilotWhatsAppOutbound.objects.select_for_update().filter(
         invite_id=invite_id,
     ).order_by("pk")) if invite_id is not None else []
@@ -377,9 +425,10 @@ def cancel_interview_session(session_id, *, actor, expected_revision, reason):
     if session.state == "cancelled":
         progress = interview._progress(session)
         result_state = "already_cancelled"
+    elif session.state in interview.FINAL_STATES:
+        progress = interview._progress(session)
+        result_state = "already_terminal"
     else:
-        if session.state in interview.FINAL_STATES:
-            raise ChannelError("session_terminal")
         if type(expected_revision) is not int or expected_revision != session.revision:
             raise interview.InterviewError("A revisão da entrevista mudou.", code="stale_revision")
         progress = interview.operate(
@@ -400,9 +449,37 @@ def cancel_interview_session(session_id, *, actor, expected_revision, reason):
             outbound.save(update_fields=["state", "failure_code"])
             outbounds_cancelled += 1
 
+    incoming_cancelled = 0
+    for reply in incoming:
+        reply.state = "stale"
+        reply.save(update_fields=["state"])
+        incoming_cancelled += 1
+
+    ai_session_gate.revoke_external_ai_session_gate(
+        session.pk, actor=authorized_actor, reason="Entrevista encerrada pelo ciclo do agendamento.",
+    )
+
     return {"status": result_state, "progress": progress,
             "invite_state": invite.state if invite else None,
-            "outbounds_cancelled": outbounds_cancelled}
+            "outbounds_cancelled": outbounds_cancelled,
+            "incoming_preserved_as_stale": incoming_cancelled}
+
+
+@transaction.atomic
+def cancel_consultation_interviews(consultation_id, *, actor, reason):
+    """End every interview transport attached to an appointment, preserving receipts."""
+    session_ids = list(InterviewSession.objects.filter(
+        consultation_id=consultation_id,
+    ).order_by("pk").values_list("pk", flat=True))
+    results = []
+    for session_id in session_ids:
+        session = InterviewSession.objects.filter(pk=session_id).first()
+        if session is None:
+            continue
+        results.append(cancel_interview_session(
+            session_id, actor=actor, expected_revision=session.revision, reason=reason,
+        ))
+    return results
 
 
 @transaction.atomic
@@ -576,6 +653,9 @@ def receive_webhook(raw, config):
             candidates = [item for item in invites if _recipient_matches(item, recipient)][:2]
         invites = candidates
     invites = list(invites)
+    if len(invites) > 1:
+        logger.warning("pilot_wa stage=invite_match outcome=quarantined reason=ambiguous_active_invites")
+        return _quarantine_unresolved(parsed, config, provenance="ambiguous_active_recipient")
     if bindings:
         if len(invites) > 1:
             logger.warning("pilot_wa stage=invite_match outcome=quarantined reason=ambiguous_active_invites")
@@ -589,8 +669,8 @@ def receive_webhook(raw, config):
                 len(invites), len(bindings), len(candidates))
     invite = candidates[0] if len(candidates) == 1 else None
     if invite and invite.active and not ai_session_gate.recipient_route_is_unique(invite):
-        logger.warning("pilot_wa stage=invite_match outcome=rejected reason=ambiguous_active_recipient")
-        return "ignored"
+        logger.warning("pilot_wa stage=invite_match outcome=quarantined reason=ambiguous_active_recipient")
+        return _quarantine_unresolved(parsed, config, provenance="ambiguous_active_recipient")
     if invite is None:
         logger.warning("pilot_wa stage=invite_match outcome=rejected plain_consent=%s",
                        bool(plain_decision))
@@ -672,7 +752,7 @@ def receive_webhook(raw, config):
 
 
 @transaction.atomic
-def _quarantine_unresolved(parsed, config):
+def _quarantine_unresolved(parsed, config, *, provenance="whatsapp_evolution_messages_upsert"):
     """Store only a minimal payload, encrypted and expiring after 24 hours."""
     if not valid_message_id(parsed["provider_id"]):
         return "ignored"
@@ -687,7 +767,8 @@ def _quarantine_unresolved(parsed, config):
     now = timezone.now()
     event, created = PilotWhatsAppQuarantinedEvent.objects.get_or_create(
         event_digest=event_digest(config.instance, parsed["provider_id"]),
-        defaults={"instance": config.instance, "encrypted_payload": encrypt_payload(payload),
+        defaults={"instance": config.instance, "provenance": provenance,
+                  "encrypted_payload": encrypt_payload(payload),
                   "received_at": now, "expires_at": now + timedelta(hours=24)},
     )
     if created:
@@ -700,9 +781,68 @@ def _quarantine_unresolved(parsed, config):
 
 
 def expire_quarantined_events():
-    """Remove encrypted quarantine payloads after the fixed 24-hour TTL."""
-    deleted, _ = PilotWhatsAppQuarantinedEvent.objects.filter(expires_at__lte=timezone.now()).delete()
-    return deleted
+    """Erase expired sensitive payloads while retaining protected audit metadata."""
+    now = timezone.now()
+    expired = PilotWhatsAppQuarantinedEvent.objects.filter(
+        expires_at__lte=now,
+    ).exclude(encrypted_payload="")
+    count = expired.count()
+    expired.update(encrypted_payload="")
+    PilotWhatsAppQuarantinedEvent.objects.filter(
+        expires_at__lte=now, state="pending",
+    ).update(state="expired")
+    return count
+
+
+def reprocess_routable_quarantined_events(config, *, limit=50):
+    """Retry authenticated quarantined events when a formerly ambiguous route clears."""
+    if not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise ValueError("invalid quarantine batch size")
+    event_ids = list(PilotWhatsAppQuarantinedEvent.objects.filter(
+        instance=config.instance, state="pending", expires_at__gt=timezone.now(),
+        provenance="ambiguous_active_recipient",
+    ).order_by("pk").values_list("pk", flat=True)[:limit])
+    reprocessed = 0
+    for event_id in event_ids:
+        event = PilotWhatsAppQuarantinedEvent.objects.filter(
+            pk=event_id, state="pending", expires_at__gt=timezone.now(),
+            provenance="ambiguous_active_recipient",
+        ).first()
+        if event is None or not event.encrypted_payload:
+            continue
+        try:
+            saved = decrypt_payload(event.encrypted_payload)
+            key = saved["key"]
+            provider_id = saved["provider_id"]
+            occurred = datetime.fromisoformat(saved["occurred_at"])
+            text = saved.get("text")
+            rebuilt_key = dict(key)
+            rebuilt_key.update({"id": provider_id, "fromMe": False})
+            raw = json.dumps({
+                "event": "messages.upsert", "instance": config.instance,
+                "data": {"key": rebuilt_key,
+                         "message": {"conversation": text} if text is not None else {},
+                         "messageTimestamp": int(occurred.timestamp())},
+            }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            logger.warning("pilot_wa stage=identity_quarantine outcome=deferred reason=invalid_preserved_event")
+            continue
+        try:
+            receive_webhook(raw, config)
+        except (ChannelError, PilotContractError):
+            logger.warning("pilot_wa stage=identity_quarantine outcome=deferred reason=invalid_preserved_event")
+            continue
+        if not PilotWhatsAppIncoming.objects.filter(correlation_digest=event.event_digest).exists():
+            continue
+        updated = PilotWhatsAppQuarantinedEvent.objects.filter(
+            pk=event_id, state="pending", expires_at__gt=timezone.now(),
+            provenance="ambiguous_active_recipient",
+        ).update(state="reprocessed", processed_at=timezone.now())
+        if updated:
+            reprocessed += 1
+            logger.info("pilot_wa stage=identity_quarantine outcome=route_reconciled correlation=%s",
+                        event.event_digest[:16])
+    return reprocessed
 
 
 @transaction.atomic
@@ -711,8 +851,9 @@ def _claim(invite_id, config):
         "operator", "session__consultation__patient", "session__consultation__doctor",
         "session__consultation__clinic",
     ).filter(
-        pk=invite_id, instance=config.instance, state="pending", available_at__lte=timezone.now(),
-    ).first()
+        pk=invite_id, instance=config.instance, state="pending", active=True, available_at__lte=timezone.now(),
+        session__consultation__appointment_status=Consultation.APPOINTMENT_SCHEDULED,
+    ).exclude(session__consultation__status=Consultation.STATUS_CANCELLED).first()
     if invite is None:
         return None
     try:
@@ -724,6 +865,8 @@ def _claim(invite_id, config):
     except (PermissionDenied, ValidationError, ChannelError):
         invite.state, invite.failure_code = "cancelled", "stale_or_unauthorized"
         invite.save(update_fields=["state", "failure_code"])
+        return None
+    if not ai_session_gate.recipient_route_is_unique(invite):
         return None
     # A reply can arrive late after an uncertain provider response. Never start
     # the one authorized recovery while an earlier response is waiting to apply.
@@ -1120,11 +1263,15 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
         return
     text = reply.normalized["data"]["content"]["text"]
     plain_decision = _plain_consent_decision(text)
-    session = InterviewSession.objects.select_for_update().get(pk=invite.session_id)
-    if invite.active and not ai_session_gate.recipient_route_is_unique(invite):
-        reply.state = "recorded"
+    session = InterviewSession.objects.select_for_update().select_related("consultation").get(pk=invite.session_id)
+    if (session.consultation.appointment_status != Consultation.APPOINTMENT_SCHEDULED
+            or session.consultation.status == Consultation.STATUS_CANCELLED
+            or session.state == "cancelled"):
+        reply.state = "stale"
         reply.save(update_fields=["state"])
-        logger.warning("pilot_wa stage=inbox_worker outcome=blocked reason=ambiguous_active_recipient")
+        return
+    if invite.active and not ai_session_gate.recipient_route_is_unique(invite):
+        logger.warning("pilot_wa stage=inbox_worker outcome=deferred reason=ambiguous_active_recipient")
         return
     initial_revision = session.revision
     observed_presentation_id = None
@@ -1373,7 +1520,9 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
 @transaction.atomic
 def _claim_outbound(message_id, config):
     item = PilotWhatsAppOutbound.objects.select_for_update().select_related("invite", "invite__operator").filter(
-        pk=message_id, invite__instance=config.instance, state="pending", available_at__lte=timezone.now(),
+        pk=message_id, invite__instance=config.instance, invite__active=True,
+        invite__state="accepted", invite__session__consultation__appointment_status=Consultation.APPOINTMENT_SCHEDULED,
+        state="pending", available_at__lte=timezone.now(),
     ).first()
     if item is None:
         return None
@@ -1548,6 +1697,7 @@ def drain(client=None):
     ).order_by("pk").values_list("pk", flat=True)
     for invite_id in list(due[:10]):
         _dispatch(invite_id, client)
+    reprocess_routable_quarantined_events(client.config)
     pending = PilotWhatsAppIncoming.objects.filter(
         invite__instance=instance, invite__state__in=("accepted", "uncertain", "pending"), state="pending",
     ).order_by("occurred_at", "pk").values_list("pk", flat=True)

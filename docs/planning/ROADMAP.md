@@ -3051,3 +3051,62 @@ também descarta campos inválidos individualmente no contrato global.
 Nesse caso, 561 para 1.206 ms e 671/106 para 718/159 tokens de entrada/saída.
 Latências são amostras por chamada. O limite de taxa afeta a avaliação
 externa. O ambiente usa o mecanismo existente de release e dispensa migração.
+
+## I7.2C.1 — ciclo de vida de agendamentos, entrevistas e convites (homologado)
+
+Base de trabalho: PR #37 / `codex/i72c-adaptive-interview`, commit-base `5ef38d8`.
+Implementação isolada em `codex/i72c1-lifecycle`; sem push ou PR publicados
+neste registro.
+
+O cancelamento da recepção agora chama o encerramento E3 de todas as sessões da
+consulta na mesma transação: desativa convite, encerra sessão ativa, cancela
+outbound pendente, torna inbound pendente obsoleto e registra revogação do gate
+Groq sem apagar eventos. Mensagens enviadas/incertas permanecem no histórico.
+Envio externo em curso impede a transação inteira; a UI explica que se deve
+atualizar e tentar novamente depois da classificação do worker. Cancelamento
+repetido e regularização de sessão terminal são idempotentes. Reagendamento
+encerra a sessão anterior e não dispara convite automaticamente.
+
+Consultas canceladas são excluídas da seleção de convites e da fila de saída.
+Convites concorrentes para mesma instância/destinatário são serializados por
+advisory lock no PostgreSQL e um segundo fluxo ativo é rejeitado. Um webhook
+autenticado ainda ambíguo é preservado na quarentena existente e reavaliado pelo
+worker depois que a rota concorrente é removida; nenhuma associação é inferida
+por proximidade de telefone ou pelo texto do consentimento. A expiração agora
+apaga apenas o payload cifrado e preserva o registro referenciado pela auditoria,
+evitando `ProtectedError`; migration `0032_quarantine_payload_expiry` acrescenta
+o estado `expired` sem backfill de pacientes, consultas ou mensagens.
+
+Validação final local: `manage.py check` e `makemigrations --check --dry-run`
+passaram; a suíte Django completa passou com 553 testes, 25 skips por
+dependências de infraestrutura. `node --check` no asset Aurora e `git diff
+--check` passaram. A CI PostgreSQL 17/Redis passou no
+[run 50680277457](https://github.com/Gabriel-J-Oliveira/projeto_pre_consulta/actions/runs/50680277457).
+O HEAD funcional `d367f4bc7739030e4186a2a7692d349425e01c04` foi publicado na
+PR #38, empilhada sobre a PR #37, branch `codex/i72c1-lifecycle`.
+
+Homologação em 20/12/2026: backup PostgreSQL `pre-i72c1-d367f4b.dump`, modo
+0600/root, SHA-256
+`5d154081ffeddc23f22217f8a911d3412be924689ebee5a460bc4090781cc42f`, validado
+com `pg_restore -l`. A migration 0032 foi aplicada. Release isolado
+`/opt/preconsulta/releases/i72c1-d367f4b`, imagem
+`preconsulta-e2-app:i72c1-d367f4b` (ID
+`sha256:56c46b492b5486ac6fa8651650bd9a7793ec7b4c1fdab7b072471c346f1ba629`).
+Somente web e worker foram atualizados; document-worker, Evolution, bancos,
+Redis, sessão e volumes permaneceram nos mesmos containers. `check`, drift,
+Celery `e2@localhost`, worker documental e estado Evolution `open` passaram.
+
+Regularização por `aurora_services.cancel_appointment` (sem SQL de alteração):
+#28 ficou `cancelled`, sessão 10 `cancelled` e convite 8 preservado como
+`accepted`, mas inativo; consulta legada #25 também foi cancelada e seus
+convites desativados. Restam zero convites ativos ligados a consulta cancelada.
+Consulta #29 permanece agendada, sessão 11 `awaiting_acceptance`, convite 9
+`accepted`/ativo e rota única; não há inbox nem outbound pendente. A tabela
+Evolution `Message` não possui registros para a instância do piloto, então o
+CONFIRMO anterior não pôde ser recuperado nem ter identidade provada. Nenhum
+convite foi reenviado e nenhuma mensagem real foi enviada. #29 está pronto para
+receber um novo `CONFIRMO` na entrevista existente, sem novo agendamento.
+
+Conceito e operação foram atualizados em `docs/state-engine.md`,
+`docs/planning/README.md` e `docs/deploy.md`. Não houve alteração no motor I7.2C
+nem no frontend Astra além do texto de confirmação do cancelamento.
