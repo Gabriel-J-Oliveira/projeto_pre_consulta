@@ -486,7 +486,10 @@ def semantic_memory(session, *, since=None, verified_channel_only=False):
             source = data.get("source_text") or ""
             outcome = data.get("outcome")
             if outcome in {"unknown", "declined"} and key in session.script["questions"][int(question_id[1:])]["required_fields"]:
+                prior = memory[key]
                 memory[key] = {"status": outcome, "source_event_id": event.pk}
+                if "value" in prior:
+                    memory[key]["previous"] = prior
             elif value and (not verified_channel_only or value in source):
                 literal = [item["quote"] for item in data.get("interpreter", {}).get("anchors", [])
                            if item["field"] == key and item.get("source") == "this_response"]
@@ -525,6 +528,14 @@ def semantic_history(session, *, since=None, verified_channel_only=False):
             if event and event.data.get("source_text"):
                 sources[event.pk] = {"event_id": event.pk, "question_id": question_id,
                                      "text": event.data["source_text"]}
+    # Include recent spontaneous observations even if the containing reply
+    # did not complete its stage. This lets their quotes be validated later.
+    observed = eligible.filter(kind__in=("response", "response_evaluated"),
+                               data__interpreter__observations__isnull=False)
+    for event in observed.order_by("-pk")[:8]:
+        if event.data.get("source_text"):
+            sources[event.pk] = {"event_id": event.pk, "question_id": event.question_id,
+                                 "text": event.data["source_text"]}
     if session.current_question in {f"P{i}" for i in range(1, 9)}:
         events = session.events.filter(question_id=session.current_question)
         boundary = events.filter(kind__in=("response", "correction_requested")).order_by("-pk").first()
