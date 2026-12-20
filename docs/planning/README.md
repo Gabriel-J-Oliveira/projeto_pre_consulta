@@ -1132,3 +1132,15 @@ A autorização demonstrativa Groq é opcional, desligada por padrão, apenas pa
 operador staff configurado em homologação. O registro de aprovação/revogação é
 append-only, escopado por paciente, clínica e instância, e separado do gate
 individual da entrevista. Nenhuma tela de recepção recebe conteúdo clínico.
+
+
+### Memória semântica da entrevista
+
+O worker monta uma projeção dos eventos da sessão com campos ausentes,
+informados, negados, incertos, desconhecidos, recusados ou em conflito.
+No provedor externo, a projeção usa somente eventos com identidade
+verificada dentro da autorização pela política ativa e omite identificadores
+internos. Achados de outras etapas são observações literais com origem no
+evento do relato. Os mesmos eventos preservam versões anteriores. E3 continua
+a confirmar cada etapa e E5 continua disponível como fallback. O roteiro e a
+decisão de encerramento permanecem sob controle do E3.

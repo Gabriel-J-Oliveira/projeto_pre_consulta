@@ -361,6 +361,46 @@ class SemanticInterviewTests(DemoActors, TestCase):
             "clarification": clarification, "provider": "fake", "model": "fake-model", "latency_ms": 1,
         }
 
+    def test_global_observations_preserve_source_and_follow_question_order(self):
+        self._start_at_p2()
+        values = {"onset": "Faz 3 dias", "evolution": "hoje piorou bastante a dor",
+                  "impact": "tenho dificuldade de ficar em pé", "history": "fiz cirurgia no joelho",
+                  "allergies": "não tive alergias neste ano"}
+        text = ", ".join(values.values())
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P2", source_text=text, semantic_result=self._candidate(text, values),
+        )
+        self.assertEqual(result.progress.question_id, "P3")
+        session = InterviewSession.objects.get(pk=self.current.session_id)
+        self.assertNotIn("P6", session.answers)
+        event = session.events.get(kind="response", question_id="P2")
+        memory = interview.semantic_memory(session)
+        self.assertEqual(memory["allergies"]["value"], values["allergies"])
+        self.assertEqual(memory["allergies"]["status"], "negated")
+        self.assertEqual(memory["allergies"]["source_event_id"], event.pk)
+        self.assertEqual(memory["history"]["value"], values["history"])
+        self.assertEqual(interview.semantic_memory(session, verified_channel_only=True)["impact"]["status"], "missing")
+        self.assertEqual(event.data["fields"], {key: values[key] for key in ("onset", "evolution")})
+
+    def test_cross_stage_contradiction_and_explicit_correction(self):
+        memory = {"onset": {"status": "missing"}}
+        first = {"status": "known", "value": "há cinco dias", "source_event_id": 1}
+        second = {"status": "known", "value": "há três dias", "source_event_id": 2}
+        interview._merge_observation(memory, "onset", first)
+        interview._merge_observation(memory, "onset", second)
+        self.assertEqual(memory["onset"]["status"], "contradictory")
+        self.assertEqual(memory["onset"]["source_event_id"], 1)
+        self.assertEqual(memory["onset"]["alternative"], second)
+        interview._merge_observation(memory, "onset", {**second, "correction": True})
+        self.assertEqual(memory["onset"]["source_event_id"], 2)
+        self.assertEqual(memory["onset"]["status"], "known")
+        for text, status in (
+            ("Não tem", "negated"), ("Não sei se tenho alergias", "unknown"),
+            ("Acho que pode ser alergia", "uncertain"), ("Prefiro não informar", "declined"),
+        ):
+            self.assertEqual(interview._observation_status(text), status)
+
     def test_natural_p2_answer_resolves_both_requirements_without_repeating_question(self):
         self._start_at_p2()
         text = "Ha 3 dias, era uma dor fraca e agora estou muita dificuldade de engolir."

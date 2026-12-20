@@ -219,8 +219,10 @@ class OpenAICompatibleProvider(ChatProvider):
             raise InterpretationError("unsupported_reasoning_effort")
         self.response_format = response_format
         self.reasoning_effort = reasoning_effort
+        self.last_metrics = {}
 
     def complete(self, *, system: str, user: dict, schema: dict) -> tuple[str, str]:
+        self.last_metrics = {}
         if self.response_format == "json_schema":
             response_format = {"type": "json_schema", "json_schema": {
                 "name": "answer_interpretation", "strict": True, "schema": schema,
@@ -261,6 +263,10 @@ class OpenAICompatibleProvider(ChatProvider):
             content = message["content"]
             if not isinstance(content, str):
                 raise InterpretationError("provider_envelope_invalid_shape")
+            usage = result.get("usage")
+            if isinstance(usage, dict):
+                self.last_metrics = {name: usage[name] for name in ("prompt_tokens", "completion_tokens")
+                                     if type(usage.get(name)) is int}
             return content, self.model
         except InterpretationError:
             raise
@@ -421,7 +427,7 @@ def contextual_negative(key, answer):
         return False
     normalized = unicodedata.normalize("NFKD", _normalize_prompt(answer))
     words = "".join(char for char in normalized if not unicodedata.combining(char))
-    return bool(re.fullmatch(rf"(?:(?:nao|n)(?: (?:{verbs}))?|nenhum(?:a)?)", words))
+    return bool(re.fullmatch(rf"(?:(?:nao|n)(?: (?:{verbs}))?|nenhum(?:a)?|nao tem)", words))
 
 
 def validate_anchored_fields(fields, evidence, turn_sources, *, previous_fields=None):
@@ -454,8 +460,18 @@ def validate_anchored_fields(fields, evidence, turn_sources, *, previous_fields=
     return True
 
 
+def validate_spontaneous_fields(fields, evidence, current_fields, answer):
+    """Context-dependent confirmations and historical quotes cannot fill another stage."""
+    for key in fields.keys() - set(current_fields):
+        value = fields[key]
+        if (evidence[key] != [{"turn": "current", "quote": value}]
+                or len(_fact_tokens(value)) < 3 or value not in answer
+                or contextual_negative(key, value)):
+            raise ValueError("invalid_spontaneous_evidence")
+
+
 def interpret_answer(question: dict, answer: str, *, previous_fields=None, previous_prompts=(),
-                     previous_answers=(), provider=None):
+                     previous_answers=(), provider=None, field_catalog=None, memory=None):
     """Return a constrained proposal or raise; callers must use deterministic fallback.
 
     Only the current answer and a bounded transcript from this interview leave
@@ -467,7 +483,8 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
     provider = provider if provider is not None else _configured_provider()
     if provider is None:
         return None
-    fields = question["allowed_fields"]
+    current_fields = set(question["allowed_fields"])
+    fields = list(field_catalog) if field_catalog is not None else question["allowed_fields"]
     previous_answers = list(previous_answers)[-8:]
     turns = []
     for item in previous_answers:
@@ -493,9 +510,22 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
             "previous_answers": [{"turn": f"prior_{index + 1}", **item}
                                  for index, item in enumerate(turns)],
             "answer": answer}
+    system = _SYSTEM
+    if field_catalog is not None:
+        user["field_catalog"] = field_catalog
+        user["session_memory"] = memory or {}
+        system += (
+            "\nExtraia também informações explícitas de outros campos do catálogo, sem repetir a memória. "
+            "Classificação e esclarecimento se referem somente à pergunta ativa. "
+            "Para todos os campos clínicos, copie em value e quote o mesmo trecho, sem paráfrase. "
+            "Para outras etapas use exclusivamente a fala atual. Copie "
+            "o trecho completo, incluindo negação, incerteza, tempo, intensidade e frequência. "
+            "Uma resposta curta depende da pergunta ativa e não responde a outros campos. "
+            "Use additional_information fora de P8 somente para complemento explicitamente identificado."
+        )
     started = monotonic()
     guidance = _CONTEXT_INSTRUCTIONS.get(question["question_id"])
-    content, model = provider.complete(system=f"{_SYSTEM}\n{guidance}" if guidance else _SYSTEM, user=user, schema=schema)
+    content, model = provider.complete(system=f"{system}\n{guidance}" if guidance else system, user=user, schema=schema)
     latency = round((monotonic() - started) * 1000)
     try:
         result = _strict_json(content)
@@ -538,6 +568,8 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
                     and evidence_by_field[key] == [{"turn": "current", "quote": answer.strip()}]):
                 extracted[key] = answer.strip()
         validate_anchored_fields(extracted, evidence_by_field, turn_sources, previous_fields=previous_fields)
+        if field_catalog is not None:
+            validate_spontaneous_fields(extracted, evidence_by_field, current_fields, answer)
         clarification = result["clarification"]
         if clarification is not None:
             normalized_previous = {_normalize_prompt(item) for item in previous_prompts}
@@ -552,15 +584,16 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
         required = set(question["required_fields"])
         # Evidence from a prior response in the same step is part of coverage;
         # the model must not be asked to repeat facts already accepted by E3.
-        covered = set(extracted) | set((previous_fields or {}).keys())
+        covered = (set(extracted) & current_fields) | set((previous_fields or {}).keys())
         # A model label never controls advancement: validated literal field coverage does.
         if classification == "sufficient" and not required <= covered:
-            classification = "partial" if extracted or previous_fields else "ambiguous"
+            classification = "partial" if (set(extracted) & current_fields) or previous_fields else "ambiguous"
         elif classification == "partial" and required <= covered:
             classification = "sufficient"
         if classification in {"ambiguous", "contradictory", "off_topic"}:
-            extracted = {}
-            evidence_by_field = {}
+            extracted = {key: value for key, value in extracted.items()
+                         if key not in current_fields and classification != "off_topic"}
+            evidence_by_field = {key: evidence_by_field[key] for key in extracted}
         return Interpretation(classification=classification, fields=extracted, evidence=evidence_by_field,
                               clarification=clarification, provider=provider.name,
                               model=model[:120], latency_ms=latency)
@@ -570,7 +603,7 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
                          "conflicting_extraction", "invalid_clarification",
                          "unsafe_clarification", "invalid_json", "invalid_shape", "invalid_classification",
                          "invalid_extracted", "field_not_allowed", "invalid_normalized_value",
-                         "invalid_evidence_shape"}:
+                         "invalid_evidence_shape", "invalid_spontaneous_evidence"}:
             raise InterpretationError(safe_code) from None
         if isinstance(error, json.JSONDecodeError) or "json" in safe_code.casefold():
             raise InterpretationError("invalid_json") from None

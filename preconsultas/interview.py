@@ -443,6 +443,70 @@ def _partial_evidence(session):
     ).order_by("-pk").first()
 
 
+def semantic_catalog(session):
+    """Clinical fields from the session's versioned script. P7 is a channel action."""
+    return {key: definition["question_id"] for definition in session.script["questions"]
+            if definition["question_id"] in {"P1", "P2", "P3", "P4", "P5", "P6", "P8"}
+            for key in definition["allowed_fields"]}
+
+
+def _observation_status(value):
+    words = _command(value).strip(" .!?,;:")
+    if re.search(r"\b(?:prefiro não|não quero) (?:responder|informar|dizer)\b", words):
+        return "declined"
+    if re.search(r"\b(?:não sei|não lembro|não me lembro)\b", words):
+        return "unknown"
+    if re.search(r"\b(?:talvez|acho|não tenho certeza|possivelmente)\b", words):
+        return "uncertain"
+    if re.match(r"^(?:não|n|nenhum[a]?|sem)\b", words):
+        return "negated"
+    return "known"
+
+
+def semantic_memory(session, *, since=None, verified_channel_only=False):
+    """Project memory from session-local evidence without rewriting E3 answers."""
+    catalog = semantic_catalog(session)
+    memory = {key: {"status": "missing"} for key in catalog}
+    events = session.events.filter(kind__in=("response", "response_evaluated"))
+    if since is not None:
+        events = events.filter(recorded_at__gte=since)
+    if verified_channel_only:
+        events = events.filter(channel_incoming__external_ai_identity_verified=True)
+    for event in events.order_by("pk"):
+        data = event.data
+        for key, observation in data.get("interpreter", {}).get("observations", {}).items():
+            if key in memory:
+                _merge_observation(memory, key, {**observation, "source_event_id": event.pk})
+        if event.kind != "response":
+            continue
+        for key, question_id in catalog.items():
+            if question_id != event.question_id:
+                continue
+            value = data.get("fields", {}).get(key)
+            source = data.get("source_text") or ""
+            outcome = data.get("outcome")
+            if outcome in {"unknown", "declined"} and key in session.script["questions"][int(question_id[1:])]["required_fields"]:
+                memory[key] = {"status": outcome, "source_event_id": event.pk}
+            elif value and (not verified_channel_only or value in source):
+                literal = [item["quote"] for item in data.get("interpreter", {}).get("anchors", [])
+                           if item["field"] == key and item.get("source") == "this_response"]
+                if literal:
+                    value = " … ".join(literal)
+                corrected = _command(source).startswith("corrigindo:")
+                _merge_observation(memory, key, {"status": _observation_status(value), "value": value,
+                                                "source_event_id": event.pk, "correction": corrected})
+    return memory
+
+
+def _merge_observation(memory, key, observation):
+    prior = memory[key]
+    if observation.get("correction") or "value" not in prior:
+        memory[key] = observation
+    elif not conversational_ai.same_normalized_value(prior["value"], observation["value"]):
+        memory[key] = {**prior, "status": "contradictory", "alternative": observation}
+
+
+
 def semantic_history(session, *, since=None, verified_channel_only=False):
     """Return bounded accepted answers plus current-step attempts for evidence anchoring."""
     sources = {}
@@ -568,6 +632,8 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
     if semantic_result is not None:
         try:
             fields = semantic_result["fields"]
+            allowed = set(definition["allowed_fields"])
+            catalog = semantic_catalog(session)
             classification = semantic_result["classification"]
             if (set(semantic_result) != {"session_id", "revision", "question_id", "answer_digest", "classification",
                                         "fields", "evidence", "clarification", "provider", "model", "latency_ms"}
@@ -575,7 +641,7 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                     or semantic_result["question_id"] != question_id
                     or semantic_result["answer_digest"] != hashlib.sha256(source_text.encode("utf-8")).hexdigest()
                     or classification not in {"sufficient", "partial", "ambiguous", "contradictory", "off_topic"}
-                    or type(fields) is not dict or set(fields) - set(definition["allowed_fields"])
+                    or type(fields) is not dict or set(fields) - (allowed | catalog.keys())
                     or type(semantic_result["latency_ms"]) is not int or not 0 <= semantic_result["latency_ms"] <= 20000
                     or any(not isinstance(semantic_result[name], str) or not semantic_result[name]
                            or len(semantic_result[name]) > 120
@@ -585,6 +651,17 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                 raise ValueError("invalid semantic proposal")
             conversational_ai.validate_anchored_fields(fields, semantic_result["evidence"], turn_sources,
                                                        previous_fields=previous)
+            conversational_ai.validate_spontaneous_fields(fields, semantic_result["evidence"], allowed, source_text)
+            # A cross-stage observation is evidence for later interpretation,
+            # never a completed answer or a request to change question order.
+            observations = {
+                key: {"value": value, "status": _observation_status(value),
+                      "correction": command.startswith("corrigindo:")}
+                for key, value in fields.items() if key not in allowed
+            } if classification != "off_topic" else {}
+            fields = {key: value for key, value in fields.items()
+                      if key in allowed and (_observation_status(value) not in {"unknown", "declined"}
+                                             or question_id == "P8" and _observation_status(value) == "declined")}
             conflicts = {key for key, value in fields.items()
                          if key in previous and not conversational_ai.same_normalized_value(previous[key], value)}
             explicit_correction = (
@@ -596,6 +673,9 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
             if (conflicts and not explicit_correction) or classification == "contradictory":
                 result = type(result)("contradictory", clarification=
                                       "Essa informação parece diferente do que você já informou. Qual resposta devo considerar?")
+            elif classification == "ambiguous" and not fields and observations:
+                # Keep E5's current-stage evaluation alongside the new evidence.
+                pass
             elif classification == "off_topic":
                 result = type(result)("off_topic", clarification=semantic_result.get("clarification") or definition["prompt"])
             else:
@@ -628,6 +708,8 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
             interpreter = {"provider": semantic_result["provider"], "model": semantic_result["model"],
                            "latency_ms": semantic_result["latency_ms"],
                            "evidence_contract": "anchored_quote_v1", "anchors": anchor_records}
+            if observations:
+                interpreter["observations"] = observations
         except (KeyError, TypeError, ValueError):
             # A malformed or stale model proposal never changes the deterministic E5 result.
             interpreter = {"provider": "rejected", "evidence": "fallback_e5"}
