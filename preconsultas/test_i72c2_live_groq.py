@@ -230,11 +230,16 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                               "has_references": bool(value.get("references"))}
                         for key, value in session.answers.items()
                     }
+                    safe_inbox = [{
+                        "state": reply.state, "semantic_attempts": reply.semantic_attempts,
+                        "retry_scheduled": reply.semantic_retry_at is not None,
+                        "retry_due": bool(reply.semantic_retry_at and reply.semantic_retry_at <= timezone.now()),
+                    } for reply in PilotWhatsAppIncoming.objects.filter(invite_id=invite_id).order_by("-pk")[:5]]
                     self.fail(
                         f"synthetic interview {index + 1} did not complete through P9; "
                         f"sanitized state={{'session_state': {session.state!r}, "
                         f"'question': {session.current_question!r}, 'answers': {safe_answers!r}, "
-                        f"'recent_events': {safe_events!r}, 'metrics': {metrics!r}}}"
+                        f"'recent_events': {safe_events!r}, 'inbox': {safe_inbox!r}, 'metrics': {metrics!r}}}"
                     )
                 session.refresh_from_db()
                 if any(not session.answers.get(f"P{number}", {}).get("references")
