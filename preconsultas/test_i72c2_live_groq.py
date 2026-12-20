@@ -69,7 +69,7 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
             "PRECONSULTA_AI_DEMO_POLICY_OPERATOR": self.admin_user.get_username(),
             "PRECONSULTA_AI_DEMO_APPROVED_CONTACTS": ",".join(approvals),
             "PRECONSULTA_AI_BASE_URL": "https://api.groq.com/openai/v1",
-            "PRECONSULTA_AI_MODEL": os.getenv("PRECONSULTA_AI_MODEL", "qwen/qwen3.8-27b"),
+            "PRECONSULTA_AI_MODEL": os.getenv("PRECONSULTA_AI_MODEL", "").strip() or "qwen/qwen3.8-27b",
             "PRECONSULTA_AI_API_KEY": api_key,
         }
         profiles = [
