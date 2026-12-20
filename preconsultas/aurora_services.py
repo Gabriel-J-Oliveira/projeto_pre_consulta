@@ -448,6 +448,25 @@ def save_appointment(*, actor, clinics, payload):
             consultation.duration_minutes != duration,
             consultation.appointment_type != appointment_type,
         ])
+        if changed and consultation.interviews.exists():
+            if (consultation.doctor_id != doctor.pk or consultation.clinic_id != clinic.pk
+                    or consultation.patient_id != patient.pk):
+                raise ReceptionInputError(
+                    "Não é possível transferir uma consulta com histórico de pré-consulta. "
+                    "Cancele e crie um novo agendamento."
+                )
+            from . import whatsapp
+            try:
+                whatsapp.cancel_consultation_interviews(
+                    consultation.pk, actor=actor,
+                    reason="Pré-consulta encerrada porque o horário foi reagendado.",
+                )
+            except whatsapp.ChannelError as error:
+                if str(error) == "dispatch_in_progress":
+                    raise ReceptionInputError(
+                        "Há uma mensagem em processamento. Atualize o acompanhamento e tente reagendar novamente."
+                    ) from None
+                raise ReceptionInputError("Não foi possível encerrar a pré-consulta para reagendar.") from None
         consultation.patient, consultation.doctor, consultation.clinic = patient, doctor, clinic
         consultation.scheduled_for = scheduled_for
         consultation.duration_minutes = duration
@@ -534,19 +553,29 @@ def cancel_appointment(*, actor, clinics, appointment_id):
     consultation = appointment_queryset(clinics).select_for_update().filter(pk=appointment_id).first()
     if consultation is None:
         raise PermissionDenied
-    if consultation.appointment_status == Consultation.APPOINTMENT_CANCELLED:
-        return consultation
-    consultation.appointment_status = Consultation.APPOINTMENT_CANCELLED
-    consultation.save(update_fields=["appointment_status"])
-    OperationalEvent.objects.create(
-        consultation=consultation, event_key=f"appt-cancel-{uuid4().hex}",
-        kind=OperationalEvent.KIND_CREATED, occurred_at=timezone.now(),
-        detail="Agendamento cancelado pela recepção.", actor=actor, origin="reception",
-    )
-    _activity(patient=consultation.patient, consultation=consultation, clinic=consultation.clinic,
-              actor=actor, kind=ReceptionActivity.APPOINTMENT_CANCELLED,
-              data={"date": timezone.localtime(consultation.scheduled_for).date().isoformat(),
-                    "time": timezone.localtime(consultation.scheduled_for).strftime("%H:%M")})
+    from . import whatsapp
+    try:
+        whatsapp.cancel_consultation_interviews(
+            consultation.pk, actor=actor, reason="Pré-consulta encerrada pelo cancelamento do agendamento.",
+        )
+    except whatsapp.ChannelError as error:
+        if str(error) == "dispatch_in_progress":
+            raise ReceptionInputError(
+                "Há uma mensagem em processamento. Atualize o acompanhamento e tente cancelar novamente."
+            ) from None
+        raise ReceptionInputError("Não foi possível encerrar a pré-consulta deste agendamento.") from None
+    if consultation.appointment_status != Consultation.APPOINTMENT_CANCELLED:
+        consultation.appointment_status = Consultation.APPOINTMENT_CANCELLED
+        consultation.save(update_fields=["appointment_status"])
+        OperationalEvent.objects.create(
+            consultation=consultation, event_key=f"appt-cancel-{uuid4().hex}",
+            kind=OperationalEvent.KIND_CREATED, occurred_at=timezone.now(),
+            detail="Agendamento cancelado pela recepção.", actor=actor, origin="reception",
+        )
+        _activity(patient=consultation.patient, consultation=consultation, clinic=consultation.clinic,
+                  actor=actor, kind=ReceptionActivity.APPOINTMENT_CANCELLED,
+                  data={"date": timezone.localtime(consultation.scheduled_for).date().isoformat(),
+                        "time": timezone.localtime(consultation.scheduled_for).strftime("%H:%M")})
     return consultation
 
 

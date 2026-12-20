@@ -1042,7 +1042,7 @@
           if (
             a &&
             confirm(
-              "Cancelar este agendamento? A entrevista ativa, se houver, não será alterada.",
+              "Cancelar o agendamento e encerrar a pré-consulta ativa? Convites e mensagens pendentes serão cancelados; envios feitos ou incertos permanecerão no histórico.",
             )
           ) {
             await updateAction("cancel", id, {});

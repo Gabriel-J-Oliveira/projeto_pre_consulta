@@ -1583,3 +1583,26 @@ mesmos containers. Pós-deploy: `manage.py check` sem alertas,
 incerto segue sem retry e sem confirmação de entrega; a nova regra só reconhece
 resposta PN quando coincide com a prova exata de lookup já persistida no escopo
 do paciente/clínica/instância.
+### I7.2C.1 — ciclo de vida de agendamento e WhatsApp
+
+Antes de publicar esta alteração, aplique a migration `0032`, confira o estado
+com `showmigrations` e execute `check`/`makemigrations --check`. Ela adiciona a
+opção `expired` ao estado da quarentena e não reescreve eventos existentes. Faça
+backup PostgreSQL conforme o procedimento operacional antes da migração.
+Publique uma imagem versionada e recrie somente `web` e `worker` (`--no-deps`);
+preserve Evolution, PostgreSQL, Redis, worker documental, pareamento, webhook e
+volumes.
+
+O cancelamento de uma consulta desativa convites, encerra entrevistas ativas
+pelo E3, grava a revogação do gate de IA, cancela mensagens ainda pendentes e
+mantém recibos enviados/incertos. Se existir envio externo em andamento, a
+transação não altera o agendamento: atualize o acompanhamento, aguarde a
+classificação do worker e repita o cancelamento. Novos convites para consultas
+canceladas são rejeitados; duas rotas ativas com a mesma identidade/instância
+são impedidas antes do despacho.
+
+Eventos autenticados sem rota única ficam cifrados em quarentena por até 24
+horas. O worker reavalia eventos marcados como rota ambígua depois que o conflito
+desaparece. Ao atingir o TTL, a limpeza zera `encrypted_payload` e marca eventos
+pendentes como `expired`, preservando a linha e os FKs de auditoria. Não apague
+eventos nem remova constraints para contornar a proteção de auditoria.

@@ -162,7 +162,9 @@ def recipient_route_is_unique(invite):
     others = PilotWhatsAppInvite.objects.filter(
         instance=invite.instance, active=True, state__in=("pending", "sending", "uncertain", "accepted"),
         session__state__in=("created", "awaiting_acceptance", "in_progress", "awaiting_confirmation", "paused"),
+        session__consultation__appointment_status=Consultation.APPOINTMENT_SCHEDULED,
     ).exclude(pk=invite.pk)
+    others = others.exclude(session__consultation__status=Consultation.STATUS_CANCELLED)
     for recipient in others.values_list("recipient", flat=True):
         try:
             if normalize_phone(recipient) == number:
@@ -271,6 +273,30 @@ def set_external_ai_session_gate(session_id, *, actor, enabled, reason,
     return PilotConversationalAISessionGateEvent.objects.create(
         session=session, enabled=enabled, operator=actor, reason=reason.strip(),
         fictitious_data_confirmed=bool(enabled and fictitious_data_confirmed),
+    )
+
+
+@transaction.atomic
+def revoke_external_ai_session_gate(session_id, *, actor, reason):
+    """Allow an authorized lifecycle operation to revoke a gate without staff privilege."""
+    user_model = get_user_model()
+    actor = user_model.objects.filter(pk=getattr(actor, "pk", None), is_active=True).first()
+    if actor is None or not isinstance(reason, str) or not 8 <= len(reason.strip()) <= 300:
+        raise PermissionDenied("ai_gate_revoke_not_authorized")
+    session = InterviewSession.objects.select_for_update().select_related("consultation").filter(
+        pk=session_id,
+    ).first()
+    if session is None:
+        raise PermissionDenied("ai_gate_revoke_not_authorized")
+    from .state_engine import authorized_roles
+    if not authorized_roles(actor, session.consultation):
+        raise PermissionDenied("ai_gate_revoke_not_authorized")
+    current = PilotConversationalAISessionGateEvent.objects.filter(session=session).order_by("-pk").first()
+    if current is None or not current.enabled:
+        return current
+    return PilotConversationalAISessionGateEvent.objects.create(
+        session=session, enabled=False, operator=actor, reason=reason.strip(),
+        fictitious_data_confirmed=False,
     )
 
 

@@ -8,10 +8,13 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from . import interview
 from .models import (
     Clinic, Consultation, Doctor, OperationalEvent, Patient, PatientClinic,
-    AuroraAppointmentSubmission, InterviewSession, PilotWhatsAppTestContactAuthorization,
-    PilotWhatsAppInvite, ReceptionActivity, ReceptionProfile, SourceItem,
+    AuroraAppointmentSubmission, InterviewEvent, InterviewSession,
+    PilotConversationalAISessionGateEvent, PilotWhatsAppOutbound,
+    PilotWhatsAppIncoming, PilotWhatsAppTestContactAuthorization, PilotWhatsAppInvite,
+    ReceptionActivity, ReceptionProfile, SourceItem,
 )
 
 
@@ -413,6 +416,112 @@ class AuroraReceptionApiTests(TestCase):
             consultation=self.consultation, origin="reception", kind=OperationalEvent.KIND_CREATED,
         )
         self.assertLessEqual(len(cancel_event.event_key), 50)
+
+    def test_appointment_cancel_ends_interview_revokes_gate_and_cancels_pending_outbox(self):
+        progress = interview.create_session(self.consultation.pk, actor=self.reception_user)
+        progress = interview.operate(
+            progress.session_id, actor=self.reception_user, expected_revision=progress.revision, action="invite",
+        )
+        invite = PilotWhatsAppInvite.objects.create(
+            session_id=progress.session_id, operator=self.reception_user, instance="aurora-cancel-test",
+            recipient=self.patient.phone, expected_revision=0, state="accepted", active=True,
+            started_at=timezone.now(), provider_message_id="FAKE-INVITE-RECEIPT",
+        )
+        outbound = PilotWhatsAppOutbound.objects.create(
+            invite=invite, idempotency_key="aurora-cancel-pending-outbound", revision=1,
+            question_id="P0", kind="question", text="Conteúdo fictício de teste.",
+        )
+        incoming = PilotWhatsAppIncoming.objects.create(
+            invite=invite, identity="aurora-pending-reply", event_version="aurora-pending-version",
+            normalized={"data": {"content": {"text": "CONFIRMO fictício"}}}, state="pending",
+        )
+        PilotConversationalAISessionGateEvent.objects.create(
+            session_id=progress.session_id, enabled=True, operator=self.admin_user,
+            reason="Autorização fictícia para teste de cancelamento.", fictitious_data_confirmed=True,
+        )
+
+        first = self.post_json("recepcao:aurora_appointment_cancel", {}, [self.consultation.pk])
+        self.assertEqual(first.status_code, 200, first.content)
+        session = InterviewSession.objects.get(pk=progress.session_id)
+        invite.refresh_from_db()
+        outbound.refresh_from_db()
+        incoming.refresh_from_db()
+        gate = PilotConversationalAISessionGateEvent.objects.filter(session=session).order_by("-pk").first()
+        self.assertEqual(session.state, "cancelled")
+        self.assertEqual((invite.active, invite.state, invite.provider_message_id),
+                         (False, "accepted", "FAKE-INVITE-RECEIPT"))
+        self.assertEqual((outbound.state, outbound.failure_code), ("cancelled", "session_cancelled"))
+        self.assertEqual(incoming.state, "stale")
+        self.assertFalse(gate.enabled)
+        self.assertEqual(gate.operator_id, self.reception_user.pk)
+        self.assertTrue(InterviewEvent.objects.filter(session=session, kind="cancel").exists())
+
+        event_count = InterviewEvent.objects.filter(session=session, kind="cancel").count()
+        second = self.post_json("recepcao:aurora_appointment_cancel", {}, [self.consultation.pk])
+        self.assertEqual(second.status_code, 200, second.content)
+        self.assertEqual(InterviewEvent.objects.filter(session=session, kind="cancel").count(), event_count)
+
+    def test_appointment_cancel_refuses_partial_change_during_provider_send(self):
+        progress = interview.create_session(self.consultation.pk, actor=self.reception_user)
+        invite = PilotWhatsAppInvite.objects.create(
+            session_id=progress.session_id, operator=self.reception_user, instance="aurora-cancel-test",
+            recipient=self.patient.phone, expected_revision=progress.revision, state="sending", active=True,
+            started_at=timezone.now(),
+        )
+        response = self.post_json("recepcao:aurora_appointment_cancel", {}, [self.consultation.pk])
+        self.assertEqual(response.status_code, 400, response.content)
+        self.consultation.refresh_from_db()
+        current = InterviewSession.objects.get(pk=progress.session_id)
+        invite.refresh_from_db()
+        self.assertEqual(self.consultation.appointment_status, Consultation.APPOINTMENT_SCHEDULED)
+        self.assertEqual(current.state, "created")
+        self.assertEqual((invite.state, invite.active), ("sending", True))
+
+    def test_cancel_before_acceptance_prevents_pending_invite_from_dispatching(self):
+        from . import whatsapp
+        from .whatsapp_evolution import EvolutionClient, EvolutionConfig
+        from unittest.mock import Mock
+
+        progress = interview.create_session(self.consultation.pk, actor=self.reception_user)
+        invite = PilotWhatsAppInvite.objects.create(
+            session_id=progress.session_id, operator=self.reception_user, instance="aurora-cancel-test",
+            recipient=self.patient.phone, expected_revision=progress.revision, state="pending", active=True,
+        )
+        self.post_json("recepcao:aurora_appointment_cancel", {}, [self.consultation.pk])
+        invite.refresh_from_db()
+        client = Mock(spec=EvolutionClient)
+        client.config = EvolutionConfig("aurora-cancel-test", "a" * 64, "b" * 64)
+        whatsapp.drain(client)
+        self.assertEqual((invite.state, invite.active), ("cancelled", False))
+        client.state.assert_not_called()
+        client.send_invite.assert_not_called()
+
+    def test_rebooking_after_invitation_cancels_old_session_without_auto_sending(self):
+        progress = interview.create_session(self.consultation.pk, actor=self.reception_user)
+        progress = interview.operate(
+            progress.session_id, actor=self.reception_user, expected_revision=progress.revision, action="invite",
+        )
+        invite = PilotWhatsAppInvite.objects.create(
+            session_id=progress.session_id, operator=self.reception_user, instance="aurora-cancel-test",
+            recipient=self.patient.phone, expected_revision=0,
+            state="accepted", active=True, started_at=timezone.now(),
+            provider_message_id="FAKE-REBOOK-RECEIPT",
+        )
+        new_date = (timezone.localdate() + timedelta(days=20)).isoformat()
+        response = self.post_json("recepcao:aurora_appointment_save", {
+            "id": self.consultation.pk, "patient_id": self.patient.pk, "clinic_id": self.clinic.pk,
+            "doctor_id": self.doctor.pk, "date": new_date, "time": "16:30", "duration_minutes": 45,
+        })
+        self.assertEqual(response.status_code, 201, response.content)
+        self.consultation.refresh_from_db()
+        session = InterviewSession.objects.get(pk=progress.session_id)
+        invite.refresh_from_db()
+        self.assertEqual(session.state, "cancelled")
+        self.assertEqual((invite.active, invite.state, invite.provider_message_id),
+                         (False, "accepted", "FAKE-REBOOK-RECEIPT"))
+        self.assertEqual(self.consultation.appointment_status, Consultation.APPOINTMENT_SCHEDULED)
+        self.assertEqual(self.consultation.scheduled_for.date().isoformat(), new_date)
+        self.assertEqual(PilotWhatsAppInvite.objects.filter(session__consultation=self.consultation).count(), 1)
 
     def test_operational_projection_never_exposes_clinical_content_or_raw_event_details(self):
         OperationalEvent.objects.create(

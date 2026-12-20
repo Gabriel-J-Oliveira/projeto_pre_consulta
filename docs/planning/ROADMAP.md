@@ -3051,3 +3051,42 @@ também descarta campos inválidos individualmente no contrato global.
 Nesse caso, 561 para 1.206 ms e 671/106 para 718/159 tokens de entrada/saída.
 Latências são amostras por chamada. O limite de taxa afeta a avaliação
 externa. O ambiente usa o mecanismo existente de release e dispensa migração.
+
+## I7.2C.1 — ciclo de vida de agendamentos, entrevistas e convites (em validação)
+
+Base de trabalho: PR #37 / `codex/i72c-adaptive-interview`, commit-base `5ef38d8`.
+Implementação isolada em `codex/i72c1-lifecycle`; sem push ou PR publicados
+neste registro.
+
+O cancelamento da recepção agora chama o encerramento E3 de todas as sessões da
+consulta na mesma transação: desativa convite, encerra sessão ativa, cancela
+outbound pendente, torna inbound pendente obsoleto e registra revogação do gate
+Groq sem apagar eventos. Mensagens enviadas/incertas permanecem no histórico.
+Envio externo em curso impede a transação inteira; a UI explica que se deve
+atualizar e tentar novamente depois da classificação do worker. Cancelamento
+repetido e regularização de sessão terminal são idempotentes. Reagendamento
+encerra a sessão anterior e não dispara convite automaticamente.
+
+Consultas canceladas são excluídas da seleção de convites e da fila de saída.
+Convites concorrentes para mesma instância/destinatário são serializados por
+advisory lock no PostgreSQL e um segundo fluxo ativo é rejeitado. Um webhook
+autenticado ainda ambíguo é preservado na quarentena existente e reavaliado pelo
+worker depois que a rota concorrente é removida; nenhuma associação é inferida
+por proximidade de telefone ou pelo texto do consentimento. A expiração agora
+apaga apenas o payload cifrado e preserva o registro referenciado pela auditoria,
+evitando `ProtectedError`; migration `0032_quarantine_payload_expiry` acrescenta
+o estado `expired` sem backfill de pacientes, consultas ou mensagens.
+
+Validação até aqui: `manage.py check`, drift de migrations e 83 testes focados
+(recepção e WhatsApp) passaram em SQLite temporário. A regressão ampla inicial
+(553 testes) encontrou duas expectativas desatualizadas diante da revogação
+append-only e do bloqueio de convite duplicado, além de uma regressão real na
+retenção de mensagem tardia após conclusão. As três foram corrigidas; a suíte
+completa precisa ser repetida. Testes PostgreSQL/Redis e CI ainda não executados.
+Sem deployment até obter regressão e CI aprovadas; pendente regularizar os dados
+operacionais #28/#29 e consultar a Evolution em modo somente leitura para
+determinar se o CONFIRMO original ainda existe com associação comprovável.
+
+Conceito atualizado em `docs/state-engine.md`; operação em `docs/deploy.md`;
+esta seção registra o progresso. Próximo passo: regressão integral, CI PostgreSQL
+17/Redis e, se aprovada, atualização controlada apenas de web/worker com backup.

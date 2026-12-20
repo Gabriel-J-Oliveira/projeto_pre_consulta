@@ -976,7 +976,7 @@ class PilotWhatsAppIdentityBinding(models.Model):
 
 class PilotWhatsAppQuarantinedEvent(models.Model):
     """Encrypted, short-lived authenticated inbound event awaiting identity proof."""
-    STATE_CHOICES = [("pending", "Pendente"), ("reprocessed", "Reprocessado")]
+    STATE_CHOICES = [("pending", "Pendente"), ("reprocessed", "Reprocessado"), ("expired", "Expirado")]
 
     event_digest = models.CharField(max_length=64, unique=True)
     instance = models.CharField(max_length=64)

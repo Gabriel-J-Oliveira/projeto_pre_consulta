@@ -12,12 +12,13 @@ from django.core.management import call_command
 from django.test import Client, TestCase
 from django.utils import timezone
 
-from . import interview, whatsapp
+from . import aurora_services, interview, whatsapp
 from .models import (Consultation, InterviewEvent, InterviewSession, PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming,
-                     PilotWhatsAppInvite, PilotWhatsAppQuarantinedEvent, PilotWhatsAppOutbound)
+                     PilotWhatsAppIdentityProof, PilotWhatsAppInvite, PilotWhatsAppQuarantinedEvent,
+                     PilotWhatsAppOutbound)
 from .test_interview import DemoActors
 from .whatsapp_evolution import EvolutionClient, EvolutionConfig, SendReceipt, TransportError
-from .whatsapp_identity import event_digest, identities_from_key, identity_digest
+from .whatsapp_identity import encrypt_payload, event_digest, identities_from_key, identity_digest
 
 CONFIG = EvolutionConfig("preconsulta-piloto-e4", "a" * 64, "b" * 64)
 RECIPIENT = "5511999000101"
@@ -156,15 +157,18 @@ class PilotWhatsAppTests(DemoActors, TestCase):
             status=Consultation.STATUS_NOT_STARTED,
         )
         second_session = interview.create_session(second_case.pk, actor=self.reception_user)
-        second_invite_id = whatsapp.queue_invite(
-            second_session.session_id, actor=self.doctor_user, expected_revision=second_session.revision,
-            recipient=RECIPIENT, config=CONFIG,
+        # Model an overlapping legacy route that predates the consistency guard.
+        # New routes for the same WhatsApp identity are rejected at queue time.
+        second_invite = PilotWhatsAppInvite.objects.create(
+            session_id=second_session.session_id, operator=self.doctor_user, instance=CONFIG.instance,
+            recipient=RECIPIENT, expected_revision=second_session.revision,
+            state="pending", started_at=timezone.now(),
         )
         self.fake.send_invite.side_effect = TransportError("provider_unavailable")
         whatsapp.drain(self.fake)
         # Model a pre-existing overlapping invite from before provider lookup
         # prevented a second patient from reusing this WhatsApp identity.
-        PilotWhatsAppInvite.objects.filter(pk=second_invite_id).update(state="uncertain", active=True)
+        PilotWhatsAppInvite.objects.filter(pk=second_invite.pk).update(state="uncertain", active=True)
         payload = self.event(id="IN-AMBIGUOUS-CONFIRMO")
         payload["data"]["message"] = {"conversation": "CONFIRMO"}
         response = self.post(payload)
@@ -172,7 +176,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
         self.assertEqual(self.snapshot()["state"], "created")
         self.assertEqual(InterviewSession.objects.get(pk=second_session.session_id).state, "created")
-        self.assertEqual(PilotWhatsAppInvite.objects.get(pk=second_invite_id).state, "uncertain")
+        self.assertEqual(PilotWhatsAppInvite.objects.get(pk=second_invite.pk).state, "uncertain")
 
     def test_plain_recuso_declines_uncertain_p0_without_enqueuing_question(self):
         self.fake.send_invite.side_effect = TransportError("provider_unavailable")
@@ -735,21 +739,78 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         self.assertEqual(whatsapp.receive_webhook(json.dumps(payload).encode(), CONFIG), "ignored")
         self.assertFalse(PilotWhatsAppIncoming.objects.filter(identity="IN-STALE-BEFORE-NEW-INVITE").exists())
 
-    def test_ambiguous_untagged_reply_is_not_assigned_to_either_active_session(self):
+    def test_new_invite_for_same_active_recipient_is_rejected_before_dispatch(self):
         self._accept_for_routing_test(self.invite_id, self.current.session_id)
         second_case = Consultation.objects.create(
             slug="demo-mesmo-paciente-consulta-paralela", clinic=self.clinic, doctor=self.doctor,
             patient=self.case.patient, scheduled_for=timezone.now(), status=Consultation.STATUS_NOT_STARTED,
         )
-        second_session_id, second_invite_id = whatsapp.start_from_consultation(
-            second_case.pk, actor=self.reception_user, recipient=RECIPIENT,
-            config=CONFIG, send_authorized=True,
+        with self.assertRaisesRegex(whatsapp.ChannelError, "active_interview_conflict"):
+            whatsapp.start_from_consultation(
+                second_case.pk, actor=self.reception_user, recipient=RECIPIENT,
+                config=CONFIG, send_authorized=True,
+            )
+        self.assertFalse(InterviewSession.objects.filter(consultation=second_case).exists())
+        self.assertEqual(PilotWhatsAppInvite.objects.count(), 1)
+
+    def test_ambiguous_confirm_is_quarantined_then_applied_after_other_appointment_cancel(self):
+        whatsapp.drain(self.fake)
+        first = self.invite()
+        self.assertEqual(first.state, "accepted")
+        second_case = Consultation.objects.create(
+            slug="demo-mesmo-paciente-legado-paralelo", clinic=self.clinic, doctor=self.doctor,
+            patient=self.case.patient, scheduled_for=timezone.now() + timedelta(days=1),
+            status=Consultation.STATUS_NOT_STARTED,
         )
-        self._accept_for_routing_test(second_invite_id, second_session_id)
-        payload = self.event(id="IN-AMBIGUOUS-UNTAGGED")
-        payload["data"]["message"] = {"conversation": "Resposta livre fictícia sem código."}
-        self.assertEqual(whatsapp.receive_webhook(json.dumps(payload).encode(), CONFIG), "ignored")
+        second_progress = interview.create_session(second_case.pk, actor=self.reception_user)
+        second_invite = PilotWhatsAppInvite.objects.create(
+            session_id=second_progress.session_id, operator=self.reception_user, instance=CONFIG.instance,
+            recipient=RECIPIENT, expected_revision=second_progress.revision,
+            state="pending", started_at=timezone.now(),
+        )
+        event = self.event(id="IN-AMBIGUOUS-CONFIRMO")
+        event["data"]["message"] = {"conversation": "CONFIRMO"}
+        result = whatsapp.receive_webhook(json.dumps(event).encode(), CONFIG)
+        self.assertEqual(result, "quarantined")
+        quarantine = PilotWhatsAppQuarantinedEvent.objects.get()
+        self.assertEqual(quarantine.provenance, "ambiguous_active_recipient")
         self.assertFalse(PilotWhatsAppIncoming.objects.exists())
+
+        aurora_services.cancel_appointment(
+            actor=self.reception_user, clinics=[self.clinic], appointment_id=second_case.pk,
+        )
+        second_invite.refresh_from_db()
+        self.assertEqual((second_invite.active, second_invite.state), (False, "cancelled"))
+        whatsapp.drain(self.fake)
+
+        quarantine.refresh_from_db()
+        incoming = PilotWhatsAppIncoming.objects.get(correlation_digest=quarantine.event_digest)
+        incoming.refresh_from_db()
+        first_session = InterviewSession.objects.get(pk=first.session_id)
+        self.assertEqual((quarantine.state, incoming.state), ("reprocessed", "applied"))
+        self.assertEqual((first_session.state, first_session.current_question), ("in_progress", "P1"))
+        self.assertEqual(first.outbound_messages.filter(question_id="P1", state="accepted").count(), 1)
+
+    def test_quarantine_expiry_erases_payload_and_preserves_protected_audit_metadata(self):
+        now = timezone.now()
+        event = PilotWhatsAppQuarantinedEvent.objects.create(
+            event_digest="f" * 64, instance=CONFIG.instance, encrypted_payload=encrypt_payload(
+                {"text": "CONFIRMO DADO FICTÍCIO"},
+            ), expires_at=now - timedelta(seconds=1), received_at=now - timedelta(hours=25),
+        )
+        proof = PilotWhatsAppIdentityProof.objects.create(
+            event=event, instance=CONFIG.instance, clinic=self.clinic, patient=self.case.patient,
+            identity_digest="a" * 64, challenge_digest="b" * 64,
+            requested_by=self.reception_user, expires_at=now + timedelta(hours=1),
+        )
+        self.assertEqual(whatsapp.expire_quarantined_events(), 1)
+        event.refresh_from_db()
+        proof.refresh_from_db()
+        self.assertEqual(event.state, "expired")
+        self.assertEqual(event.encrypted_payload, "")
+        self.assertEqual((event.event_digest, event.instance, event.received_at),
+                         ("f" * 64, CONFIG.instance, now - timedelta(hours=25)))
+        self.assertEqual(proof.event_id, event.pk)
 
     def test_duplicate_queue_request_never_creates_a_replacement(self):
         duplicate_id = whatsapp.queue_invite(

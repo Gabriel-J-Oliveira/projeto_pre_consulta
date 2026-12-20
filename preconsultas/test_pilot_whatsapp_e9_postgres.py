@@ -13,7 +13,7 @@ from django.test import Client, TransactionTestCase, skipUnlessDBFeature
 from django.utils import timezone
 
 from . import interview, whatsapp
-from .models import (InterviewEvent, InterviewSession, PilotWhatsAppDeliveryAttempt,
+from .models import (Consultation, InterviewEvent, InterviewSession, PilotWhatsAppDeliveryAttempt,
                      PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOutbound, PilotWhatsAppQuarantinedEvent)
 from .test_interview import DemoActors
@@ -24,6 +24,35 @@ from .whatsapp_identity import event_digest, identity_digest, identities_from_ke
 
 class WhatsAppE9PostgresConcurrencyTests(DemoActors, TransactionTestCase):
     reset_sequences = True
+
+    @skipUnlessDBFeature("has_select_for_update")
+    def test_concurrent_invites_for_one_recipient_serialize_to_one_route(self):
+        self.case.patient.phone = RECIPIENT
+        self.case.patient.save(update_fields=["phone"])
+        cases = [Consultation.objects.create(
+            slug=f"demo-route-race-{index}", clinic=self.clinic, doctor=self.doctor,
+            patient=self.case.patient, scheduled_for=timezone.now() + timedelta(days=index + 2),
+            status=Consultation.STATUS_NOT_STARTED,
+        ) for index in range(2)]
+        barrier = Barrier(2)
+
+        def start(case_id):
+            close_old_connections()
+            try:
+                barrier.wait(timeout=5)
+                return whatsapp.start_from_consultation(
+                    case_id, actor=self.reception_user, recipient=RECIPIENT,
+                    config=CONFIG, send_authorized=True,
+                )
+            except whatsapp.ChannelError as error:
+                return str(error)
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(start, [case.pk for case in cases]))
+        self.assertEqual(sum(isinstance(item, tuple) for item in outcomes), 1, outcomes)
+        self.assertEqual(PilotWhatsAppInvite.objects.filter(instance=CONFIG.instance, active=True).count(), 1)
 
     @skipUnlessDBFeature("has_select_for_update")
     def test_cancellation_during_external_send_refuses_then_preserves_final_receipt(self):
