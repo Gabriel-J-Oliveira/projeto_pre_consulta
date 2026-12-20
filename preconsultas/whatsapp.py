@@ -1238,6 +1238,11 @@ def _semantic_reply_candidate(reply_id):
             "presentation_outbound_id": prompt.pk if recover_presentation else None,
         }
     except conversational_ai.InterpretationError as error:
+        if error.code == "provider_rate_limited" and reply.semantic_attempts == 0:
+            retry_after = max(3, error.retry_after or 30)
+            logger.warning("pilot_wa stage=semantic_interpretation outcome=deferred reason=provider_rate_limited "
+                           "retry_after_s=%s", retry_after)
+            return {"_provider_rate_limit_retry_seconds": retry_after}
         logger.warning("pilot_wa stage=semantic_interpretation outcome=fallback reason=%s", str(error))
     except (KeyError, TypeError, ValueError):
         logger.warning("pilot_wa stage=semantic_interpretation outcome=fallback reason=invalid_context")
@@ -1248,6 +1253,17 @@ def _semantic_reply_candidate(reply_id):
 
 def apply_reply(reply_id):
     candidate = _semantic_reply_candidate(reply_id)
+    if isinstance(candidate, dict) and "_provider_rate_limit_retry_seconds" in candidate:
+        delay = candidate["_provider_rate_limit_retry_seconds"]
+        updated = PilotWhatsAppIncoming.objects.filter(
+            pk=reply_id, state="pending", semantic_attempts=0,
+        ).update(semantic_attempts=1, semantic_retry_at=timezone.now() + timedelta(seconds=delay))
+        if updated:
+            return None
+        current = PilotWhatsAppIncoming.objects.filter(pk=reply_id, state="pending").first()
+        if current is None or current.semantic_retry_at is None or current.semantic_retry_at > timezone.now():
+            return None
+        candidate = None
     return _apply_reply_locked(reply_id, candidate)
 
 
@@ -1700,7 +1716,9 @@ def drain(client=None):
     reprocess_routable_quarantined_events(client.config)
     pending = PilotWhatsAppIncoming.objects.filter(
         invite__instance=instance, invite__state__in=("accepted", "uncertain", "pending"), state="pending",
-    ).order_by("occurred_at", "pk").values_list("pk", flat=True)
+    ).filter(Q(semantic_retry_at__isnull=True) | Q(semantic_retry_at__lte=timezone.now())).order_by(
+        "occurred_at", "pk",
+    ).values_list("pk", flat=True)
     for reply_id in list(pending[:30]):
         apply_reply(reply_id)
     PilotWhatsAppOutbound.objects.filter(

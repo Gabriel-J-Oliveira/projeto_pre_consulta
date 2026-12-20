@@ -361,6 +361,49 @@ class SemanticInterviewTests(DemoActors, TestCase):
             "clarification": clarification, "provider": "fake", "model": "fake-model", "latency_ms": 1,
         }
 
+    def test_valid_global_semantics_supersede_conservative_e5_ambiguity_at_p1(self):
+        self.operate("invite")
+        self.respond("Aceito!")
+        self.operate("present")
+        text = ("Em um exemplo fictício, uma dor no joelho direito começou há cinco dias, ontem piorou bastante "
+                "e tenho dificuldade para subir degraus. Tenho pressão alta e uso o remédio fictício Alfa "
+                "diariamente. Não tenho alergias conhecidas.")
+        fields = {
+            "reason": "uma dor no joelho direito", "onset": "começou há cinco dias",
+            "evolution": "ontem piorou bastante", "impact": "tenho dificuldade para subir degraus",
+            "history": "Tenho pressão alta", "medication_use": "uso o remédio fictício Alfa diariamente",
+            "medication_name": "Alfa", "allergies": "Não tenho alergias conhecidas",
+        }
+        evidence = {key: [{"turn": "current", "quote": value}] for key, value in fields.items()}
+        proposal = {
+            "session_id": self.current.session_id, "revision": self.current.revision,
+            "question_id": "P1", "answer_digest": hashlib.sha256(text.encode()).hexdigest(),
+            "classification": "sufficient", "fields": fields, "evidence": evidence,
+            "clarification": None, "provider": "fake", "model": "synthetic-regression", "latency_ms": 1,
+        }
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P1", source_text=text, semantic_result=proposal,
+        )
+        self.assertEqual(result.classification, "sufficient", msg={
+            "progress": result.progress.state, "question": result.progress.question_id,
+            "events": list(InterviewEvent.objects.filter(session_id=self.current.session_id)
+                           .values_list("kind", "data")),
+        })
+        session = InterviewSession.objects.get(pk=self.current.session_id)
+        response = session.events.get(kind="response", question_id="P1")
+        self.assertEqual(response.data["fields"]["reason"], fields["reason"])
+        self.assertEqual(response.data["source_text"], text)
+        self.assertEqual(response.data["interpreter"]["provider"], "fake")
+        memory = interview.semantic_memory(session)
+        for key, value in fields.items():
+            if key == "medication_name":
+                self.assertEqual(memory[key]["status"], "missing")
+                continue
+            self.assertEqual(memory[key]["value"], value, key)
+            self.assertEqual(memory[key]["source_event_id"], response.pk, key)
+        self.assertEqual(result.progress.question_id, "P7")
+
     def test_global_observations_preserve_source_and_follow_question_order(self):
         self._start_at_p2()
         values = {"onset": "Faz 3 dias", "evolution": "hoje piorou bastante a dor",

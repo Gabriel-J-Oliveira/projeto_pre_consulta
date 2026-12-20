@@ -77,6 +77,40 @@ class WhatsAppE9Fixture(DemoActors):
 
 
 class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
+    def test_provider_rate_limit_defers_same_authenticated_reply_then_semantic_path_applies(self):
+        from django.utils import timezone
+
+        self.boot_invitation()
+        self.answer("CONFIRMO", "IN-P0-RATE")
+        text = "Uma dor fictícia no joelho direito começou há cinco dias."
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer",
+                   side_effect=InterpretationError("provider_rate_limited", retry_after=4)):
+            self.answer(text, "IN-P1-RATE")
+        reply = self.invite.replies.latest("pk")
+        self.assertEqual((reply.state, reply.semantic_attempts), ("pending", 1))
+        self.assertIsNotNone(reply.semantic_retry_at)
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual(state.current_question, "P1")
+        self.assertFalse(PilotWhatsAppOutbound.objects.filter(
+            invite=self.invite, question_id="P1", state="pending",
+        ).exists())
+
+        fields = {"reason": text}
+        interpretation = Interpretation(
+            "sufficient", fields, None, "openai_compatible", "fictional-model", 1200,
+            {"reason": [{"turn": "current", "quote": text}]},
+        )
+        PilotWhatsAppIncoming.objects.filter(pk=reply.pk).update(semantic_retry_at=timezone.now())
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer", return_value=interpretation):
+            whatsapp.drain(self.fake)
+        reply.refresh_from_db()
+        state.refresh_from_db()
+        self.assertEqual(reply.state, "applied")
+        self.assertNotEqual(state.current_question, "P1")
+        response = InterviewEvent.objects.get(session_id=self.session_id, kind="response", question_id="P1")
+        self.assertEqual(response.data["fields"]["reason"], text)
+        self.assertEqual(response.data["interpreter"]["provider"], "openai_compatible")
+
     def test_semantic_interpreter_resolves_natural_p2_and_queues_p3_without_loop(self):
         self.boot_invitation()
         self.answer("CONFIRMO", "IN-P0-AI")

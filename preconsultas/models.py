@@ -936,6 +936,8 @@ class PilotWhatsAppIncoming(models.Model):
     event_version = models.CharField(max_length=64)
     normalized = models.JSONField()
     external_ai_identity_verified = models.BooleanField(default=False, db_default=False)
+    semantic_attempts = models.PositiveSmallIntegerField(default=0)
+    semantic_retry_at = models.DateTimeField(null=True, blank=True)
     state = models.CharField(max_length=16, default="pending")
     recorded_at = models.DateTimeField(auto_now_add=True)
     occurred_at = models.DateTimeField(default=timezone.now)

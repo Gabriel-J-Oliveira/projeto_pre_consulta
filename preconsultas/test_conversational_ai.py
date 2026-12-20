@@ -329,6 +329,41 @@ class ConversationalAIContractTests(TestCase):
         self.assertEqual(error.exception.code, "provider_request_rejected")
         self.assertNotIn("private", str(error.exception))
 
+    def test_openai_rate_limit_retries_once_only_when_short_retry_after_is_supplied(self):
+        provider = OpenAICompatibleProvider("https://api.example.test/v1", "model", "test-key")
+        limited = HTTPError("https://example.invalid", 429, "limited", {"Retry-After": "1"}, BytesIO(b""))
+        good = BytesIO(json.dumps({"choices": [{"finish_reason": "stop", "message": {
+            "refusal": None, "content": "{}"}}]}).encode())
+        with (patch("preconsultas.conversational_ai.build_opener") as opener,
+              patch("preconsultas.conversational_ai.sleep") as sleep):
+            opener.return_value.open.side_effect = [limited, _ResponseContext(good)]
+            content, _ = provider.complete(system="test", user={}, schema=_schema(["onset"]))
+        self.assertEqual(content, "{}")
+        self.assertEqual(opener.return_value.open.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    def test_openai_rate_limit_without_safe_retry_window_is_reported_not_retried(self):
+        provider = OpenAICompatibleProvider("https://api.example.test/v1", "model", "test-key")
+        limited = HTTPError("https://example.invalid", 429, "limited", {"Retry-After": "60"}, BytesIO(b""))
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.side_effect = limited
+            with self.assertRaises(InterpretationError) as error:
+                provider.complete(system="test", user={}, schema=_schema(["onset"]))
+        self.assertEqual(error.exception.code, "provider_rate_limited")
+        self.assertEqual(error.exception.retry_after, 60)
+        self.assertEqual(opener.return_value.open.call_count, 1)
+
+
+class _ResponseContext:
+    def __init__(self, response):
+        self.response = response
+
+    def __enter__(self):
+        return self.response
+
+    def __exit__(self, *_args):
+        return False
+
 
 class GlobalInterpretationTests(TestCase):
     def test_one_call_extracts_five_fields_without_losing_qualifiers(self):

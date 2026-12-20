@@ -773,9 +773,28 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                     or any(type(value) is not str or not value or len(value) > 500
                            for value in fields.values())):
                 raise ValueError("invalid semantic proposal")
-            conversational_ai.validate_anchored_fields(fields, semantic_result["evidence"], turn_sources,
-                                                       previous_fields=previous)
-            conversational_ai.validate_spontaneous_fields(fields, semantic_result["evidence"], allowed, source_text)
+            evidence = semantic_result["evidence"]
+            if type(evidence) is not dict or set(fields) != set(evidence):
+                raise ValueError("invalid semantic evidence map")
+            # Validate each proposed field independently. One unsupported
+            # cross-stage value must not erase other correctly anchored facts.
+            accepted_fields = {}
+            accepted_evidence = {}
+            for key, value in fields.items():
+                try:
+                    field_evidence = {key: evidence[key]}
+                    conversational_ai.validate_anchored_fields(
+                        {key: value}, field_evidence, turn_sources, previous_fields=previous,
+                    )
+                    conversational_ai.validate_spontaneous_fields(
+                        {key: value}, field_evidence, allowed, source_text,
+                    )
+                except (KeyError, TypeError, ValueError):
+                    continue
+                accepted_fields[key] = value
+                accepted_evidence[key] = evidence[key]
+            fields = accepted_fields
+            semantic_result = {**semantic_result, "fields": fields, "evidence": accepted_evidence}
             observations = {
                 key: {"value": value, "status": _observation_status(value),
                       "correction": _is_correction(source_text)}
