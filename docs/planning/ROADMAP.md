@@ -3006,3 +3006,22 @@ consulta de leitura não encontrou evidência correspondente na Evolution. A
 Groq não foi ativada: no runtime implantado anteriormente faltava a chave
 operacional, portanto o aceite seguiu pelo E5. CI e testes locais não constituem
 confirmação de entrega WhatsApp.
+
+
+## I7.2B — Memória estruturada da entrevista
+
+Branch `codex/i72b-interview-memory`, derivada da PR #35. Uma chamada
+interpreta os campos clínicos do roteiro vigente e registra achados
+espontâneos com citações literais no evento existente. A memória é derivada
+por sessão e filtrada pela autorização externa. P7 continua sendo uma
+decisão operacional. Campos espontâneos não resolvem etapas no E3. Valores
+divergentes ficam em conflito na memória até uma correção explícita.
+A seleção adaptativa continua prevista para a I7.2C.
+
+Benchmark sintético Groq com cinco campos. Contrato anterior capturou 1/5
+em 858 ms e usou 319 tokens de entrada e 105 de saída. Contrato global
+capturou 5/5 em 1.395 ms e usou 673 de entrada e 212 de saída. É uma
+medição pontual. Outras chamadas no ensaio exploratório encontraram limite
+de taxa. O teste E2E passou a repetir o timestamp do evento original, como
+um retry do provedor. A mudança de contrato dispensa migração e nova
+configuração de deploy.

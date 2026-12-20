@@ -92,13 +92,13 @@ class I4EndToEndPostgresTests(TransactionTestCase):
         self.addCleanup(self.app.close)
         self.client = Client()
 
-    def _post(self, text, provider_id):
+    def _post(self, text, provider_id, *, timestamp=None):
         payload = {
             "event": "messages.upsert", "instance": CONFIG.instance,
             "data": {"key": {"id": provider_id, "fromMe": False,
                               "remoteJid": f"{RECIPIENT}@s.whatsapp.net"},
                      "message": {"conversation": text},
-                     "messageTimestamp": int(timezone.now().timestamp())},
+                     "messageTimestamp": timestamp if timestamp is not None else int(timezone.now().timestamp())},
         }
         with patch("preconsultas.whatsapp_views.EvolutionConfig.load", return_value=CONFIG):
             response = self.client.post(
@@ -125,7 +125,7 @@ class I4EndToEndPostgresTests(TransactionTestCase):
         response, payload = self._post(text, provider_id)
         self.assertEqual(response.status_code, 202, response.content)
         if duplicate:
-            duplicate_response, _ = self._post(text, provider_id)
+            duplicate_response, _ = self._post(text, provider_id, timestamp=payload["data"]["messageTimestamp"])
             self.assertEqual(duplicate_response.json(), {"status": "duplicate"})
         self._drain()
         if expected:

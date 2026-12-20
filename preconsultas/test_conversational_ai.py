@@ -328,3 +328,41 @@ class ConversationalAIContractTests(TestCase):
                 provider.complete(system="test", user={}, schema=_schema(["onset"]))
         self.assertEqual(error.exception.code, "provider_request_rejected")
         self.assertNotIn("private", str(error.exception))
+
+
+class GlobalInterpretationTests(TestCase):
+    def test_one_call_extracts_five_fields_without_losing_qualifiers(self):
+        values = {
+            "reason": "dor no joelho", "onset": "começou faz três dias",
+            "evolution": "piorou bastante hoje", "impact": "não consigo caminhar à noite",
+            "allergies": "não tive alergia desde janeiro",
+        }
+        catalog = dict(zip(values, ("P1", "P2", "P2", "P3", "P6")))
+        provider = FakeProvider({
+            "classification": "sufficient", "clarification": None,
+            "extracted": [{"key": key, "value": value, "evidence": [{"turn": "current", "quote": value}]}
+                          for key, value in values.items()],
+        })
+        result = interpret_answer(question(1), "; ".join(values.values()), provider=provider,
+                                  field_catalog=catalog, memory={"allergies": {"status": "missing"}})
+        self.assertEqual(result.fields, values)
+        self.assertEqual(len(provider.calls), 1)
+        self.assertEqual(provider.calls[0][1]["session_memory"], {"allergies": {"status": "missing"}})
+
+    def test_short_negative_is_not_evidence_for_an_unasked_stage(self):
+        provider = FakeProvider({
+            "classification": "ambiguous", "clarification": None,
+            "extracted": [{"key": "allergies", "value": "Não tem", "evidence": [{"turn": "current", "quote": "Não tem"}]}],
+        })
+        with self.assertRaises(InterpretationError):
+            interpret_answer(question(2), "Não tem", provider=provider, field_catalog={"allergies": "P6"})
+
+    def test_off_topic_proposal_does_not_add_observations(self):
+        provider = FakeProvider({
+            "classification": "off_topic", "clarification": None,
+            "extracted": [{"key": "history", "value": "gosto muito de futebol",
+                           "evidence": [{"turn": "current", "quote": "gosto muito de futebol"}]}],
+        })
+        reply = interpret_answer(question(2), "gosto muito de futebol", provider=provider,
+                                 field_catalog={"history": "P4"})
+        self.assertEqual(reply.fields, {})

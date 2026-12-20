@@ -1066,9 +1066,18 @@ def _semantic_reply_candidate(reply_id):
         previous_answers = [{"question_id": item["question_id"], "text": item["text"]} for item in history]
         prompt_history = list(prompts.order_by("-pk").values_list("data", flat=True)[:2])
         prompt_history = [item.get("prompt", "") for item in reversed(prompt_history) if item.get("prompt")]
+        catalog = interview.semantic_catalog(session)
+        memory = interview.semantic_memory(session, since=gate_event.created_at if gate_event_id else None,
+                                           verified_channel_only=gate_event_id is not None)
+        # Provider context contains no database identifiers.
+        memory = {key: {name: item[name] for name in ("status", "value") if name in item}
+                  | ({"alternative": item["alternative"]["value"]} if "alternative" in item else {})
+                  for key, item in memory.items()}
         interpretation = conversational_ai.interpret_answer(
             question, text, previous_fields=previous_fields, previous_prompts=prompt_history,
             previous_answers=previous_answers,
+            field_catalog=catalog | {key: question["question_id"] for key in question["allowed_fields"]},
+            memory=memory,
         )
         if interpretation is None:
             return None
