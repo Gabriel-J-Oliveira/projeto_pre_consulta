@@ -106,7 +106,8 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
         metrics = {"calls": 0, "accepted": 0, "fallbacks": 0, "rejections": 0,
                    "latency_ms": [], "prompt_tokens": 0, "completion_tokens": 0,
                    "covered_fields": 0, "expected_fields": 0, "completed": 0,
-                   "redundant_stages": 0, "unauthorized_transitions": 0}
+                   "redundant_stages": 0, "unauthorized_transitions": 0,
+                   "proposal_shapes": []}
         real_interpreter = __import__("preconsultas.conversational_ai", fromlist=["interpret_answer"]).interpret_answer
 
         def observed_interpreter(*args, **kwargs):
@@ -122,6 +123,10 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                 metrics["latency_ms"].append(result.latency_ms)
                 metrics["prompt_tokens"] += result.prompt_tokens or 0
                 metrics["completion_tokens"] += result.completion_tokens or 0
+                metrics["proposal_shapes"].append({
+                    "classification": result.classification,
+                    "field_names": sorted(result.fields.keys()),
+                })
             return result
 
         def incoming(recipient, text, event_id):
@@ -239,6 +244,7 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                         f"synthetic interview {index + 1} did not complete through P9; "
                         f"sanitized state={{'session_state': {session.state!r}, "
                         f"'question': {session.current_question!r}, 'answers': {safe_answers!r}, "
+                        f"'question_state': {session.question_state!r}, "
                         f"'recent_events': {safe_events!r}, 'inbox': {safe_inbox!r}, 'metrics': {metrics!r}}}"
                     )
                 session.refresh_from_db()
