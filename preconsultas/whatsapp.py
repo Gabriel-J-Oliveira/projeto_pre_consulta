@@ -453,7 +453,7 @@ def _prompt_text(session, *, override=None):
         return override
     from .pilot_contracts.roster import PROMPTS
     index = int(session.current_question[1:])
-    prompt = PROMPTS[index]
+    prompt = interview.adaptive_question_prompt(session) or PROMPTS[index]
     if index == 9:
         lines = ["Recapitulação das suas respostas (sem interpretação clínica):"]
         for key in sorted(session.answers, key=lambda value: int(value[1:])):

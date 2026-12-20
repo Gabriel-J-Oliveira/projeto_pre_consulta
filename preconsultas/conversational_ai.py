@@ -465,9 +465,30 @@ def validate_spontaneous_fields(fields, evidence, current_fields, answer):
     for key in fields.keys() - set(current_fields):
         value = fields[key]
         if (evidence[key] != [{"turn": "current", "quote": value}]
-                or len(_fact_tokens(value)) < 3 or value not in answer
+                or len(re.findall(r"\w+", value)) < 3 or len(_fact_tokens(value)) < 2 or value not in answer
                 or contextual_negative(key, value)):
             raise ValueError("invalid_spontaneous_evidence")
+
+
+def _extract_literal_item(item, fields, turn_sources):
+    if type(item) is not dict or set(item) != {"key", "value", "evidence"}:
+        raise ValueError("invalid_shape")
+    key, value, raw_anchors = item["key"], item["value"], item["evidence"]
+    if not isinstance(key, str) or key not in fields:
+        raise ValueError("field_not_allowed")
+    if not isinstance(value, str) or not value.strip() or len(value) > 500:
+        raise ValueError("invalid_normalized_value")
+    if type(raw_anchors) is not list or not 1 <= len(raw_anchors) <= 4:
+        raise ValueError("invalid_evidence_shape")
+    anchors = []
+    for anchor in raw_anchors:
+        if (type(anchor) is not dict or set(anchor) != {"turn", "quote"}
+                or not isinstance(anchor["turn"], str) or anchor["turn"] not in turn_sources or not isinstance(anchor["quote"], str)
+                or not anchor["quote"].strip() or len(anchor["quote"]) > 300
+                or anchor["quote"] not in turn_sources[anchor["turn"]]):
+            raise ValueError("unanchored_evidence")
+        anchors.append({"turn": anchor["turn"], "quote": anchor["quote"]})
+    return key, value.strip(), anchors
 
 
 def interpret_answer(question: dict, answer: str, *, previous_fields=None, previous_prompts=(),
@@ -520,6 +541,9 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
             "Para todos os campos clínicos, copie em value e quote o mesmo trecho, sem paráfrase. "
             "Para outras etapas use exclusivamente a fala atual. Copie "
             "o trecho completo, incluindo negação, incerteza, tempo, intensidade e frequência. "
+            "Extraia impacto quando o relato indicar dificuldade em uma atividade, mesmo durante P2. "
+            "Ex.: 'hoje piorou e fiquei com dificuldade para caminhar' contém evolução e impacto. "
+            "Um mesmo trecho pode fundamentar dois campos distintos. "
             "Uma resposta curta depende da pergunta ativa e não responde a outros campos. "
             "Use additional_information fora de P8 somente para complemento explicitamente identificado."
         )
@@ -538,28 +562,33 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
             raise ValueError("invalid_extracted")
         extracted = {}
         evidence_by_field = {}
+        conflicts = set()
         for item in result["extracted"]:
-            if type(item) is not dict or set(item) != {"key", "value", "evidence"}:
-                raise ValueError("invalid_shape")
-            key, value, raw_anchors = item["key"], item["value"], item["evidence"]
-            if key not in fields:
-                raise ValueError("field_not_allowed")
-            if not isinstance(value, str) or not value.strip() or len(value) > 500:
-                raise ValueError("invalid_normalized_value")
-            if type(raw_anchors) is not list or not 1 <= len(raw_anchors) <= 4:
-                raise ValueError("invalid_evidence_shape")
-            anchors = []
-            for anchor in raw_anchors:
-                if (type(anchor) is not dict or set(anchor) != {"turn", "quote"}
-                        or anchor["turn"] not in turn_sources or not isinstance(anchor["quote"], str)
-                        or not anchor["quote"].strip() or len(anchor["quote"]) > 300
-                        or anchor["quote"] not in turn_sources[anchor["turn"]]):
-                    raise ValueError("unanchored_evidence")
-                anchors.append({"turn": anchor["turn"], "quote": anchor["quote"]})
-            if key in extracted and (extracted[key] != value.strip() or evidence_by_field[key] != anchors):
-                raise ValueError("conflicting_extraction")
-            extracted[key] = value.strip()
+            try:
+                key, value, anchors = _extract_literal_item(item, fields, turn_sources)
+                if field_catalog is not None:
+                    if key not in current_fields and len(anchors) == 1 and anchors[0]["turn"] == "current":
+                        # The literal is authoritative when a provider also paraphrases it.
+                        value = anchors[0]["quote"]
+                    proposed = {key: value}
+                    evidence = {key: anchors}
+                    validate_anchored_fields(proposed, evidence, turn_sources, previous_fields=previous_fields)
+                    validate_spontaneous_fields(proposed, evidence, current_fields, answer)
+            except (TypeError, ValueError):
+                if field_catalog is None:
+                    raise
+                continue
+            if key in extracted and (extracted[key] != value or evidence_by_field[key] != anchors):
+                if field_catalog is None:
+                    raise ValueError("conflicting_extraction")
+                conflicts.add(key)
+            extracted[key] = value
             evidence_by_field[key] = anchors
+        for key in conflicts:
+            del extracted[key]
+            del evidence_by_field[key]
+        if conflicts & current_fields:
+            classification = "contradictory"
         # The question supplies the object for a short negative. Keep the full
         # patient quote as the value, including spelling, instead of expanding it.
         for key in ("medication_use", "allergies"):
@@ -576,11 +605,15 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
             if (not isinstance(clarification, str) or len(clarification) > 220
                     or clarification.count("?") > 1
                     or _normalize_prompt(clarification) in normalized_previous):
-                raise ValueError("invalid_clarification")
+                if field_catalog is None:
+                    raise ValueError("invalid_clarification")
+                clarification = None
             unsafe = ("diagnóstico", "diagnostico", "urgência", "urgencia", "risco", "remédio", "remedio",
                       "medicamento", "tratamento", "exame", "encaminhamento")
-            if any(word in clarification.casefold() for word in unsafe):
-                raise ValueError("unsafe_clarification")
+            if clarification and any(word in clarification.casefold() for word in unsafe):
+                if field_catalog is None:
+                    raise ValueError("unsafe_clarification")
+                clarification = None
         required = set(question["required_fields"])
         # Evidence from a prior response in the same step is part of coverage;
         # the model must not be asked to repeat facts already accepted by E3.

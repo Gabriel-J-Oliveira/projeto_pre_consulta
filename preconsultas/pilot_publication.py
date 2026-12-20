@@ -97,7 +97,7 @@ def _answer_content(session):
             source_events.append({"source_id": event.pk, "version": reference["version"],
                                  "kind": event.kind, "question_id": event.question_id,
                                  "data": deepcopy(event.data)})
-            if event.kind == "response":
+            if event.kind == "response" and event.question_id == question_id and "structured_fields" not in resolved:
                 resolved["structured_fields"] = deepcopy(event.data.get("fields", {}))
                 resolved["routine_visit"] = bool(event.data.get("routine_visit", False))
         resolved["references"] = event_refs

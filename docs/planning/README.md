@@ -1144,3 +1144,10 @@ internos. Achados de outras etapas são observações literais com origem no
 evento do relato. Os mesmos eventos preservam versões anteriores. E3 continua
 a confirmar cada etapa e E5 continua disponível como fallback. O roteiro e a
 decisão de encerramento permanecem sob controle do E3.
+
+
+O E3 pode consolidar etapas antecipadas quando todos os campos obrigatórios
+têm evidência literal suficiente. A resposta consolidada referencia os
+eventos originais usados em cada campo para leitura médica e publicação.
+Incerteza e conflito não bastam para dispensar uma pergunta. O consentimento,
+a decisão sobre documentos e a confirmação final seguem o fluxo explícito.
