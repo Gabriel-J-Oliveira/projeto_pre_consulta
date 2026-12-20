@@ -162,6 +162,16 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                         "route_unique": ai_session_gate.recipient_route_is_unique(invite),
                         "operator_present": ai_session_gate._policy_operator() is not None,
                         "external_runtime_ready": ai_session_gate._external_runtime_ready(),
+                        "runtime_inputs": {
+                            "enabled": ai_session_gate._enabled("PRECONSULTA_CONVERSATIONAL_AI_ENABLED"),
+                            "provider_openai_compatible": ai_session_gate.external_provider_selected(),
+                            "allow_external_data": ai_session_gate._enabled("PRECONSULTA_AI_ALLOW_EXTERNAL_DATA"),
+                            "session_gate_enabled": ai_session_gate._enabled("PRECONSULTA_AI_SESSION_GATE_ENABLED"),
+                            "homologation": os.getenv("PRECONSULTA_DEPLOYMENT_ENV", "production").strip().casefold() == "homologation",
+                            "api_key_present": bool(os.getenv("PRECONSULTA_AI_API_KEY", "").strip()),
+                            "base_url_present": bool(os.getenv("PRECONSULTA_AI_BASE_URL", "").strip()),
+                            "model_present": bool(os.getenv("PRECONSULTA_AI_MODEL", "").strip()),
+                        },
                     }
                     self.fail(f"synthetic P0 gate did not open; sanitized state={diagnostic}")
                 for stage_index, stage in enumerate(("P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8")):
