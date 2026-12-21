@@ -795,11 +795,17 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                 accepted_evidence[key] = evidence[key]
             fields = accepted_fields
             semantic_result = {**semantic_result, "fields": fields, "evidence": accepted_evidence}
+            semantic_statuses = {key: _observation_status(value) for key, value in fields.items()}
             observations = {
                 key: {"value": value, "status": _observation_status(value),
                       "correction": _is_correction(source_text)}
-                for key, value in fields.items() if key not in allowed
+                for key, value in fields.items()
+                if key not in allowed or semantic_statuses[key] in {"unknown", "declined"}
             } if classification != "off_topic" else {}
+            semantically_unknown = {key for key, status in semantic_statuses.items()
+                                    if key in allowed and status == "unknown"}
+            semantically_declined = {key for key, status in semantic_statuses.items()
+                                     if key in allowed and status == "declined"}
             fields = {key: value for key, value in fields.items()
                       if key in allowed and (_observation_status(value) not in {"unknown", "declined"}
                                              or question_id == "P8" and _observation_status(value) == "declined")}
@@ -820,12 +826,28 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                 result = type(result)("off_topic", clarification=semantic_result.get("clarification") or definition["prompt"])
             else:
                 combined = previous | fields
+                required = set(definition["required_fields"])
                 medication_detail_needed = (
                     question_id == "P5" and "medication_use" in fields and "medication_name" not in combined
                     and "medication_use" not in previous and not contextual_negative
                     and result.classification != "sufficient"
                 )
-                if medication_detail_needed:
+                unknown_conflicts = {
+                    key for key in semantically_unknown
+                    if key in previous and _observation_status(previous[key]) != "unknown"
+                }
+                if unknown_conflicts:
+                    result = type(result)("contradictory", clarification=
+                                          "Recebi informações diferentes sobre esse ponto. Qual delas devo considerar?")
+                elif (classification == "sufficient" and required and required <= semantically_unknown
+                      and definition["allow_unknown"]):
+                    # An anchored semantic "I don't know" is an answer to the question, not missing syntax.
+                    # Record it through E3's existing unknown outcome instead of letting E5 ask again.
+                    result = type(result)("sufficient", "unknown")
+                elif (classification == "sufficient" and required and required <= semantically_declined
+                      and definition["allow_decline"]):
+                    result = type(result)("sufficient", "decline")
+                elif medication_detail_needed:
                     result = type(result)("partial", fields=fields,
                                           clarification="Quais medicamentos você usa, se souber?")
                 elif set(definition["required_fields"]) <= combined.keys():

@@ -361,6 +361,41 @@ class SemanticInterviewTests(DemoActors, TestCase):
             "clarification": clarification, "provider": "fake", "model": "fake-model", "latency_ms": 1,
         }
 
+    def _start_at_p4(self):
+        self.operate("invite")
+        self.respond("Aceito!")
+        self.operate("present")
+        for question_id in ("P1", "P2", "P3"):
+            text, _fields = FIXTURE_ANSWERS[question_id]
+            self.current = interview.evaluate_response(
+                self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+                question_id=question_id, source_text=text,
+            ).progress
+            self.operate("present")
+        self.assertEqual(self.current.question_id, "P4")
+
+    def test_anchored_semantic_unknown_is_recorded_as_unknown_and_advances(self):
+        self._start_at_p4()
+        text = "Não lembro de cirurgia ou internação anterior."
+        proposal = {
+            "session_id": self.current.session_id, "revision": self.current.revision,
+            "question_id": "P4", "answer_digest": hashlib.sha256(text.encode()).hexdigest(),
+            "classification": "sufficient", "fields": {"history": text},
+            "evidence": {"history": [{"turn": "current", "quote": text}]},
+            "clarification": None, "provider": "fake", "model": "fake-model", "latency_ms": 1,
+        }
+        result = interview.evaluate_response(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            question_id="P4", source_text=text, semantic_result=proposal,
+        )
+        self.current = result.progress
+        self.assertEqual(self.current.question_id, "P5")
+        session = InterviewSession.objects.get(pk=self.current.session_id)
+        self.assertEqual(session.answers["P4"]["outcome"], "unknown")
+        event = InterviewEvent.objects.get(session=session, kind="response", question_id="P4")
+        self.assertEqual(event.data["interpreter"]["provider"], "fake")
+        self.assertEqual(event.data["interpreter"]["observations"]["history"]["status"], "unknown")
+
     def test_valid_global_semantics_supersede_conservative_e5_ambiguity_at_p1(self):
         self.operate("invite")
         self.respond("Aceito!")
