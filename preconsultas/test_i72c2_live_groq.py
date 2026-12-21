@@ -108,17 +108,26 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
         }
         metrics = {"calls": 0, "accepted": 0, "fallbacks": 0, "rejections": 0,
                    "validator_rejections": 0, "unknown_fields": 0,
+                   "rate_limited_calls": 0, "retry_after_seconds": 0,
                    "latency_ms": [], "prompt_tokens": 0, "completion_tokens": 0,
                    "covered_fields": 0, "expected_fields": 0, "completed": 0,
                    "redundant_stages": 0, "unauthorized_transitions": 0,
                    "proposal_shapes": []}
         real_interpreter = __import__("preconsultas.conversational_ai", fromlist=["interpret_answer"]).interpret_answer
+        next_provider_allowed = [0.0]
 
         def observed_interpreter(*args, **kwargs):
             try:
                 result = real_interpreter(*args, **kwargs)
-            except InterpretationError:
+            except InterpretationError as error:
                 metrics["rejections"] += 1
+                if error.code == "provider_rate_limited":
+                    delay = max(1, error.retry_after or 30)
+                    metrics["rate_limited_calls"] += 1
+                    metrics["retry_after_seconds"] += delay
+                    next_provider_allowed[0] = max(next_provider_allowed[0], time.monotonic() + delay)
+                else:
+                    next_provider_allowed[0] = max(next_provider_allowed[0], time.monotonic() + PACE_SECONDS)
                 raise
             if result is None:
                 metrics["rejections"] += 1
@@ -131,9 +140,15 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                     "classification": result.classification,
                     "field_names": sorted(result.fields.keys()),
                 })
+            next_provider_allowed[0] = max(next_provider_allowed[0], time.monotonic() + PACE_SECONDS)
             return result
 
         def incoming(recipient, text, event_id):
+            # Apply the provider Retry-After globally between real API calls,
+            # including after the bounded retry fell back to E5.
+            wait = max(0, next_provider_allowed[0] - time.monotonic())
+            if wait:
+                time.sleep(wait)
             previous_id = PilotWhatsAppIncoming.objects.order_by("-pk").values_list("pk", flat=True).first() or 0
             payload = self.event(text, event_id)
             payload["data"]["key"]["remoteJid"] = f"{recipient}@s.whatsapp.net"
@@ -155,6 +170,7 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
         with (patch.dict(os.environ, flags),
               patch("preconsultas.whatsapp.conversational_ai.interpret_answer", side_effect=observed_interpreter)):
             for index, (case, recipient, session_id, invite_id) in enumerate(sessions):
+                accepted_before = metrics["accepted"]
                 invite = type(self.invite).objects.get(pk=invite_id)
                 if invite.state == "pending":
                     whatsapp.drain(self.fake)
@@ -227,7 +243,6 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                         metrics["covered_fields"] += len(required & set(response_event.data.get("fields", {})))
                         if response_event.data.get("outcome") in {"unknown", "declined"}:
                             metrics["unknown_fields"] += len(required)
-                    time.sleep(PACE_SECONDS)
                 session = InterviewSession.objects.get(pk=session_id)
                 if session.state == "awaiting_confirmation":
                     incoming(recipient, "CONFIRMO", f"I72C2-{index:02d}-P9")
@@ -259,6 +274,8 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                         f"'question_state': {session.question_state!r}, "
                         f"'recent_events': {safe_events!r}, 'inbox': {safe_inbox!r}, 'metrics': {metrics!r}}}"
                     )
+                if metrics["accepted"] == accepted_before:
+                    self.fail(f"synthetic interview {index + 1} completed without an accepted Groq interpretation")
                 session.refresh_from_db()
                 if any(not session.answers.get(f"P{number}", {}).get("references")
                        for number in range(1, 9)):
