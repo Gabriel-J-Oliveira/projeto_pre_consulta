@@ -3260,13 +3260,12 @@ dependências de container e sem chamada real à OpenAI/Groq nesta entrega.
 Migração aditiva `0035_pilotconversationmedia_failure_code_and_more`: tamanho
 declarado passa a 64 bits; mídia aceita estados de download e guarda código de
 falha. Não há alteração/backfill dos registros anteriores. Validação local:
-53 testes focados passaram; regressão completa `preconsultas` executou 578
-testes e passou com 26 skips antes do último teste de gate, que passou no foco.
-`check`, `makemigrations --check --dry-run`, `compileall` e `git diff --check`
-passaram. Sem teste PostgreSQL/Redis executado localmente; esta branch herdará o
-CI empilhado para PostgreSQL 17/Redis. A VM não está acessível nesta sessão
-(TCP 192.168.106.112:22 e :18000 falharam); nada foi publicado remotamente.
-Próximo passo: abrir PR draft empilhada sobre #41, aguardar CI e publicar apenas
-quando a homologação voltar a responder. Conceito e operação foram atualizados
-em `README.md` de planejamento, contratos e `docs/deploy.md`; nenhum README
-principal extra foi necessário.
+54 testes focados passaram; regressão completa `preconsultas` executou 580
+testes e passou com 26 skips. `check`, `makemigrations --check --dry-run`,
+`compileall` e `git diff --check` passaram. A CI da PR executou PostgreSQL 17,
+Redis, migrações, demo repetida, E2E I4 e suíte Django; run 50833972731 passou.
+A PR draft #42 foi aberta sobre #41; commit inicial `fcc4a53`. A VM não está
+acessível nesta sessão (TCP 192.168.106.112:22 e :18000 falharam); nada foi
+publicado remotamente. Conceito e operação foram atualizados em `README.md` de
+planejamento, contratos e `docs/deploy.md`; nenhum README principal extra foi
+necessário.
