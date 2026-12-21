@@ -56,12 +56,17 @@ REFERENCE = obj(source_id=integer(), version=DIGEST)
 REFERENCES = array(REFERENCE, minimum=1)
 DOC_REFERENCE = obj(document_id=integer(), version=DIGEST, status=choice(*DOCUMENT_STATES))
 DOCUMENTS = array(DOC_REFERENCE)
-MEDIA = obj(reference=TOKEN, mime_type=choice("application/pdf", "image/png", "image/jpeg"),
+MEDIA = obj(reference=TOKEN, mime_type=choice("application/pdf", "image/png", "image/jpeg", "image/webp"),
             filename=text(180, pattern=r"^[^/\\]+$"), size_bytes=integer(maximum=MAX_FILE_BYTES),
             sha256=DIGEST)
 AUDIO_MEDIA = obj(reference=TOKEN, mime_type=text(64), filename=text(180, pattern=r"^[^/\\]+$"),
                   size_bytes=nullable(integer(maximum=MAX_ID)),
                   duration_seconds=nullable(integer(maximum=3600)), voice_note=BOOL)
+INBOUND_MEDIA = obj(reference=TOKEN, mime_type=text(64), filename=text(180, pattern=r"^[^/\\]+$"),
+                    size_bytes=nullable(integer(maximum=MAX_ID)),
+                    width=nullable(integer(maximum=2**31 - 1)),
+                    height=nullable(integer(maximum=2**31 - 1)),
+                    page_count=nullable(integer(maximum=2**31 - 1)))
 EXTRACTOR = obj(extractor_id=TOKEN, version=TOKEN)
 SOURCE = obj(
     source_id=integer(), session_id=integer(), version=DIGEST,
@@ -121,7 +126,10 @@ CHANNEL_BASE = dict(
 CHANNEL = {
     "message_received": obj(**CHANNEL_BASE, direction=choice("inbound", "outbound"),
                             content={"oneOf": [obj(kind=literal("text"), text=text()),
-                                               obj(kind=literal("document"), media=MEDIA),
+                                               obj(kind=literal("document"), media=INBOUND_MEDIA,
+                                                   caption=nullable(text())),
+                                               obj(kind=literal("image"), media=INBOUND_MEDIA,
+                                                   caption=nullable(text())),
                                                obj(kind=literal("audio"), media=AUDIO_MEDIA)]}),
     "message_edited": obj(**CHANNEL_BASE, direction=choice("inbound", "outbound"),
                           replacement=text()),

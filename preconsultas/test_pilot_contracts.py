@@ -46,6 +46,7 @@ class PilotContractTests(unittest.TestCase):
     def test_every_contract_operation_and_error_has_an_example(self):
         expected = {f"{version}/{operation}" for version, operations in OPERATIONS.items()
                     for operation in (*operations, "error")}
+        expected.update({"channel.v1/message_received.image", "channel.v1/message_received.pdf"})
         self.assertEqual(set(self.samples), expected)
         for key, payload in self.samples.items():
             with self.subTest(key=key):

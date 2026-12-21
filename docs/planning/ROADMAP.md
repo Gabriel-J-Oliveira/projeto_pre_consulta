@@ -3269,3 +3269,11 @@ acessível nesta sessão (TCP 192.168.106.112:22 e :18000 falharam); nada foi
 publicado remotamente. Conceito e operação foram atualizados em `README.md` de
 planejamento, contratos e `docs/deploy.md`; nenhum README principal extra foi
 necessário.
+
+### I8C — imagens e PDFs pelo WhatsApp (21/12/2026)
+
+Base: PR #42, `d853b42b33e62ae55a56dcc4cebbd161c5c2da7c`; implementação em `codex/i8c-whatsapp-documents`, dependente da I8B. O parser de `messages.upsert` reconhece `imageMessage` e `documentMessage`, preservando legenda, nome sanitizado e metadados declarados quando fornecidos. As referências do canal usam `channel.v1`; o evento autenticado/idempotente é gravado antes do download. A Evolution é consultada pelo ID da mensagem através do client existente, sem buscar por URL enviada no webhook.
+
+A mídia usa `PilotConversationMedia`, o armazenamento privado I8A/E7, Celery `pilot_documents` e `document.v1`/extrator E7 existentes. PDF textual, PDF digitalizado e imagens JPEG/PNG/WebP são aceitos até 10 MiB e 50 páginas (PDF). OCR local identifica as páginas e registra sua proveniência; não são inventadas coordenadas/áreas de origem. Resultado extraído, original e falha/ilegibilidade ficam separados. Mídias e texto permanecem ordenados por evento dentro da sessão; resultado terminal libera o próximo item, e outras sessões não bloqueiam. Cancelamento impede aplicar resultado e preserva original, inbox e auditoria.
+
+A integração do conteúdo à memória conversacional e às perguntas continua para I8D. O adapter oficial OpenAI Responses foi preparado para receber `input_image` e `input_file` com dados resolvidos do armazenamento privado somente quando uma futura requisição autorizada passar pelo gateway; checa escopo de consulta, sessão, versão, referência, metadados e checksum. Não houve chamadas reais à OpenAI/Groq nem habilitação de transmissão externa. Nenhuma migração foi adicionada. Validação local: 110 testes focados aprovados (3 skips) e regressão completa `preconsultas`: 591 aprovados (26 skips). `manage.py check`, ausência de migration, `compileall` e CLI de contratos passaram. CI PostgreSQL 17/Redis aprovada (run 50851791150). As portas SSH 22 e HTTP 18000 em 192.168.106.112 não responderam; homologação não foi modificada.

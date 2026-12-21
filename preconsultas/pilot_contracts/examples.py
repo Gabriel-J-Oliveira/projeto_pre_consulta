@@ -61,6 +61,21 @@ def examples():
     }
     add("channel.v1", "message_received", {
         **channel_base, "direction": "inbound", "content": {"kind": "text", "text": source()["text"]}})
+    for label, media_kind, mime, filename in (
+        ("image", "image", "image/jpeg", "whatsapp-image.jpg"),
+        ("pdf", "document", "application/pdf", "exame-ficticio.pdf"),
+    ):
+        result["channel.v1/message_received." + label] = envelope("channel.v1", "message_received", {
+            **channel_base, "provider_message_id": "provider-message-" + label,
+            "event_version": fingerprint({"event": label, "fixture": "i8c"}),
+            "direction": "inbound",
+            "content": {"kind": media_kind, "media": {
+                "reference": "ref-" + label, "mime_type": mime, "filename": filename,
+                "size_bytes": 2048, "width": 1200 if label == "image" else None,
+                "height": 800 if label == "image" else None,
+                "page_count": 1 if label == "pdf" else None,
+            }, "caption": "Anexo de exame exclusivamente fictício."},
+        })
     add("channel.v1", "message_edited", {
         **channel_base, "direction": "inbound", "replacement": "Correção exclusivamente fictícia."})
     add("channel.v1", "message_deleted", {**channel_base, "direction": "inbound"})

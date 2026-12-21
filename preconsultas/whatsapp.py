@@ -265,24 +265,7 @@ def _parse(raw, instance):
         text = message["extendedTextMessage"].get("text")
     if not isinstance(text, str) or len(text) > 2000:
         text = None
-    media = None
-    audio = message.get("audioMessage") if isinstance(message, dict) else None
-    if isinstance(audio, dict):
-        raw_mime = audio.get("mimetype", "")
-        raw_mime = raw_mime.split(";", 1)[0].strip().casefold() if isinstance(raw_mime, str) else ""
-        if not re.fullmatch(r"[a-z0-9.+-]{1,32}/[a-z0-9.+-]{1,32}", raw_mime):
-            raw_mime = "unknown"
-        mime_type = "audio/ogg" if raw_mime == "audio/ogg" else raw_mime
-        declared_size = audio.get("fileLength")
-        if type(declared_size) is not int or not 0 < declared_size <= 2**63 - 1:
-            declared_size = None
-        duration = audio.get("seconds")
-        if type(duration) is not int or duration < 0 or duration > 3600:
-            duration = None
-        ext = {"audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/wav": "wav"}.get(mime_type, "bin")
-        media = {"mime_type": mime_type[:64] or "unknown", "filename": f"whatsapp-audio.{ext}",
-                 "size_bytes": declared_size, "duration_seconds": duration,
-                 "voice_note": audio.get("ptt") is True}
+    media = _parse_inbound_media(message)
     provider_id = key.get("id")
     timestamp = data.get("messageTimestamp")
     if not valid_message_id(provider_id) or type(timestamp) is not int:
@@ -295,6 +278,57 @@ def _parse(raw, instance):
             "text": text.strip() if text else None,
             "media": media,
             "provider_id": provider_id, "occurred": occurred}
+
+
+def _parse_inbound_media(message):
+    """Normalize supported WhatsApp media metadata without trusting file bytes."""
+    if not isinstance(message, dict):
+        return None
+    found = next(((kind, message[key]) for key, kind in (
+        ("audioMessage", "audio"), ("imageMessage", "image"), ("documentMessage", "document"),
+    ) if isinstance(message.get(key), dict)), None)
+    if found is None:
+        return None
+    kind, item = found
+    raw_mime = item.get("mimetype", "")
+    raw_mime = raw_mime.split(";", 1)[0].strip().casefold() if isinstance(raw_mime, str) else ""
+    if not re.fullmatch(r"[a-z0-9.+-]{1,32}/[a-z0-9.+-]{1,32}", raw_mime):
+        raw_mime = "unknown"
+    declared_size = item.get("fileLength")
+    if type(declared_size) is not int or not 0 < declared_size <= 2**63 - 1:
+        declared_size = None
+    extension = {"audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/wav": "wav",
+                 "application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg",
+                 "image/webp": "webp"}.get(raw_mime, "bin")
+    generated_prefix = {"audio": "whatsapp-audio", "image": "whatsapp-image",
+                        "document": "whatsapp-document"}[kind]
+    raw_filename = item.get("fileName") if kind == "document" else None
+    if isinstance(raw_filename, str) and raw_filename.strip():
+        filename = re.sub(r"[\\/\x00-\x1f\x7f]", "_", raw_filename.strip())[:180].strip(" .")
+        if not filename:
+            filename = f"{generated_prefix}.{extension}"
+    else:
+        filename = f"{generated_prefix}.{extension}"
+    result = {"kind": kind, "mime_type": ("audio/ogg" if kind == "audio" and raw_mime == "audio/ogg"
+                                           else raw_mime)[:64] or "unknown",
+              "filename": filename, "size_bytes": declared_size}
+    if kind == "audio":
+        duration = item.get("seconds")
+        if type(duration) is not int or duration < 0 or duration > 3600:
+            duration = None
+        result.update(duration_seconds=duration, voice_note=item.get("ptt") is True)
+    else:
+        caption = item.get("caption")
+        if caption is not None and not isinstance(caption, str):
+            caption = None
+        if isinstance(caption, str) and len(caption) > 8000:
+            raise ChannelError("invalid_event")
+        result["caption"] = caption if isinstance(caption, str) and caption.strip() else None
+        for key in (("width", "height") if kind == "image" else ("pageCount",)):
+            value = item.get(key)
+            if type(value) is int and 0 < value <= 2**31 - 1:
+                result[key] = value
+    return result
 
 
 @transaction.atomic
@@ -735,9 +769,19 @@ def receive_webhook(raw, config):
         ).first()
         if binding and (binding.patient_id != patient_id or binding.identity_kind != "lid"):
             return _quarantine_unresolved(parsed, config)
-    content = ({"kind": "text", "text": text} if parsed.get("media") is None else {
-        "kind": "audio", "media": {"reference": event_version, **parsed["media"]},
-    })
+    media = parsed.get("media")
+    if media is None:
+        content = {"kind": "text", "text": text}
+    elif media["kind"] == "audio":
+        content = {"kind": "audio", "media": {"reference": event_version,
+                                                    **{key: value for key, value in media.items() if key != "kind"}}}
+    else:
+        content = {"kind": media["kind"],
+                   "media": {"reference": event_version, **{key: media[key]
+                              for key in ("mime_type", "filename", "size_bytes")},
+                             "width": media.get("width"), "height": media.get("height"),
+                             "page_count": media.get("pageCount")},
+                   "caption": media["caption"]}
     event = validate({
         "contract_version": "channel.v1", "operation": "message_received",
         "request_id": f"wa-{event_version}", "session_id": invite.session_id, "expected_revision": None,
@@ -766,8 +810,8 @@ def receive_webhook(raw, config):
         known.save(update_fields=["correlation_digest"])
     if created:
         if parsed.get("media") is not None:
-            from .conversation_media import queue_audio_download
-            queue_audio_download(known.pk)
+            from .conversation_media import queue_incoming_media_download
+            queue_incoming_media_download(known.pk)
         PilotWhatsAppOperationalEvent.objects.create(
             consultation_id=invite.session.consultation_id, kind="inbound_received",
         )

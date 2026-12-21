@@ -1211,3 +1211,9 @@ privado, ainda sem alimentar memória/E3 nem a conversa; essa ponte é o futuro
 escopo da I8D. Falha de serviço, formato inválido, cancelamento e áudio
 incompreensível são estados técnicos preservados, nunca resposta clínica
 automática.
+
+### I8C — imagens e PDFs pelo WhatsApp
+
+I8C reutiliza a recepção de áudio I8B, `PilotConversationMedia`, storage privado, fila `pilot_documents` e extração E7. Mensagens Evolution `imageMessage`/`documentMessage` guardam legenda e metadados fornecidos; o tamanho, formato real e páginas são revalidados após download. São admitidos JPEG/PNG/WebP e PDF até 10 MiB, com extração por página e OCR E7 para digitalizados. Resultados e arquivo original são versionados separadamente. Mídias pendentes bloqueiam mensagens posteriores somente na mesma sessão, até um resultado terminal; falhas, cancelamento e duplicatas preservam o inbox e não alteram o E3. A saída não entra na memória nem é apresentada à entrevista antes da I8D.
+
+O OpenAI Responses existente aceita anexos `input_image`/`input_file` por data URL, depois de resolver e validar a referência privada e o escopo da consulta. I8C não habilita envio externo nem chama OpenAI ou Groq. Sem mudança de modelo ou migration.

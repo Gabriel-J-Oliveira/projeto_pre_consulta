@@ -5,6 +5,7 @@ interview domain validates field allowlists, source turns, literal anchors,
 session revision and required fields before any state transition can occur.
 """
 from dataclasses import dataclass, field
+import base64
 import json
 import os
 import re
@@ -358,7 +359,7 @@ class OpenAIResponsesProvider(ChatProvider):
     name = "openai_responses"
 
     def __init__(self, endpoint: str, model: str, api_key: str, timeout: int = MAX_SECONDS,
-                 capabilities: ProviderCapabilities | None = None):
+                 capabilities: ProviderCapabilities | None = None, media_resolver=None):
         if not IDENTIFIER.fullmatch(model) or not api_key:
             raise InterpretationError("provider_not_configured")
         if urlsplit(endpoint).scheme != "https":
@@ -368,8 +369,49 @@ class OpenAIResponsesProvider(ChatProvider):
         self.api_key = api_key
         self.timeout = min(max(int(timeout), 1), MAX_SECONDS)
         self.capabilities = capabilities or ProviderCapabilities(response_format="json_schema")
+        self.media_resolver = media_resolver
         _validate_provider_capabilities(self.capabilities)
         self.last_metrics = {}
+
+    def _responses_input(self, user):
+        """Translate opaque, validated image/PDF references to official Responses input parts."""
+        if type(user) is not dict or not isinstance(user.get("sources"), list):
+            return json.dumps(user, ensure_ascii=False)
+        sources = [source for source in user["sources"] if type(source) is dict and source.get("media") is not None]
+        if not sources:
+            return json.dumps(user, ensure_ascii=False)
+        if self.media_resolver is None:
+            raise InterpretationError("multimodal_media_unavailable")
+        scope_id = user.get("consultation_id")
+        if type(scope_id) is not int or scope_id <= 0:
+            raise InterpretationError("invalid_context")
+        blocks = [{"type": "input_text", "text": json.dumps(user, ensure_ascii=False)}]
+        for source in sources:
+            media = source.get("media")
+            if (type(media) is not dict or source.get("kind") not in {"image", "pdf"}
+                    or type(media.get("reference")) is not str
+                    or type(media.get("filename")) is not str
+                    or type(media.get("size_bytes")) is not int
+                    or not 0 < media["size_bytes"] <= 10 * 1024 * 1024
+                    or media.get("mime_type") not in {"image/jpeg", "image/png", "image/webp", "application/pdf"}):
+                raise InterpretationError("invalid_context")
+            try:
+                content = self.media_resolver(scope_id, source)
+            except Exception:
+                raise InterpretationError("multimodal_media_unavailable") from None
+            if type(content) is not bytes or not content or len(content) != media["size_bytes"]:
+                raise InterpretationError("multimodal_media_unavailable")
+            encoded = base64.b64encode(content).decode("ascii")
+            mime = media["mime_type"]
+            if source["kind"] == "image" and mime.startswith("image/"):
+                blocks.append({"type": "input_image", "image_url": f"data:{mime};base64,{encoded}",
+                               "detail": "auto"})
+            elif source["kind"] == "pdf" and mime == "application/pdf":
+                blocks.append({"type": "input_file", "filename": media["filename"],
+                               "file_data": f"data:application/pdf;base64,{encoded}", "detail": "auto"})
+            else:
+                raise InterpretationError("invalid_context")
+        return [{"role": "user", "content": blocks}]
 
     def complete(self, *, system: str, user: dict, schema: dict) -> tuple[str, str]:
         self.last_metrics = {}
@@ -382,7 +424,7 @@ class OpenAIResponsesProvider(ChatProvider):
         payload = {
             "model": self.model,
             "instructions": system,
-            "input": json.dumps(user, ensure_ascii=False),
+            "input": self._responses_input(user),
             "text": {"format": output_format},
         }
         if self.capabilities.reasoning_effort is not None:
@@ -572,8 +614,9 @@ def _build_provider(config: ProviderConfig):
         return OpenAICompatibleProvider(config.endpoint, config.model, config.credential,
                                         capabilities=config.capabilities)
     if config.kind == "openai_responses":
+        from .conversation_media import resolve_ai_media
         return OpenAIResponsesProvider(config.endpoint, config.model, config.credential,
-                                       capabilities=config.capabilities)
+                                       capabilities=config.capabilities, media_resolver=resolve_ai_media)
     raise InterpretationError("unsupported_provider")
 
 

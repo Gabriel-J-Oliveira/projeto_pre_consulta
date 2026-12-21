@@ -20,6 +20,66 @@
       }
     }
   },
+  "channel.v1/message_received.image": {
+    "contract_version": "channel.v1",
+    "operation": "message_received",
+    "request_id": "request-channel.v1-message_received",
+    "session_id": null,
+    "expected_revision": null,
+    "data": {
+      "origin": "whatsapp_evolution",
+      "instance_id": "pilot-demo",
+      "participant_ref": "participant-demo",
+      "provider_message_id": "provider-message-image",
+      "event_version": "57b465aa28e1384f65a08da4d89280e049437fef6ae9f33810f66490b8bf0040",
+      "occurred_at": "2026-11-19T12:00:00Z",
+      "received_at": "2026-11-19T12:00:00Z",
+      "direction": "inbound",
+      "content": {
+        "kind": "image",
+        "media": {
+          "reference": "ref-image",
+          "mime_type": "image/jpeg",
+          "filename": "whatsapp-image.jpg",
+          "size_bytes": 2048,
+          "width": 1200,
+          "height": 800,
+          "page_count": null
+        },
+        "caption": "Anexo de exame exclusivamente fictício."
+      }
+    }
+  },
+  "channel.v1/message_received.pdf": {
+    "contract_version": "channel.v1",
+    "operation": "message_received",
+    "request_id": "request-channel.v1-message_received",
+    "session_id": null,
+    "expected_revision": null,
+    "data": {
+      "origin": "whatsapp_evolution",
+      "instance_id": "pilot-demo",
+      "participant_ref": "participant-demo",
+      "provider_message_id": "provider-message-pdf",
+      "event_version": "970de79e2513ac30abbb6b453d558ebecf300d05ba41737584dee2736783112b",
+      "occurred_at": "2026-11-19T12:00:00Z",
+      "received_at": "2026-11-19T12:00:00Z",
+      "direction": "inbound",
+      "content": {
+        "kind": "document",
+        "media": {
+          "reference": "ref-pdf",
+          "mime_type": "application/pdf",
+          "filename": "exame-ficticio.pdf",
+          "size_bytes": 2048,
+          "width": null,
+          "height": null,
+          "page_count": 1
+        },
+        "caption": "Anexo de exame exclusivamente fictício."
+      }
+    }
+  },
   "channel.v1/message_edited": {
     "contract_version": "channel.v1",
     "operation": "message_edited",
