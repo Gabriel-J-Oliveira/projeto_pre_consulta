@@ -15,6 +15,8 @@ urlpatterns = [
     path("atendimentos/<slug:slug>/estado/", views.medical_workspace_status, name="medical_workspace_status"),
     path("entrevistas/<int:session_id>/documentos/<int:document_id>/", views.medical_document,
          name="medical_document"),
+    path("entrevistas/<int:session_id>/midias/<int:media_id>/original/",
+         views.medical_conversation_media, name="medical_conversation_media"),
     path("pre-consultas/demo/", views.demo, name="demo"),
     path("pre-consultas/demo/apontamentos/", views.add_note, name="add_note"),
     path("pre-consultas/demo/correcoes/", views.correct_item, name="correct_item"),

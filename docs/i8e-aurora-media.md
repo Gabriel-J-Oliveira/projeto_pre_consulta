@@ -1,13 +1,13 @@
-# I8E — originais privados no workspace médico
+# I8E — mídia no workspace médico
 
-A interface lê os eventos multimodal_evidence da sessão autorizada, as entradas media_pending e media_failed e os downloads E7 existentes. O salto do resumo requer coincidência única do instante da evidência e do texto original. Sem correspondência única, o campo exibe sua própria fonte. A lista de anexos leva ao mesmo player ou documento da conversa.
+A linha do tempo deriva eventos multimodais da sessão autorizada. Áudio mostra player, duração, posição, velocidade e transcrição expansível. Imagens mostram miniatura e zoom. PDFs abrem no visualizador integrado. A lista Anexos leva ao mesmo item da conversa. O salto de evidência aponta para a mensagem ou origem correspondente. Processamento pendente e falha aparecem no histórico sem criar conteúdo clínico.
 
-## Contrato pendente no Django
+## Acesso aos originais
 
-Fornecer original_url em event.channel_incoming.private_media, por exemplo uma propriedade resolvida com reverse para GET /medico/entrevistas/<session_id>/midias/<media_id>/original/. Não expor blob_ref. A URL deve ser da mesma origem. Sem ela, a interface informa a indisponibilidade e mantém o texto acessível.
+GET `/medico/entrevistas/<session_id>/midias/<media_id>/original/` usa o serviço existente `conversation_media.read_media_original` em cada requisição. O serviço verifica autenticação do médico designado, clínica, aceite, sessão, associação do anexo e integridade do arquivo. A rota responde `404` para conteúdo fora do escopo ou indisponível. A resposta usa `private, no-store`, `nosniff` e nome de download sanitizado. Não expõe `blob_ref`. Não exige migração.
 
-A rota deve revalidar usuário autenticado, médico atribuído, clínica, aceite e sessão visível a cada acesso. Reutilizar conversation_media.read_media_original(session_id, media_id, actor=request.user), que verifica o escopo e a integridade do arquivo. Retornar 404 uniforme quando indisponível ou sem acesso. Em sucesso, retornar bytes originais, MIME validado, Content-Disposition attachment com nome seguro, Cache-Control private, no-store e X-Content-Type-Options nosniff. Os controles usam Blob local, sem serviço externo. Incluir os estados das mídias na versão da atualização automática e pré-carregar as relações para evitar consultas por item. Testar sessão cruzada, cancelamento, recepção, arquivo ausente e checksum inválido.
+Os eventos e estados de mídia entram na projeção da linha do tempo e na versão consultada pelo polling do workspace. A Aurora acessa o endpoint na mesma origem, cria um Blob local para reprodução/visualização e revoga a URL ao fechar o modal.
 
 ## Demonstração
 
-Na raiz, com dependências Django, Pillow, Playwright Python e Chrome, executar `python scripts/i8e_demo.py`. Abrir `artifacts/i8e/Aurora-I8E.html`. O script renderiza o template com dados fictícios, gera um tom WAV de oito segundos, uma foto e um PDF de duas páginas e intercepta as requisições no navegador. A transcrição é um exemplo visual independente do tom. As capturas são geradas em 1536 × 980 e 390 × 844. O teste não autentica no servidor nem comprova a rota pendente.
+Na raiz, com Django, Pillow, Playwright Python e Chrome, executar `python scripts/i8e_demo.py`. Abrir `artifacts/i8e/Aurora-I8E.html`. Gera um WAV sintético, uma foto e PDF de duas páginas, com capturas desktop e mobile. O texto de transcrição é fictício e não foi derivado do áudio tonal.

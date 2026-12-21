@@ -809,6 +809,25 @@ def medical_document(request, session_id, document_id):
 
 
 @login_required
+@require_GET
+def medical_conversation_media(request, session_id, media_id):
+    """Serve original WhatsApp media after E3 checks the assigned doctor's scope."""
+    from io import BytesIO
+    from . import conversation_media as conversation_media_service
+    try:
+        original = conversation_media_service.read_media_original(
+            session_id, media_id, actor=request.user,
+        )
+    except (PermissionDenied, conversation_media_service.MediaInputError):
+        raise Http404
+    response = FileResponse(BytesIO(original["content"]), content_type=original["mime_type"],
+                            as_attachment=True, filename=Path(original["filename"]).name)
+    response["Cache-Control"] = "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@login_required
 @require_POST
 def pilot_publication_action(request, session_id, action):
     """CSRF-protected E8 command endpoint. Inputs are validated by the domain service."""

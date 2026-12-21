@@ -4,7 +4,8 @@ from django.urls import reverse
 
 from .models import (
     Consultation, InterviewEvent, InterviewSession, PilotDocument,
-    PilotDocumentAttempt, PilotWhatsAppDeliveryAttempt, PilotWhatsAppInvite, PilotWhatsAppOperationalEvent,
+    PilotConversationMedia, PilotDocumentAttempt, PilotWhatsAppDeliveryAttempt,
+    PilotWhatsAppIncoming, PilotWhatsAppInvite, PilotWhatsAppOperationalEvent,
 )
 from .permissions import doctor_consultations
 from .interview_progress import project_interview_progress
@@ -148,7 +149,7 @@ def _timeline(session, include_content):
         "correction_requested", "late_response", "participant_pause", "participant_resume",
         "clarification_accepted", "clarification_not_sent", "clarification_uncertain",
         "clarification_reserve", "clarification_decision", "evaluation_begin", "evaluation_failed",
-        "document_pending",
+        "document_pending", "multimodal_evidence",
     }
     labels = {
         "accepted": "Aceite registrado", "declined": "Participação recusada",
@@ -170,6 +171,9 @@ def _timeline(session, include_content):
     events = list(InterviewEvent.objects.filter(
         session=session, kind__in=event_kinds,
     ).order_by("recorded_at", "pk"))
+    media_by_incoming = {item.incoming_id: item for item in PilotConversationMedia.objects.filter(
+        incoming__invite__session=session,
+    ).select_related("incoming").order_by("pk")}
     # E9 stores an evaluated proposal and later an applied response. The latter
     # references the former; show the original text once, in its final validated
     # context, while retaining standalone ambiguous/partial attempts.
@@ -183,6 +187,19 @@ def _timeline(session, include_content):
         if event.kind == "response_evaluated" and event.pk in evaluated_ids_applied:
             continue
         data = event.data or {}
+        if event.kind == "multimodal_evidence":
+            media = media_by_incoming.get(event.channel_incoming_id)
+            if media is not None:
+                items.append({
+                    "at": media.received_at, "order": (0, event.pk), "direction": "patient",
+                    "kind": media.kind, "label": "Áudio enviado" if media.kind == "audio" else "Documento enviado",
+                    "text": data.get("caption", ""), "source": data.get("source_kind", "patient_document"),
+                    "validated": True, "proposed_fields": [], "transcript": data.get("source_text", ""),
+                    "original_url": reverse("preconsultas:medical_conversation_media",
+                                             args=[session.pk, media.pk]),
+                    "filename": media.filename, "mime_type": media.mime_type,
+                })
+            continue
         text = data.get("source_text")
         is_raw_response = event.kind in {"response", "response_evaluated", "accepted", "declined",
                                          "confirmed", "correction_requested", "late_response"}
@@ -208,6 +225,21 @@ def _timeline(session, include_content):
                           "validated": False, "proposed_fields": []})
     invite = PilotWhatsAppInvite.objects.filter(session=session).first()
     if invite:
+        pending_media = PilotWhatsAppIncoming.objects.filter(
+            invite=invite, state__in=("media_pending", "media_failed"),
+        ).select_related("private_media").order_by("occurred_at", "pk")
+        for incoming in pending_media:
+            media = getattr(incoming, "private_media", None)
+            if media is not None:
+                items.append({
+                    "at": incoming.occurred_at, "order": (0, incoming.pk), "direction": "patient",
+                    "kind": media.kind, "label": "Arquivo recebido",
+                    "text": "", "source": incoming.state, "validated": False,
+                    "proposed_fields": [], "transcript": "",
+                    "original_url": reverse("preconsultas:medical_conversation_media",
+                                             args=[session.pk, media.pk]),
+                    "filename": media.filename, "mime_type": media.mime_type,
+                })
         outbounds = list(invite.outbound_messages.order_by("created_at", "pk"))
         observed_ids = set(PilotWhatsAppOperationalEvent.objects.filter(
             outbound_id__in=[item.pk for item in outbounds], kind="outbound_response_observed",

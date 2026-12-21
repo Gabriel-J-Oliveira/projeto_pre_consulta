@@ -239,6 +239,27 @@ class I8DMultimodalTests(WhatsAppE9Fixture, TestCase):
         self.assertNotIn("ficticio.pdf", shaped[0]["content"][0]["text"])
         self.assertIn("test-model", response.model)
 
+    def test_medical_workspace_serves_original_media_only_to_assigned_doctor(self):
+        from django.urls import reverse
+
+        audio_bytes = opus_ogg()
+        media = self._receive_media("I8D-WORKSPACE-AUDIO", "audio", audio_bytes,
+                                    "relato.ogg", "audio/ogg", 10)
+        self._process_audio(media)
+        from . import medical_workspace
+        projection = medical_workspace.consultation_workspace(self.case.slug, actor=self.doctor_user)
+        audio_turn = next(item for item in projection["timeline"] if item.get("kind") == "audio")
+        self.assertEqual(audio_turn["original_url"], reverse(
+            "preconsultas:medical_conversation_media", args=[self.session_id, media.pk],
+        ))
+        self.client.force_login(self.doctor_user)
+        response = self.client.get(audio_turn["original_url"])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(b"".join(response.streaming_content), audio_bytes)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.client.force_login(self.reception_user)
+        self.assertEqual(self.client.get(audio_turn["original_url"]).status_code, 404)
+
 
 class _Transcript:
     processor_id = "synthetic-i8d-transcriber"
