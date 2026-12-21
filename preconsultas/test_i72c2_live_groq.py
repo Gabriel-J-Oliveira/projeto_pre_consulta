@@ -76,26 +76,26 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
             "PRECONSULTA_AI_API_KEY": api_key,
         }
         profiles = [
-            ("prolixo", "Venho sentindo uma dor fictícia no ombro direito desde o começo da semana."),
-            ("lacônico", "Dor no joelho, começou há quatro dias."),
-            ("coloquial", "Meu pescoço tá doendo faz uns dias e ontem piorou."),
-            ("curto", "Dor no braço desde ontem."),
-            ("espontâneo", "Uma dor na perna começou há três dias e atrapalha caminhar."),
-            ("contextual", "Estou com desconforto no punho há uma semana, ficou mais forte hoje."),
-            ("erro informal", "to com dor no ombro desde uns 5 dias e pioro ontem"),
-            ("objetivo", "Dor fictícia no joelho direito há cinco dias."),
-            ("narrativo", "Depois de uma caminhada, comecei a sentir dor no tornozelo; agora está mais intensa."),
-            ("complementar", "Dor no ombro, há dois dias, piorou hoje e dificulta dormir."),
-            ("lacônico", "Minha garganta dói desde ontem."),
-            ("coloquial", "A lombar começou a incomodar semana passada e não melhorou."),
-            ("prolixo", "Tenho dor fictícia no joelho esquerdo há seis dias; ontem aumentou e subir escadas ficou difícil."),
-            ("curto", "Dor de cabeça desde hoje."),
-            ("correção", "Dor fictícia no cotovelo, começou há quatro dias; na verdade, há cinco."),
-            ("fora de ordem", "Tenho dificuldade para caminhar por causa de uma dor que começou há três dias."),
-            ("negativo", "Dor no ombro desde ontem, sem piora até agora."),
-            ("complementar", "Dor fictícia no tornozelo há uma semana, ontem piorou e atrapalha trabalhar."),
-            ("contraditório", "Acho que comecei a sentir isso há poucos dias."),
-            ("prolixo", "Sinto desconforto no joelho há cinco dias, piorou bastante ontem e limita as escadas."),
+            ("prolixo", "Estou com dor fictícia no joelho direito há cinco dias. Ontem piorou bastante e subir escadas ficou difícil. Tenho uma condição fictícia de pressão alta e tomo o medicamento fictício Alfa diariamente. Não tenho alergias conhecidas, não lembro de histórico anterior, não vou enviar documentos e não tenho mais nada a acrescentar."),
+            ("lacônico", "Joelho esquerdo dói há uma semana; piorou ontem; escadas difíceis. Sem histórico, sem remédios, sem alergias, sem documentos, nada mais."),
+            ("coloquial", "Meu pescoço tá doendo faz uns cinco dias, ontem piorô e atrapalha dormir. N lembro de histórico. Não tomo remédio, sem alergia, sem documento e sem mais coisa."),
+            ("curto", "Dor fictícia no braço desde ontem, piorou hoje, difícil trabalhar; histórico não sei; medicamento nenhum; alergia não sei; sem docs; nada mais."),
+            ("espontâneo", "Uma dor fictícia na perna começou há três dias e atrapalha caminhar. Tenho histórico de uma cirurgia antiga, uso o medicamento fictício Beta à noite, sem alergias conhecidas, sem documentos e sem complemento."),
+            ("contextual", "Estou com desconforto fictício no punho há uma semana, ficou mais forte hoje e dificulta segurar objetos. Não conheço meu histórico, não uso medicamentos, não sei se tenho alergia, não enviarei documentos e não acrescento mais nada."),
+            ("erro informal", "to com dor ficticia no ombro desde uns 5 dias e pioro ontem, ta dificil dormir. sem historico, tomo remedio ficticio Gama de manhã, sem alergia, sem doc, nada mais."),
+            ("objetivo", "Dor fictícia no joelho direito há cinco dias, piora ontem, limita escadas. Histórico: nada conhecido. Medicação: nenhuma. Alergias: nenhuma conhecida. Documentos: não enviarei. Complemento: nenhum."),
+            ("narrativo", "Depois de uma caminhada, começou uma dor fictícia no tornozelo há quatro dias; agora está mais intensa e atrapalha andar. Não sei meu histórico nem minhas alergias, não tomo remédios, não mandarei documento e não tenho outra informação."),
+            ("complementar", "Dor fictícia no ombro há dois dias, piorou hoje e dificulta dormir. Tenho uma condição fictícia anterior, uso medicamento fictício Delta todo dia, sem alergias, sem documentos e sem algo adicional."),
+            ("lacônico", "Garganta fictícia dolorida desde ontem, pior hoje, engolir difícil. Histórico desconhecido; remédio nenhum; alergias desconhecidas; sem docs; nada a acrescentar."),
+            ("coloquial", "A lombar começou a incomodar semana passada e não mudou. Atrapalha ficar em pé. Não sei do histórico, tomo o fictício Épsilon à noite, sem alergia, sem documento, sem mais."),
+            ("prolixo", "Tenho dor fictícia no joelho esquerdo há seis dias; ontem aumentou e subir escadas ficou difícil. Não lembro de doença ou cirurgia, não uso remédio, não tenho alergias conhecidas, não enviarei documentos e não há outra informação."),
+            ("curto", "Dor fictícia na cabeça desde hoje, sem piora, atrapalha estudar; histórico e alergias não sei; uso medicamento fictício Zeta se necessário; sem docs; nada mais."),
+            ("correção", "Dor fictícia no cotovelo, começou há quatro dias; corrigindo, começou há cinco. Piorou ontem, atrapalha escrever. Sem histórico, sem remédios, sem alergias, sem documentos, nada adicional."),
+            ("fora de ordem", "Tenho dificuldade para caminhar por uma dor fictícia que começou há três dias e piorou ontem. Não sei alergias; já fiz uma cirurgia fictícia antiga; tomo medicamento fictício Eta à noite; não enviarei documentos e não acrescento nada."),
+            ("negativo", "Dor fictícia no ombro desde ontem, sem piora até agora e sem impacto na rotina. Histórico desconhecido, não uso medicamento, não tenho alergia conhecida, sem documento e sem complemento."),
+            ("complementar", "Dor fictícia no tornozelo há uma semana, ontem piorou e atrapalha trabalhar. Tenho histórico fictício de asma, uso medicamento fictício Teta diariamente, não conheço alergias, não envio documento e nada mais."),
+            ("contraditório", "A dor fictícia no joelho começou ontem, mas também há uma semana; ainda não tenho certeza. Piora ao andar. Histórico, medicamento e alergias não sei; sem documento e sem complemento."),
+            ("prolixo", "Sinto desconforto fictício no joelho há cinco dias, piorou bastante ontem e limita as escadas. Não tenho histórico conhecido, tomo medicamento fictício Iota pela manhã, não tenho alergias conhecidas, não enviarei documentos e não quero acrescentar mais."),
         ]
         stage_answers = {
             "P2": ("Começou há quatro dias e ontem piorou.", "Faz três dias; no começo era leve e aumentou ontem."),
@@ -107,6 +107,7 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
             "P8": ("Não tenho informações adicionais.", "Quero acrescentar que o desconforto aparece à noite."),
         }
         metrics = {"calls": 0, "accepted": 0, "fallbacks": 0, "rejections": 0,
+                   "validator_rejections": 0, "unknown_fields": 0,
                    "latency_ms": [], "prompt_tokens": 0, "completion_tokens": 0,
                    "covered_fields": 0, "expected_fields": 0, "completed": 0,
                    "redundant_stages": 0, "unauthorized_transitions": 0,
@@ -189,8 +190,10 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                     if session.current_question != stage:
                         metrics["redundant_stages"] += 1
                         answer = session.answers.get(stage, {})
-                        if answer.get("outcome") in {"answered", "unknown", "declined", "not_applicable"}:
+                        if answer.get("outcome") == "answered":
                             metrics["covered_fields"] += len(required)
+                        elif answer.get("outcome") in {"unknown", "declined"}:
+                            metrics["unknown_fields"] += len(required)
                         continue  # The existing E3 memory projection already satisfied this stage.
                     if stage == "P1":
                         text = profiles[index][1]
@@ -219,7 +222,11 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                             metrics["accepted"] += 1
                         else:
                             metrics["fallbacks"] += 1
+                            if response_event.data.get("interpreter", {}).get("provider") == "rejected":
+                                metrics["validator_rejections"] += 1
                         metrics["covered_fields"] += len(required & set(response_event.data.get("fields", {})))
+                        if response_event.data.get("outcome") in {"unknown", "declined"}:
+                            metrics["unknown_fields"] += len(required)
                     time.sleep(PACE_SECONDS)
                 session = InterviewSession.objects.get(pk=session_id)
                 if session.state == "awaiting_confirmation":
@@ -262,6 +269,8 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
             **metrics,
             "average_latency_ms": average_latency,
             "total_tokens": metrics["prompt_tokens"] + metrics["completion_tokens"],
+            "known_field_coverage_percent": round(100 * metrics["covered_fields"] / metrics["expected_fields"], 1)
+            if metrics["expected_fields"] else 0,
             "interviews": len(sessions),
             "whatsapp_transport": "fake_only",
             "provider": "Groq OpenAI-compatible endpoint",
