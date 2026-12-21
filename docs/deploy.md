@@ -1711,22 +1711,24 @@ aplicar; mantenha a release anterior para rollback de código, preservando o
 schema aditivo e o volume privado.
 
 Transcrição externa fica desligada por padrão. Para homologar explicitamente,
-configure no worker, por secret/env protegido e fora do Git:
+configure no ambiente privado da release; o Compose injeta essas variáveis
+somente no `worker`:
 
 ```text
 PRECONSULTA_TRANSCRIPTION_ENABLED=true
 PRECONSULTA_TRANSCRIPTION_ALLOW_EXTERNAL_DATA=true
-PRECONSULTA_TRANSCRIPTION_PROVIDER=openai
-PRECONSULTA_TRANSCRIPTION_BASE_URL=https://api.openai.com/v1
-PRECONSULTA_TRANSCRIPTION_MODEL=gpt-transcribe
+PRECONSULTA_TRANSCRIPTION_PROVIDER=groq
+PRECONSULTA_TRANSCRIPTION_BASE_URL=https://api.groq.com/openai/v1
+PRECONSULTA_TRANSCRIPTION_MODEL=whisper-large-v3-turbo
 PRECONSULTA_TRANSCRIPTION_API_KEY=<secret operacional>
 ```
 
-A alternativa `PRECONSULTA_TRANSCRIPTION_PROVIDER=groq` usa endpoint e modelo
-compatíveis para desenvolvimento. A habilitação também exige gate externo ativo
-para a sessão; sem ele, o arquivo permanece preservado e a tentativa registra
-`external_data_not_authorized`. Falhas transitórias recebem retry limitado;
-áudio incompreensível e falhas finais permanecem registradas sem virar resposta.
+A chave pode reutilizar a credencial Groq já configurada para inferência textual,
+sem duplicá-la no Git. Mantenha o arquivo de ambiente com permissões restritas.
+A habilitação também exige gate externo ativo para a sessão; sem ele, o arquivo
+permanece preservado e a tentativa registra `external_data_not_authorized`.
+Falhas transitórias recebem retry limitado; áudio incompreensível e falhas finais
+permanecem registradas sem virar resposta.
 O resultado `transcription.v1` fica privado e ligado à versão original; não entra
 na conversa, memória ou E3 até a I8D.
 
