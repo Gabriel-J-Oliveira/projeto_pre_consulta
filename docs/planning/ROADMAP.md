@@ -3277,3 +3277,37 @@ Base: PR #42, `d853b42b33e62ae55a56dcc4cebbd161c5c2da7c`; implementação em `co
 A mídia usa `PilotConversationMedia`, o armazenamento privado I8A/E7, Celery `pilot_documents` e `document.v1`/extrator E7 existentes. PDF textual, PDF digitalizado e imagens JPEG/PNG/WebP são aceitos até 10 MiB e 50 páginas (PDF). OCR local identifica as páginas e registra sua proveniência; não são inventadas coordenadas/áreas de origem. Resultado extraído, original e falha/ilegibilidade ficam separados. Mídias e texto permanecem ordenados por evento dentro da sessão; resultado terminal libera o próximo item, e outras sessões não bloqueiam. Cancelamento impede aplicar resultado e preserva original, inbox e auditoria.
 
 A integração do conteúdo à memória conversacional e às perguntas continua para I8D. O adapter oficial OpenAI Responses foi preparado para receber `input_image` e `input_file` com dados resolvidos do armazenamento privado somente quando uma futura requisição autorizada passar pelo gateway; checa escopo de consulta, sessão, versão, referência, metadados e checksum. Não houve chamadas reais à OpenAI/Groq nem habilitação de transmissão externa. Nenhuma migração foi adicionada. Validação local: 110 testes focados aprovados (3 skips) e regressão completa `preconsultas`: 591 aprovados (26 skips). `manage.py check`, ausência de migration, `compileall` e CLI de contratos passaram. CI PostgreSQL 17/Redis aprovada (run 50851791150). As portas SSH 22 e HTTP 18000 em 192.168.106.112 não responderam; homologação não foi modificada.
+
+### I8D — integração multimodal à inteligência conversacional (21/12/2026)
+
+Sobre a base final da PR #43 (`5d75232`), os resultados de `transcription.v1`
+e `document.v1` passam a ser registrados como eventos de evidência de mídia
+com referência à entrada WhatsApp, mídia original, versão e resultado. Áudio é
+identificado como transcrição de relato do paciente; OCR de foto/PDF permanece
+identificado como conteúdo documental. Esses eventos alimentam `semantic_history`
+e o mesmo `interpret_answer`/gateway existente, com os campos e citações
+validados pelo E3. Observações antecipadas podem completar a projeção somente
+quando os requisitos da etapa estiverem satisfeitos; o E3 continua dono das
+transições e do envio seguinte. Divergências permanecem como observações com
+origens distintas, sem promoção de OCR a fala do paciente.
+
+Quando OpenAI Responses está habilitado sob o gate existente, o worker pode
+fornecer imagens/PDFs anteriores na requisição multimodal nativa. Referências
+privadas, IDs de banco e nomes de upload são resolvidos/retirados localmente;
+apenas o conteúdo autorizado e o contexto necessário saem ao provedor. Sem
+provider, a mídia processada continua preservada como fonte para a próxima
+interação e não é marcada como falha. P9 inclui transcrições e conteúdo de
+páginas na recapitulação; candidatos E8 passam a carregar mídia, extrações,
+versões e lacunas de processamento. Nenhuma migração, mudança no frontend ou
+chamada real a Groq/OpenAI foi necessária.
+
+Validação local desta branch: 2 testes E2E multimodais passaram; a regressão
+completa `preconsultas` passou com 593 testes e 26 skips. O caso integrado
+percorre texto, OGG/Opus, imagem, PDF, texto posterior, confirmação P9, candidato
+e publicação médica explícita; verifica origens de memória, referências e
+snapshot imutável. O teste do adapter confirma `input_image` e `input_file`
+para OpenAI Responses sem serializar ID de consulta, ID de mídia ou nome do
+arquivo do upload. `manage.py check`, `makemigrations --check --dry-run`,
+`compileall` e `git diff --check` passaram. Testes locais usaram SQLite isolado
+e adapters sintéticos; PostgreSQL 17/Redis fica para a CI da PR. Nenhum deploy,
+envio WhatsApp ou transmissão externa foi executado.

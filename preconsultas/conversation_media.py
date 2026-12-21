@@ -457,10 +457,11 @@ def _finish(media_id, attempt_id, result, transient):
     if attempt.state != "processing":
         return
     channel_media = media.metadata.get("transport") == "whatsapp_evolution"
+    session = None
     if channel_media:
         incoming = PilotWhatsAppIncoming.objects.select_for_update().get(pk=media.incoming_id)
         try:
-            _authorized_incoming(incoming.pk)
+            _incoming, session = _authorized_incoming(incoming.pk)
             active = incoming.state == "media_pending"
         except (PermissionDenied, InterviewSession.DoesNotExist):
             active = False
@@ -518,9 +519,61 @@ def _finish(media_id, attempt_id, result, transient):
     PilotConversationMedia.objects.filter(pk=media.pk).update(
         state=media.state, available_at=media.available_at, failure_code=failure_code or "",
     )
+    # The durable processing result becomes an interview source only after it
+    # succeeded and while the authenticated session is still active. Keep the
+    # original media row and this derived, versioned event linked; never turn
+    # OCR into a patient-spoken response.
+    if (media.state == "succeeded" and channel_media and incoming.state == "media_processed"
+            and session.state == "in_progress"):
+        source_text, pages, segments = _semantic_source(result, media.kind)
+        if source_text:
+            already_recorded = InterviewEvent.objects.filter(
+                session=session, kind="multimodal_evidence",
+                data__source_version=media.source_version,
+                data__result_version=attempt.result_version,
+            ).exists()
+            if not already_recorded:
+                InterviewEvent.objects.create(
+                    session=session, actor=None, revision=None, kind="multimodal_evidence",
+                    origin="whatsapp_evolution", channel_incoming=incoming,
+                    data={
+                        "source_kind": "patient_audio_transcript" if media.kind == "audio" else "patient_document",
+                        "media_kind": media.kind, "media_id": media.pk,
+                        "source_version": media.source_version,
+                        "result_version": attempt.result_version,
+                        "source_text": source_text[:12_000],
+                        "pages": pages, "segments": segments,
+                        "caption": media.metadata.get("caption") or "",
+                        "mime_type": media.mime_type,
+                    },
+                )
 
 
-def process_media(media_id, *, transcriber=None):
+def _semantic_source(envelope, kind):
+    """Return bounded text and locations from a successful I8 processing result."""
+    if kind == "audio":
+        result = (envelope or {}).get("result", {})
+        if result.get("status") != "succeeded" or not isinstance(result.get("transcript"), str):
+            return "", [], []
+        transcript = result["transcript"].strip()
+        segments = [
+            {key: item[key] for key in ("start_ms", "end_ms", "text") if key in item}
+            for item in result.get("segments", []) if type(item) is dict
+        ]
+        return transcript, [], segments
+    data = (envelope or {}).get("result", {}).get("data", {})
+    if data.get("status") != "succeeded":
+        return "", [], []
+    pages = []
+    for page in data.get("pages", []):
+        if type(page) is dict and type(page.get("number")) is int and isinstance(page.get("text"), str):
+            pages.append({"number": page["number"], "text": page["text"][:4_000],
+                          "version": page.get("version", "")})
+    text = "\n".join(f"Página {item['number']}: {item['text']}" for item in pages).strip()
+    return text, pages, []
+
+
+def process_media(media_id, *, transcriber=None, semantic_provider=None):
     """Run one durable job outside DB locks; repeated calls are idempotent."""
     claimed = _claim(media_id, transcriber=transcriber)
     if claimed is None:
@@ -528,6 +581,20 @@ def process_media(media_id, *, transcriber=None):
     media, attempt, transcriber = claimed
     result, transient = _process(media, attempt, transcriber)
     _finish(media.pk, attempt.pk, result, transient)
+    if not transient and result.get("contract_version") in {"transcription.v1", "document.v1"}:
+        try:
+            from .interview import interpret_multimodal_source
+            progress = interpret_multimodal_source(media.pk, provider=semantic_provider)
+            if progress:
+                from . import whatsapp
+                current = PilotConversationMedia.objects.select_related("incoming__invite").get(pk=media.pk)
+                whatsapp._queue_outbound(current.incoming.invite, progress,
+                                         correlation_digest=current.incoming.correlation_digest)
+        except Exception:
+            # Media processing remains durable even when semantic inference is
+            # unavailable. Its transcript/OCR source is still available to the
+            # next ordinary interview turn; do not mark the media as failed.
+            pass
     return True
 
 
@@ -562,7 +629,7 @@ def _fail_unavailable_audio(media, *, code):
         PilotWhatsAppIncoming.objects.filter(pk=incoming.pk, state="media_pending").update(state="media_failed")
 
 
-def drain_media(*, media_client=None, transcriber=None):
+def drain_media(*, media_client=None, transcriber=None, semantic_provider=None):
     expired = PilotConversationMediaAttempt.objects.filter(
         state="processing", lease_until__lte=timezone.now(),
     ).order_by("pk").first()
@@ -629,7 +696,7 @@ def drain_media(*, media_client=None, transcriber=None):
                 if ai_session_gate.active_external_gate_event(media.incoming.invite.session_id) is None:
                     _fail_unavailable_audio(media, code="external_data_not_authorized")
                     return True
-        if process_media(media.pk, transcriber=transcriber):
+        if process_media(media.pk, transcriber=transcriber, semantic_provider=semantic_provider):
             return True
     return False
 
