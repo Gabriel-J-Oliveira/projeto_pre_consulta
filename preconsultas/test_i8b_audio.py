@@ -311,6 +311,8 @@ class TranscriptionAdapterTests(TestCase):
         self.assertEqual(http_request.get_method(), "POST")
         self.assertIn(b'name="model"', http_request.data)
         self.assertIn(b'gpt-transcribe', http_request.data)
+        self.assertIn(b'name="response_format"\r\n\r\njson\r\n', http_request.data)
+        self.assertNotIn(b'name="response_format"\r\n\r\n\r\njson', http_request.data)
         self.assertIn(b'filename="voice.ogg"', http_request.data)
         self.assertIn(opus_ogg(), http_request.data)
         self.assertEqual(result["status"], "succeeded")

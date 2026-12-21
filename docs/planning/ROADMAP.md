@@ -3311,3 +3311,45 @@ arquivo do upload. `manage.py check`, `makemigrations --check --dry-run`,
 `compileall` e `git diff --check` passaram. Testes locais usaram SQLite isolado
 e adapters sintéticos; PostgreSQL 17/Redis fica para a CI da PR. Nenhum deploy,
 envio WhatsApp ou transmissão externa foi executado.
+
+### I8E — experiência multimodal no workspace médico e homologação (21/12/2026)
+
+PR #45, branch `codex/i8e-aurora-media`, iniciou no commit `f5af391` (CI run
+`50871581847`). A publicação foi concluída no commit corretivo
+`d0017aeb07c0215eccac2f6ebf09290e14feb119` (CI run `50880022996`, sucesso).
+O workspace preserva o desenho Astra em duas colunas, projeta áudio, transcrição,
+imagens, PDFs, fontes e download autenticado; não há mudança de E3 ou de regras
+clínicas.
+
+Na primeira validação Groq real, o adapter de transcrição recebeu HTTP 400
+`invalid_response_format`: o multipart incluía uma linha vazia extra no campo
+`response_format`. A correção mínima em `audio_transcription.py` codifica uma
+única separação entre cabeçalhos e conteúdo e adiciona regressão ao teste de
+adapter. O Compose passa as variáveis de transcrição somente ao worker e mantém
+os defaults externos desligados. Em homologação, a chave Groq já protegida no
+arquivo privado de ambiente foi reutilizada; nenhum segredo foi versionado ou
+impresso.
+
+Release isolada `/opt/preconsulta/releases/i8e-d0017ae`, imagem
+`preconsulta-e2-app:i8e-d0017ae`. Migrações 0032 e 0033 já estavam aplicadas;
+0034 e 0035 foram aplicadas após conferência do plano. `showmigrations` não
+mostra pendências e `makemigrations --check --dry-run` não encontrou drift.
+`web`, `worker` e `document-worker` estão saudáveis. PostgreSQL 17, Redis e
+Evolution continuam saudáveis; Evolution não foi reiniciada nem alterada.
+
+Inferência real Groq de texto sintético passou antes do rebuild final, em 804 ms,
+com modelo `qwen/qwen3.8-27b`; transcrição real do WAV TTS sintético passou no
+worker da release final, com `whisper-large-v3-turbo`, status `succeeded`, em
+510 ms. Nenhum áudio ou mensagem de paciente foi enviado. O processamento E7
+passou em 12 testes focados, incluindo o adapter multipart; a CI PostgreSQL
+17/Redis da PR aprovou a regressão. Um smoke adicional em SQLite isolado passou
+47/49 testes: duas expectativas de avanço em I8C/I8D falharam nesse backend,
+enquanto a CI PostgreSQL passou; o banco compartilhado não foi usado para testes.
+
+O worker confirma a política global de gate, duas entradas de contato de teste
+configuradas e uma autorização fictícia persistida no escopo paciente/clínica/
+instância. A aprovação continua vinculada a esse escopo; cadastro novo não ganha
+autorização por semelhança de telefone. O túnel SSH local encaminha
+`127.0.0.1:18000` para a porta local da VM; login respondeu HTTP 200. Aurora de
+recepção e painel médico exigem autenticação. Nenhuma mensagem externa foi
+enviada.

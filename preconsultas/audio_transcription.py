@@ -15,8 +15,10 @@ MAX_SECONDS = 40
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,119}\Z")
 
 
-def _field(name, value):
-    return f"--{name}\r\n".encode("ascii") + value + b"\r\n"
+def _field(boundary, name, value):
+    """Encode one multipart field with exactly one header/body separator."""
+    headers = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n")
+    return headers.encode("ascii") + value + b"\r\n"
 
 
 class MultipartTranscriber:
@@ -50,8 +52,7 @@ class MultipartTranscriber:
         boundary = "lume-" + uuid4().hex
         pieces = []
         for name, value in (("model", self.model), ("response_format", "json"), ("language", "pt")):
-            pieces.append(_field(f"{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n",
-                                 value.encode("utf-8")))
+            pieces.append(_field(boundary, name, value.encode("utf-8")))
         filename = request["source"]["media"]["filename"]
         mime_type = request["source"]["media"]["mime_type"]
         pieces.append((f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "

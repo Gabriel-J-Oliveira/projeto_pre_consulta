@@ -1,0 +1,19 @@
+<template id="media-turns">
+  {% for item in timeline %}
+    {% if item.kind %}
+      <article class="bubble patient media-turn" tabindex="-1" data-kind="{{ item.kind }}"
+               data-sort="{{ item.at|date:'U.u' }}" data-at="{{ item.at|date:'U.u' }}"
+               data-file="{{ item.original_url }}" data-name="{{ item.filename }}" data-mime="{{ item.mime_type }}">
+        <div class="line"><strong>Paciente</strong><time>{{ item.at|date:"d/m · H:i" }}</time></div>
+        <div class="file-slot"></div>
+        {% if item.text %}<p>{{ item.text }}</p>{% endif %}
+        {% if item.transcript %}<details data-extract><summary>{% if item.kind == "audio" %}Transcrição{% else %}Texto do documento{% endif %}</summary><p data-quote>{{ item.transcript }}</p></details>{% endif %}
+        {% if item.source == "media_pending" %}<small role="status" class="processing">Processando arquivo…</small>{% elif item.source == "media_failed" %}<small class="media-error">Falha ao processar o arquivo.</small>{% endif %}
+      </article>
+    {% endif %}
+  {% endfor %}
+</template>
+<dialog id="media-viewer" aria-labelledby="viewer-name">
+  <div class="viewer-bar"><strong id="viewer-name"></strong><a class="link" download>Baixar original</a><button class="btn" aria-label="Fechar visualizador" autofocus>×</button></div>
+  <div class="viewer-body"></div>
+</dialog>
