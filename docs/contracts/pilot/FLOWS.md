@@ -207,8 +207,9 @@ automaticamente. A confirmação P9 pode ser apenas `CONFIRMO`; o servidor vincu
 ao prompt e à versão corrente apresentados, rejeita respostas anteriores/obsoletas
 e não depende de hash digitado pelo participante. `CORRIGIR P1` a
 `CORRIGIR P8` reabre apenas o bloco indicado e invalida a recapitulação anterior.
-P7 registra apenas a decisão; arquivos e
-anexos enviados pelo WhatsApp são ignorados nesta etapa e continuam no escopo E10.
+P7 registra apenas a decisão clínica documental; I8C recebe imagens/PDFs como
+artefatos privados com extração independente, sem inserir seu conteúdo na
+entrevista. A influência do conteúdo em memória ou perguntas permanece para I8D.
 
 Entradas e respostas clínicas permanecem no histórico privado da entrevista,
 com origem WhatsApp e vínculo ao evento recebido. O ator de auditoria desses
@@ -260,3 +261,9 @@ origem e tentativas; falha de download/transcrição, áudio sem fala, cancelame
 e resposta inválida permanecem registrados sem virar resposta clínica nem mover
 o E3. A transcrição ainda não é aplicada à memória/E3 nesta etapa; isso fica para
 I8D. Recepção não recebe acesso a bytes, transcrição ou detalhes clínicos.
+
+### I8C — imagem e PDF pelo WhatsApp
+
+`imageMessage` e `documentMessage` são normalizados após autenticação e associação da identidade à única entrevista compatível. O webhook armazena o evento idempotente e metadados disponíveis (incluindo legenda e dimensões ou contagem declarada de páginas), sem aceitar URL, base64 ou nome de arquivo como identidade. O worker de documentos busca a mídia pelo ID do provedor, valida os bytes e persiste o original privado, hash e versão. PDFs textuais ou digitalizados e fotos JPEG/PNG/WebP usam o extrator E7 já instalado, `document.v1` e a fila `pilot_documents`. Resultados são por página; a origem de página é preservada. O extrator atual não dá coordenadas de regiões, portanto não se registram caixas nem alegações de localização visual.
+
+PDF/imagem ilegível, mídia inválida, falha de download e cancelamento mantêm o evento e estado técnico separados de sucesso extraído. Resultados concluídos ou falhos liberam a próxima mensagem da mesma entrevista; falha transitória com retry conhecido continua como barreira até resultado terminal. Outra entrevista não fica bloqueada. Não se extraem nem se aplicam dados à memória/E3 nesta etapa. O adaptador oficial OpenAI Responses está preparado para futuro uso de `input_file`/`input_image` por referência privada validada, mas nenhuma chamada externa é executada ou autorizada por I8C.

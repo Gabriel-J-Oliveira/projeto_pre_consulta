@@ -116,6 +116,52 @@ class ConversationalAIContractTests(TestCase):
                                                 "prompt_tokens": 112, "completion_tokens": 21})
         self.assertNotIn("fictional-key", repr(provider.capabilities))
 
+    def test_official_responses_gateway_maps_private_image_and_pdf_references_to_native_parts(self):
+        image_bytes = b"synthetic-png-image"
+        pdf_bytes = b"%PDF-1.4 synthetic document"
+        resolved = []
+
+        def resolve(consultation_id, source):
+            resolved.append((consultation_id, source["source_id"]))
+            return image_bytes if source["kind"] == "image" else pdf_bytes
+
+        provider = OpenAIResponsesProvider(
+            "https://api.openai.com/v1", "gpt-test", "fictional-key", media_resolver=resolve,
+        )
+        user = {"consultation_id": 321, "sources": [
+            {"source_id": 1, "version": "a" * 64, "kind": "image", "text": "",
+             "media": {"reference": "img-ref", "mime_type": "image/png", "filename": "foto.png",
+                       "size_bytes": len(image_bytes)}},
+            {"source_id": 2, "version": "b" * 64, "kind": "pdf", "text": "",
+             "media": {"reference": "pdf-ref", "mime_type": "application/pdf", "filename": "laudo.pdf",
+                       "size_bytes": len(pdf_bytes)}},
+        ]}
+        response = BytesIO(json.dumps({
+            "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "{}"}]}],
+        }).encode())
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value = response
+            provider.complete(system="instructions", user=user, schema=_schema(["onset"]))
+        sent = json.loads(opener.return_value.open.call_args.args[0].data)
+        content = sent["input"][0]["content"]
+        image_part, pdf_part = content[1:]
+        self.assertEqual(image_part["type"], "input_image")
+        self.assertEqual(image_part["image_url"], "data:image/png;base64," +
+                         __import__("base64").b64encode(image_bytes).decode("ascii"))
+        self.assertEqual((pdf_part["type"], pdf_part["filename"]), ("input_file", "laudo.pdf"))
+        self.assertTrue(pdf_part["file_data"].startswith("data:application/pdf;base64,"))
+        self.assertEqual(resolved, [(321, 1), (321, 2)])
+
+    def test_official_responses_gateway_rejects_multimodal_sources_without_scope_or_resolver(self):
+        user = {"sources": [{"source_id": 1, "kind": "pdf", "media": {
+            "reference": "pdf-ref", "mime_type": "application/pdf", "filename": "laudo.pdf", "size_bytes": 8,
+        }}]}
+        provider = OpenAIResponsesProvider("https://api.openai.com/v1", "gpt-test", "fictional-key")
+        with self.assertRaises(InterpretationError) as caught:
+            provider.complete(system="instructions", user=user, schema=_schema(["onset"]))
+        self.assertEqual(caught.exception.code, "multimodal_media_unavailable")
+
     def test_official_openai_responses_refusal_and_incomplete_status_fail_closed(self):
         provider = OpenAIResponsesProvider("https://api.openai.com/v1", "gpt-test", "fictional-key")
         cases = [

@@ -10,9 +10,10 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from . import aurora_services, interview, whatsapp
+from . import aurora_services, conversation_media, interview, whatsapp
 from .conversational_ai import Interpretation, InterpretationError, RecapCorrection
-from .models import (Clinic, Consultation, InterviewEvent, InterviewSession, Patient, ReceptionProfile,
+from .models import (Clinic, Consultation, InterviewEvent, InterviewSession, Patient, PilotConversationMedia,
+                     ReceptionProfile,
                      PilotWhatsAppDeliveryAttempt, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOperationalEvent,
                      PilotWhatsAppOutbound)
@@ -261,9 +262,16 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
             if index == 7:
                 media = self.event("", "IN-P7-MEDIA")
                 media["data"]["message"] = {"documentMessage": {"mimetype": "application/pdf"}}
-                self.assertEqual(self.post(media).json(), {"status": "ignored"})
-                self.assertFalse(PilotWhatsAppIncoming.objects.filter(
-                    normalized__data__provider_message_id="IN-P7-MEDIA").exists())
+                self.assertEqual(self.post(media).json(), {"status": "recorded"})
+                received_media = PilotWhatsAppIncoming.objects.get(
+                    normalized__data__provider_message_id="IN-P7-MEDIA")
+                self.assertEqual(received_media.state, "media_pending")
+                media_record = PilotConversationMedia.objects.get(incoming=received_media)
+                self.assertEqual(media_record.kind, "pdf")
+                self.fake.download_media.return_value = b"invalid synthetic PDF"
+                self.assertTrue(conversation_media.drain_media(media_client=self.fake))
+                received_media.refresh_from_db()
+                self.assertEqual(received_media.state, "media_failed")
             self.answer(text, f"IN-{question}")
         state = InterviewSession.objects.get(pk=self.session_id)
         self.assertEqual((state.state, state.current_question), ("awaiting_confirmation", "P9"))

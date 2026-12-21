@@ -55,7 +55,8 @@
                   "enum": [
                     "application/pdf",
                     "image/png",
-                    "image/jpeg"
+                    "image/jpeg",
+                    "image/webp"
                   ]
                 },
                 "filename": {

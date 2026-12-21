@@ -1729,3 +1729,13 @@ para a sessão; sem ele, o arquivo permanece preservado e a tentativa registra
 áudio incompreensível e falhas finais permanecem registradas sem virar resposta.
 O resultado `transcription.v1` fica privado e ligado à versão original; não entra
 na conversa, memória ou E3 até a I8D.
+
+## 34. I8C — imagens e PDFs pelo WhatsApp
+
+O webhook `messages.upsert` aceita mensagem `imageMessage` e `documentMessage` autenticada e associada a uma entrevista aceita. `channel.v1` persiste a entrada antes de baixar os bytes da Evolution pelo ID da mensagem. Legenda, nome sanitizado, MIME, tamanho e metadados de dimensão/páginas recebidos são preservados; os valores declarados pelo canal não substituem validação de conteúdo. Apenas JPEG/PNG/WebP e PDF de até 10 MiB seguem para o armazenamento privado I8A/E7. O arquivo é validado por assinatura, MIME e hash e permanece privado.
+
+O worker `document-worker`, na fila já existente `pilot_documents`, executa `document_extraction`/E7 e registra `document.v1` com extração página a página; PDFs digitalizados passam por OCR. Arquivo original e resultado são artefatos versionados separados. Não há migration ou container novo. A barreira por sessão mantém ordenação entre texto, áudio, imagens e PDFs; falha terminal libera a sequência e preserva o motivo sanitizado. Cancelamento preserva evento e arquivo, impedindo aplicação posterior. Recepção não ganha acesso a conteúdo clínico.
+
+A preparação OpenAI multimodal está no adapter `OpenAIResponsesProvider`: uma futura chamada `ai.v1` pode resolver fontes de imagem/PDF apenas para a consulta correspondente e enviá-las como `input_image`/`input_file`. I8C ainda não integra extração/transcrição à memória ou E3 (I8D), não realiza chamadas externas e não liga feature flags. Sem segredo, banco ou migration nova.
+
+Verificações do código: `manage.py check`, `makemigrations --check --dry-run`, testes focalizados de I8B/I8C/E7/contratos/gateway, e `preconsultas` completa. Não declarar homologação até confirmar rede/SSH e publicar uma imagem isolada após CI aprovada.

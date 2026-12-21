@@ -59,8 +59,11 @@ O fingerprint da versão do evento deve ser calculado pelo adaptador sobre conte
 normalizado/material, excluindo received_at; não confiar em hash enviado pelo remetente.
 
 Mídia: referência interna opaca, MIME, filename, size_bytes e sha256.
-Piloto: PDF, JPEG e PNG; até 10 MiB por arquivo. Sem URL/path no lugar da referência.
-Validar bytes/MIME efetivos e contagem de páginas é obrigação E7.
+Piloto: áudio OGG/Opus, PDF, JPEG, PNG e WebP; até 10 MiB por arquivo.
+Eventos de imagem/PDF podem preservar legenda, dimensões ou contagem de páginas
+declaradas pelo provedor quando presentes; são metadados não verificados e não
+substituem a validação dos bytes. Sem URL/path no lugar da referência. Validar
+bytes/MIME efetivos, pixels e páginas é obrigação E7.
 
 ## 3. interview.v1 — roteiro e snapshot
 
@@ -196,6 +199,26 @@ worker. O resultado conserva `source_id`, `source_version`, `context_id`, evento
 de consentimento e versão do processador. Nesta entrega o resultado fica como
 artefato privado versionado; sua integração à memória e à conversa E3 pertence
 à I8D.
+
+### Recebimento de imagens e PDFs pelo WhatsApp (I8C)
+
+`channel.v1/message_received` também aceita `content.kind=image` e
+`content.kind=document`, com referência, MIME declarado, filename sanitizado,
+tamanho declarado, legenda e metadados dimensionais/páginas quando presentes.
+O webhook persiste o evento idempotente antes do download. O worker existente
+obtém bytes da Evolution pelo ID da mensagem, valida assinatura/MIME/limites e
+grava o original no armazenamento privado I8A/E7. PDF e imagem JPEG/PNG/WebP
+passam pelo worker e extrator E7/`document.v1`; PDF digitalizado usa OCR local.
+Páginas e versões de extração são preservadas. O extrator não emite regiões ou
+caixas; nenhuma localização desse tipo é inventada.
+
+Conteúdo extraído, legenda, original e falha/ilegibilidade permanecem
+artefatos distintos. Mídia posterior aguarda a resolução terminal da anterior
+na mesma entrevista. A mídia não alimenta memória nem altera E3 até I8D.
+O adaptador oficial OpenAI Responses pode futuramente resolver as referências
+privadas validadas como `input_image`/`input_file`, com escopo da consulta,
+versão, referência, metadados e checksum conferidos. I8C não realiza chamadas
+reais à OpenAI/Groq nem habilita envio externo de conteúdo.
 
 ## 6. outbound.v1 — intenção de envio e recibo
 

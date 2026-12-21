@@ -29,6 +29,8 @@ def media_type(data):
         raise DocumentError("size_limit", "Arquivo acima do limite de 10 MiB.")
     if data.startswith(b"%PDF-"):
         return "application/pdf"
+    if len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
     if data.startswith(b"\xff\xd8\xff"):
@@ -72,7 +74,7 @@ def _image_to_png(path, output, mime):
     from PIL import Image, ImageOps, UnidentifiedImageError
 
     try:
-        expected = {"image/jpeg": "JPEG", "image/png": "PNG"}[mime]
+        expected = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}[mime]
         with Image.open(path, formats=[expected]) as image:
             if image.width * image.height > MAX_PIXELS:
                 raise DocumentError("size_limit", "Imagem acima do limite de pixels.")
