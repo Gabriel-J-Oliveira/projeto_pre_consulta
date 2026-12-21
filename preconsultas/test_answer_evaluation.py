@@ -138,15 +138,16 @@ class AnswerEvaluationTests(DemoActors, TestCase):
         self.assertEqual(source.data["fields"]["onset"], "3 dias atrás")
         self.assertIn("foram evoluindo", source.data["fields"]["evolution"].casefold())
 
-    def test_followup_medication_can_supply_only_the_requested_name(self):
+    def test_medication_use_is_sufficient_without_optional_name_or_dose(self):
         self.start()
         for _ in range(4):
             self.solve()
         self.operate("present")
-        self.assertEqual(self.evaluate("Sim.").classification, "partial")
-        self.clarify("accepted")
-        self.assertEqual(self.evaluate("O nome é DemoX.").progress.question_id, "P6")
-        self.assertEqual(len(self.snapshot()["answers"][5]["references"]), 2)
+        result = self.evaluate("Sim.")
+        self.assertEqual((result.classification, result.progress.question_id), ("sufficient", "P6"))
+        event = InterviewEvent.objects.get(session_id=self.current.session_id, kind="response", question_id="P5")
+        self.assertEqual(event.data["fields"], {"medication_use": "Sim."})
+        self.assertEqual(len(self.snapshot()["answers"][5]["references"]), 1)
 
     def test_old_revision_other_actor_and_unpresented_question_cannot_advance(self):
         self.start()

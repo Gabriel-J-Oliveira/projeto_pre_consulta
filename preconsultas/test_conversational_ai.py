@@ -8,7 +8,7 @@ from .conversational_ai import (InterpretationError, OllamaProvider, OpenAICompa
                                 OpenAIResponsesProvider, ProviderCapabilities,
                                 _configured_provider,
                                 _http_failure_code, _validate_value_against_evidence,
-                                _schema, interpret_answer)
+                                _schema, interpret_answer, interpret_recap_correction)
 from .pilot_contracts.roster import question
 
 
@@ -23,11 +23,70 @@ class FakeProvider:
         self.calls = []
 
     def complete(self, *, system, user, schema):
+        if "clarification_field" in schema.get("required", []):
+            self.result.setdefault("clarification_field", None)
         self.calls.append((system, user, schema))
         return json.dumps(self.result, ensure_ascii=False), "fake-model-1"
 
 
 class ConversationalAIContractTests(TestCase):
+    def test_recap_correction_is_routed_to_one_stage_with_current_literal_evidence(self):
+        provider = FakeProvider({
+            "classification": "correction", "question_id": "P2", "extracted": [
+                {"key": "onset", "value": "há três dias", "evidence": [
+                    {"turn": "current", "quote": "começou há três dias"},
+                ]},
+            ],
+        })
+        result = interpret_recap_correction(
+            "Na verdade, começou há três dias, não há cinco.",
+            recap="Início e evolução: começou há cinco dias.",
+            field_catalog={"onset": "P2", "evolution": "P2", "impact": "P3"},
+            previous_answers={"P2": {"onset": "há cinco dias"}}, provider=provider,
+        )
+        self.assertEqual(result.question_id, "P2")
+        self.assertEqual(result.fields, {"onset": "há três dias"})
+        self.assertEqual(result.evidence["onset"][0]["quote"], "começou há três dias")
+        self.assertEqual(provider.calls[0][1]["current_message"],
+                         "Na verdade, começou há três dias, não há cinco.")
+
+    def test_recap_correction_cannot_target_a_different_field_or_unanchored_text(self):
+        provider = FakeProvider({
+            "classification": "correction", "question_id": "P3", "extracted": [
+                {"key": "onset", "value": "ontem", "evidence": [
+                    {"turn": "current", "quote": "começou ontem"},
+                ]},
+            ],
+        })
+        with self.assertRaises(InterpretationError) as error:
+            interpret_recap_correction(
+                "Na verdade começou ontem.", recap="...", field_catalog={"onset": "P2", "impact": "P3"},
+                previous_answers={"P2": {"onset": "há cinco dias"}}, provider=provider,
+            )
+        self.assertEqual(error.exception.code, "field_not_allowed")
+
+    def test_recap_correction_rejects_unchanged_value_and_non_correction_shapes(self):
+        provider = FakeProvider({
+            "classification": "correction", "question_id": "P2", "extracted": [
+                {"key": "onset", "value": "há três dias", "evidence": [
+                    {"turn": "current", "quote": "há três dias"},
+                ]},
+            ],
+        })
+        with self.assertRaises(InterpretationError) as error:
+            interpret_recap_correction(
+                "Na verdade, há três dias.", recap="Início: há três dias.",
+                field_catalog={"onset": "P2"}, previous_answers={"P2": {"onset": "há três dias"}},
+                provider=provider,
+            )
+        self.assertEqual(error.exception.code, "unchanged_correction")
+        provider.result = {"classification": "not_correction", "question_id": None, "extracted": []}
+        result = interpret_recap_correction(
+            "Obrigado.", recap="Confira o que você contou.", field_catalog={"onset": "P2"},
+            previous_answers={}, provider=provider,
+        )
+        self.assertEqual((result.classification, result.question_id, result.fields), ("not_correction", None, {}))
+
     def test_official_openai_responses_transport_uses_deployment_owned_capabilities(self):
         provider = OpenAIResponsesProvider(
             "https://api.openai.com/v1", "gpt-test", "fictional-key",
@@ -194,6 +253,19 @@ class ConversationalAIContractTests(TestCase):
         with self.assertRaises(InterpretationError):
             interpret_answer(question(2), "Não lembro.", previous_prompts=["Quando começou?"], provider=provider)
         self.assertEqual(provider.calls[0][1]["previous_questions"], ["Quando começou?"])
+
+    def test_contextual_followup_is_scoped_to_still_missing_required_fields(self):
+        provider = FakeProvider({"classification": "partial", "extracted": [],
+                                 "clarification": "Quando começou?", "clarification_field": "onset"})
+        result = interpret_answer(
+            question(2), "Não sei explicar.", previous_fields={"onset": "há três dias"},
+            field_catalog={"onset": "P2", "evolution": "P2", "impact": "P3"},
+            memory={"onset": {"status": "known", "value": "há três dias"},
+                    "impact": {"status": "known", "value": "dificuldade para dormir"}}, provider=provider,
+        )
+        self.assertIsNone(result.clarification)
+        self.assertEqual(provider.calls[0][1]["missing_required_fields"], ["evolution"])
+        self.assertIn("um único campo obrigatório ainda ausente", provider.calls[0][0])
 
     def test_prior_literal_evidence_completes_required_fields_without_reasking(self):
         answer = "A dor começou fraca e hoje está mais forte."

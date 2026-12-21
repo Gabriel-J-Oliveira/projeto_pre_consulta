@@ -1168,3 +1168,13 @@ gateway está desligado, E5 segue como caminho determinístico normal. E3 contin
 controlando cobertura, consentimento e transições; o provedor apenas propõe
 interpretações com evidência ancorada. OpenAI ainda exige segredo operacional,
 autorização da classe de dados e homologação real antes de uso com paciente.
+
+Na I7.2D, o contrato semântico também associa cada esclarecimento a um único
+campo obrigatório ainda ausente; E3 descarta perguntas cujo alvo já esteja
+coberto ou seja opcional. A suficiência de P5 termina quando o uso do medicamento
+foi informado, negado, desconhecido ou recusado; nome, dose e frequência não são
+requisitos do MVP. A recapitulação P9 usa texto original rotulado em linguagem
+simples, sem IDs P1–P9, e distingue desconhecimento, recusa e informação
+divergente. Uma correção natural identificada pelo gateway reabre uma etapa por
+meio do serviço E3, preserva campos não corrigidos com suas fontes e continua
+exigindo `CONFIRMO` para concluir.

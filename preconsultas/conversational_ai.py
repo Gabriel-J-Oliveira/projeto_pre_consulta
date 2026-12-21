@@ -41,6 +41,18 @@ class Interpretation:
     evidence: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    clarification_field: str | None = None
+
+
+@dataclass(frozen=True)
+class RecapCorrection:
+    classification: str
+    question_id: str | None
+    fields: dict[str, str] = field(default_factory=dict)
+    evidence: dict[str, list[dict[str, str]]] = field(default_factory=dict)
+    provider: str = ""
+    model: str = ""
+    latency_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -510,7 +522,8 @@ def _schema(allowed_fields, prior_turns=()):
                 },
                 "required": ["key", "value", "evidence"]}},
             "clarification": {"type": ["string", "null"]},
-        }, "required": ["classification", "extracted", "clarification"],
+            "clarification_field": {"type": ["string", "null"], "enum": [*allowed_fields, None]},
+        }, "required": ["classification", "extracted", "clarification", "clarification_field"],
     }
 
 
@@ -734,6 +747,10 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
     turn_sources = {f"prior_{index + 1}": item["text"] for index, item in enumerate(turns)}
     turn_sources["current"] = answer
     schema = _schema(fields, [f"prior_{index + 1}" for index in range(len(turns))])
+    required_fields = set(question["required_fields"])
+    memory_covered = {key for key, item in (memory or {}).items()
+                      if type(item) is dict and item.get("status") in {"known", "negated"}}
+    missing_required_fields = required_fields - set(previous_fields or {}) - memory_covered
     user = {"question_id": question["question_id"], "prompt": question["prompt"],
             "allowed_fields": fields, "required_fields": question["required_fields"],
             "previous_evidence": previous_fields or {}, "previous_questions": list(previous_prompts)[-2:],
@@ -744,9 +761,15 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
     if field_catalog is not None:
         user["field_catalog"] = field_catalog
         user["session_memory"] = memory or {}
+        user["missing_required_fields"] = sorted(missing_required_fields)
         system += (
             "\nExtraia também informações explícitas de outros campos do catálogo, sem repetir a memória. "
             "Classificação e esclarecimento se referem somente à pergunta ativa. "
+            "Ao propor esclarecimento, preencha clarification_field com o campo obrigatório pendente correspondente. "
+            "Só proponha esclarecimento se missing_required_fields não estiver vazio; pergunte sobre um único campo "
+            "obrigatório ainda ausente, contextualizando com o relato já fornecido. Não transforme detalhes opcionais "
+            "em requisitos e não pergunte por campos que a memória marca como conhecidos ou negados. "
+            "Se a cobertura obrigatória estiver completa, clarification deve ser nulo. "
             "Para todos os campos clínicos, copie em value e quote o mesmo trecho, sem paráfrase. "
             "Para outras etapas use exclusivamente a fala atual. Copie "
             "o trecho completo, incluindo negação, incerteza, tempo, intensidade e frequência. "
@@ -762,7 +785,8 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
     latency = round((monotonic() - started) * 1000)
     try:
         result = _strict_json(content)
-        if type(result) is not dict or set(result) != {"classification", "extracted", "clarification"}:
+        if type(result) is not dict or set(result) != {
+                "classification", "extracted", "clarification", "clarification_field"}:
             raise ValueError("invalid_shape")
         classification = result["classification"]
         if classification not in {"sufficient", "partial", "ambiguous", "contradictory", "off_topic"}:
@@ -809,6 +833,7 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
         if field_catalog is not None:
             validate_spontaneous_fields(extracted, evidence_by_field, current_fields, answer)
         clarification = result["clarification"]
+        clarification_field = result["clarification_field"]
         if clarification is not None:
             normalized_previous = {_normalize_prompt(item) for item in previous_prompts}
             if (not isinstance(clarification, str) or len(clarification) > 220
@@ -817,12 +842,21 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
                 if field_catalog is None:
                     raise ValueError("invalid_clarification")
                 clarification = None
+                clarification_field = None
             unsafe = ("diagnóstico", "diagnostico", "urgência", "urgencia", "risco", "remédio", "remedio",
                       "medicamento", "tratamento", "exame", "encaminhamento")
             if clarification and any(word in clarification.casefold() for word in unsafe):
                 if field_catalog is None:
                     raise ValueError("unsafe_clarification")
                 clarification = None
+                clarification_field = None
+            if clarification is not None and clarification_field not in missing_required_fields:
+                # Optional details and already-covered fields are never turned
+                # into blockers by a model-generated follow-up.
+                clarification = None
+                clarification_field = None
+        elif clarification_field is not None:
+            raise ValueError("invalid_clarification_target")
         required = set(question["required_fields"])
         # Evidence from a prior response in the same step is part of coverage;
         # the model must not be asked to repeat facts already accepted by E3.
@@ -832,6 +866,9 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
             classification = "partial" if (set(extracted) & current_fields) or previous_fields else "ambiguous"
         elif classification == "partial" and required <= covered:
             classification = "sufficient"
+        if clarification is not None and clarification_field not in required - covered:
+            clarification = None
+            clarification_field = None
         if classification in {"ambiguous", "contradictory", "off_topic"}:
             extracted = {key: value for key, value in extracted.items()
                          if key not in current_fields and classification != "off_topic"}
@@ -841,15 +878,113 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
                               clarification=clarification, provider=provider.name,
                               model=model[:120], latency_ms=latency,
                               prompt_tokens=metrics.get("prompt_tokens"),
-                              completion_tokens=metrics.get("completion_tokens"))
+                              completion_tokens=metrics.get("completion_tokens"),
+                              clarification_field=clarification_field)
     except (TypeError, ValueError, RecursionError) as error:
         safe_code = str(error)
         if safe_code in {"unanchored_evidence", "unsupported_normalized_value", "negation_not_preserved",
                          "conflicting_extraction", "invalid_clarification",
-                         "unsafe_clarification", "invalid_json", "invalid_shape", "invalid_classification",
+                         "unsafe_clarification", "invalid_clarification_target", "invalid_json",
+                         "invalid_shape", "invalid_classification",
                          "invalid_extracted", "field_not_allowed", "invalid_normalized_value",
                          "invalid_evidence_shape", "invalid_spontaneous_evidence"}:
             raise InterpretationError(safe_code) from None
         if isinstance(error, json.JSONDecodeError) or "json" in safe_code.casefold():
+            raise InterpretationError("invalid_json") from None
+        raise InterpretationError("invalid_model_shape") from None
+
+
+def interpret_recap_correction(answer: str, *, recap: str, field_catalog: dict[str, str],
+                               previous_answers: dict[str, dict[str, str]], provider=None):
+    """Identify one natural-language correction to a previously confirmed recap.
+
+    The model can only point to one existing stage and quote the patient's new
+    words. E3 still verifies the event revision, field allowlist and evidence
+    before reopening or applying that correction.
+    """
+    if (not isinstance(answer, str) or not answer.strip() or len(answer) > MAX_REPLY_BYTES
+            or not isinstance(recap, str) or not recap.strip() or len(recap) > 3_500
+            or type(field_catalog) is not dict or type(previous_answers) is not dict):
+        raise InterpretationError("invalid_input")
+    provider = provider if provider is not None else _configured_provider()
+    if provider is None:
+        return None
+    allowed = list(field_catalog)
+    if not allowed or any(field_catalog[key] not in {f"P{i}" for i in range(1, 9)} for key in allowed):
+        raise InterpretationError("invalid_context")
+    schema = {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "classification": {"type": "string", "enum": ["correction", "not_correction", "ambiguous"]},
+            "question_id": {"type": ["string", "null"], "enum": [None, *[f"P{i}" for i in range(1, 9)]]},
+            "extracted": {"type": "array", "items": {
+                "type": "object", "additionalProperties": False,
+                "properties": {
+                    "key": {"type": "string", "enum": allowed},
+                    "value": {"type": "string"},
+                    "evidence": {"type": "array", "items": {
+                        "type": "object", "additionalProperties": False,
+                        "properties": {"turn": {"type": "string", "enum": ["current"]},
+                                       "quote": {"type": "string"}},
+                        "required": ["turn", "quote"]}},
+                }, "required": ["key", "value", "evidence"]}},
+        }, "required": ["classification", "question_id", "extracted"],
+    }
+    system = (
+        "Verifique se a mensagem atual corrige um fato da recapitulação apresentada. "
+        "Retorne uma correção somente se identificar um único ponto e um trecho literal da mensagem atual. "
+        "Não invente valores, não complete lacunas, não faça diagnóstico, tratamento ou recomendação. "
+        "Se for apenas confirmação, conversa geral, correção de mais de uma etapa ou houver dúvida, use ambiguous "
+        "ou not_correction e não extraia campos. A evidência precisa ser uma citação literal da mensagem atual."
+    )
+    user = {"recap": recap, "previous_answers": previous_answers, "field_catalog": field_catalog,
+            "current_message": answer}
+    started = monotonic()
+    content, model = provider.complete(system=system, user=user, schema=schema)
+    latency = round((monotonic() - started) * 1000)
+    try:
+        result = _strict_json(content)
+        if type(result) is not dict or set(result) != {"classification", "question_id", "extracted"}:
+            raise ValueError("invalid_shape")
+        classification = result["classification"]
+        question_id = result["question_id"]
+        items = result["extracted"]
+        if classification not in {"correction", "not_correction", "ambiguous"}:
+            raise ValueError("invalid_classification")
+        if type(items) is not list or len(items) > 20:
+            raise ValueError("invalid_extracted")
+        if classification != "correction":
+            if question_id is not None or items:
+                raise ValueError("invalid_shape")
+            return RecapCorrection(classification, None, provider=provider.name,
+                                   model=model[:120], latency_ms=latency)
+        if question_id not in {f"P{i}" for i in range(1, 9)} or not items:
+            raise ValueError("invalid_shape")
+        turn_sources = {"current": answer}
+        fields, evidence = {}, {}
+        for item in items:
+            key, value, anchors = _extract_literal_item(item, allowed, turn_sources)
+            if field_catalog[key] != question_id or any(anchor["turn"] != "current" for anchor in anchors):
+                raise ValueError("field_not_allowed")
+            validate_anchored_fields({key: value}, {key: anchors}, turn_sources,
+                                     previous_fields=previous_answers.get(question_id, {}))
+            if key in fields and (fields[key] != value or evidence[key] != anchors):
+                raise ValueError("conflicting_extraction")
+            fields[key], evidence[key] = value, anchors
+        old_fields = previous_answers.get(question_id, {})
+        if not any(key not in old_fields or not same_normalized_value(old_fields[key], value)
+                   for key, value in fields.items()):
+            raise ValueError("unchanged_correction")
+        return RecapCorrection(classification, question_id, fields, evidence, provider.name,
+                               model[:120], latency)
+    except (TypeError, ValueError, RecursionError) as error:
+        code = str(error)
+        safe = {"unanchored_evidence", "unsupported_normalized_value", "negation_not_preserved",
+                "conflicting_extraction", "invalid_json", "invalid_shape", "invalid_classification",
+                "invalid_extracted", "field_not_allowed", "invalid_normalized_value",
+                "invalid_evidence_shape", "unchanged_correction"}
+        if code in safe:
+            raise InterpretationError(code) from None
+        if isinstance(error, json.JSONDecodeError) or "json" in code.casefold():
             raise InterpretationError("invalid_json") from None
         raise InterpretationError("invalid_model_shape") from None

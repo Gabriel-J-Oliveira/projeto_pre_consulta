@@ -3188,3 +3188,21 @@ temporária; não houve envio WhatsApp. Portanto, a entrevista sintética comple
 pela Groq permanece pendente e a qualidade conversacional ainda não foi
 reavaliada neste release. A interface e o backend seguem disponíveis para
 homologação manual, mas respostas podem aguardar a disponibilidade da quota.
+
+## I7.2D — naturalidade, suficiência e encerramento inteligente (21/12/2026)
+
+Sobre a base `6eb7f30c8d4a02427a06fe221d7839b50bdda3dc`, o gateway passou a
+exigir que uma pergunta complementar identifique seu campo-alvo. O worker envia
+ao modelo os campos obrigatórios ainda ausentes; E3 aceita uma proposta apenas
+quando o alvo ainda está pendente. Nome, dose e frequência em P5 continuam
+opcionais, e a indicação de uso é suficiente para avançar. Desconhecimento,
+recusa, negação e conflito mantêm registros distintos.
+
+A saída P9 agora é uma recapitulação em linguagem simples, com conteúdo original
+e sem rótulos técnicos de etapa. A pessoa pode corrigir naturalmente um único
+campo; a correção precisa citar literalmente sua nova informação, passa por
+`request_correction`/E3 e mantém os outros campos aceitos com suas referências.
+O encerramento ainda exige confirmação explícita da recapitulação vigente.
+Nenhuma migração foi adicionada. A execução sintética real com Groq permanece
+condicionada à disponibilidade de quota; não houve mensagem externa nesta etapa.
+Regressões locais e CI PostgreSQL/Redis devem ser verificadas no HEAD desta PR.
