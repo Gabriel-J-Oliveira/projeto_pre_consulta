@@ -201,6 +201,7 @@ class InterviewEngineTests(DemoActors, TestCase):
             "question_id": "P1", "answer_digest": hashlib.sha256(text.encode()).hexdigest(),
             "classification": "sufficient", "fields": {"reason": text},
             "evidence": {"reason": [{"turn": "current", "quote": text}]}, "clarification": None,
+            "clarification_field": None,
             "provider": "fake", "model": "fake-model", "latency_ms": 1,
         }
         result = interview.evaluate_response(
@@ -358,7 +359,8 @@ class SemanticInterviewTests(DemoActors, TestCase):
             "session_id": self.current.session_id, "revision": self.current.revision, "question_id": "P2",
             "answer_digest": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             "classification": classification, "fields": fields, "evidence": evidence,
-            "clarification": clarification, "provider": "fake", "model": "fake-model", "latency_ms": 1,
+            "clarification": clarification, "clarification_field": None,
+            "provider": "fake", "model": "fake-model", "latency_ms": 1,
         }
 
     def _start_at_p4(self):
@@ -382,7 +384,8 @@ class SemanticInterviewTests(DemoActors, TestCase):
             "question_id": "P4", "answer_digest": hashlib.sha256(text.encode()).hexdigest(),
             "classification": "sufficient", "fields": {"history": text},
             "evidence": {"history": [{"turn": "current", "quote": text}]},
-            "clarification": None, "provider": "fake", "model": "fake-model", "latency_ms": 1,
+            "clarification": None, "clarification_field": None,
+            "provider": "fake", "model": "fake-model", "latency_ms": 1,
         }
         result = interview.evaluate_response(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
@@ -414,7 +417,8 @@ class SemanticInterviewTests(DemoActors, TestCase):
             "session_id": self.current.session_id, "revision": self.current.revision,
             "question_id": "P1", "answer_digest": hashlib.sha256(text.encode()).hexdigest(),
             "classification": "sufficient", "fields": fields, "evidence": evidence,
-            "clarification": None, "provider": "fake", "model": "synthetic-regression", "latency_ms": 1,
+            "clarification": None, "clarification_field": None,
+            "provider": "fake", "model": "synthetic-regression", "latency_ms": 1,
         }
         result = interview.evaluate_response(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
@@ -782,6 +786,54 @@ class SemanticInterviewTests(DemoActors, TestCase):
         self.respond("Confirmo", recap_version=self.current.recap_version)
         self.assertEqual(self.current.state, "completed")
         self.assertTrue(InterviewEvent.objects.filter(pk=original["references"][0]["source_id"]).exists())
+
+    def test_natural_recap_correction_is_evidence_checked_and_reopens_one_stage(self):
+        self.start()
+        for _ in FIXTURE_ANSWERS:
+            self.solve()
+        self.operate("present")
+        original = self.current
+        text = "Na verdade, começou há três dias, não há cinco."
+        correction = interview.request_correction(
+            original.session_id, actor=self.doctor_user, expected_revision=original.revision,
+            question_id="P2", source_text=text,
+        )
+        self.current = correction
+        candidate = self._candidate(
+            text, {"onset": "há três dias"}, classification="sufficient",
+            evidence={"onset": [{"turn": "current", "quote": "começou há três dias"}]},
+        )
+        result = interview.evaluate_response(
+            correction.session_id, actor=self.doctor_user, expected_revision=correction.revision,
+            question_id="P2", source_text=text, semantic_result=candidate,
+            allow_semantic_correction=True,
+        )
+        self.assertEqual((result.progress.state, result.progress.question_id), ("in_progress", "P2"))
+        self.assertEqual(result.progress.question_state, "not_presented")
+        event = InterviewEvent.objects.get(session_id=original.session_id, kind="correction_requested")
+        self.assertEqual(event.question_id, "P2")
+        response = InterviewEvent.objects.filter(session_id=original.session_id, kind="response_evaluated").latest("pk")
+        self.assertEqual(response.data["fields"], {"onset": "há três dias"})
+
+    def test_patient_recap_uses_plain_language_and_preserves_unknown_declined_and_negation(self):
+        from types import SimpleNamespace
+        from .pilot_contracts.roster import question
+
+        session = SimpleNamespace(answers={
+            "P1": {"outcome": "answered", "text": "dor no joelho"},
+            "P2": {"outcome": "unknown", "text": None},
+            "P3": {"outcome": "declined", "text": None},
+            "P5": {"outcome": "answered", "text": "Não uso medicamentos."},
+            "P7": {"outcome": "not_applicable", "text": None},
+        }, script={"questions": [question(index) for index in range(10)]})
+        text = interview._patient_recap_text(session)
+        self.assertIn("Motivo da consulta: dor no joelho", text)
+        self.assertIn("Você não soube informar esse ponto.", text)
+        self.assertIn("Você preferiu não responder a este ponto.", text)
+        self.assertIn("Não uso medicamentos.", text)
+        self.assertIn("responda CONFIRMO", text)
+        self.assertNotIn("P1:", text)
+        self.assertNotIn("P2:", text)
 
     def test_correcting_routine_makes_previously_skipped_questions_available(self):
         self.start()

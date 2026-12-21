@@ -532,17 +532,7 @@ def _prompt_text(session, *, override=None):
     index = int(session.current_question[1:])
     prompt = interview.adaptive_question_prompt(session) or PROMPTS[index]
     if index == 9:
-        lines = ["Recapitulação das suas respostas (sem interpretação clínica):"]
-        for key in sorted(session.answers, key=lambda value: int(value[1:])):
-            answer = session.answers[key]
-            text = answer.get("text")
-            if text:
-                lines.append(f"{key}: {text}")
-        lines.append(
-            f"{prompt} Se estiver correto, responda CONFIRMO. "
-            "Para corrigir uma resposta, responda CORRIGIR P seguido do número da etapa (por exemplo, CORRIGIR P2)."
-        )
-        return "\n".join(lines)[:3500]
+        return interview._patient_recap_text(session)
     if index == 7:
         prompt += " Nesta etapa não envie arquivos pelo WhatsApp; informe apenas sua decisão."
     return prompt
@@ -1161,8 +1151,10 @@ def _semantic_reply_candidate(reply_id):
             return None
         invite = reply.invite
         session = InterviewSession.objects.filter(pk=invite.session_id).first()
-        if (session is None or invite.state != "accepted" or session.state != "in_progress"
-                or session.current_question not in {f"P{i}" for i in range(1, 9)}
+        if (session is None or invite.state != "accepted"
+                or (session.state != "in_progress" and not (
+                    session.state == "awaiting_confirmation" and session.current_question == "P9"))
+                or session.current_question not in {f"P{i}" for i in range(1, 10)}
                 or session.question_state not in {"not_presented", "awaiting_answer", "awaiting_clarification"}):
             return None
         prompt = invite.outbound_messages.filter(question_id=session.current_question).order_by(
@@ -1193,6 +1185,25 @@ def _semantic_reply_candidate(reply_id):
                 or command in UNKNOWN_ANSWERS or command in DECLINE_ANSWERS
                 or command.startswith("corrigir ")):
             return None
+        if session.current_question == "P9":
+            # The model may route a natural correction to one existing stage;
+            # the domain will reopen that stage and validate its evidence.
+            correction = conversational_ai.interpret_recap_correction(
+                text, recap=prompt.text, field_catalog=interview.semantic_catalog(session),
+                previous_answers={key: dict(value.get("fields", {}))
+                                  for key, value in session.answers.items() if key in {f"P{i}" for i in range(1, 9)}},
+            )
+            if correction is None:
+                return None
+            return {
+                "session_id": session.pk, "revision": session.revision, "question_id": "P9",
+                "answer_digest": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "recap_version": session.recap_version, "correction_question_id": correction.question_id,
+                "correction_classification": correction.classification, "fields": correction.fields,
+                "evidence": correction.evidence, "provider": correction.provider, "model": correction.model,
+                "latency_ms": correction.latency_ms, "gate_event_id": gate_event_id,
+                "presentation_outbound_id": prompt.pk if recover_presentation else None,
+            }
         question = session.script["questions"][int(session.current_question[1:])]
         previous = interview._partial_evidence(session)
         history = interview.semantic_history(session, since=gate_event.created_at if gate_event_id else None,
@@ -1232,7 +1243,8 @@ def _semantic_reply_candidate(reply_id):
             "answer_digest": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             "classification": interpretation.classification, "fields": interpretation.fields,
             "evidence": interpretation.evidence,
-            "clarification": interpretation.clarification, "provider": interpretation.provider,
+            "clarification": interpretation.clarification,
+            "clarification_field": interpretation.clarification_field, "provider": interpretation.provider,
             "model": interpretation.model, "latency_ms": interpretation.latency_ms,
             "gate_event_id": gate_event_id,
             "presentation_outbound_id": prompt.pk if recover_presentation else None,
@@ -1253,6 +1265,40 @@ def _semantic_reply_candidate(reply_id):
                        "retry_after_s=%s", retry_after)
         return {"_provider_retry_seconds": retry_after}
     return None
+
+
+def _carry_unchanged_recap_fields(session, question_id, fields, evidence, *, since=None):
+    """Keep accepted facts from a stage when a recap correction changes one field."""
+    history = interview.semantic_history(session, since=since, verified_channel_only=since is not None)
+    turn_for_event = {item["event_id"]: f"prior_{index + 1}" for index, item in enumerate(history)}
+    memory = interview.semantic_memory(session, since=since, verified_channel_only=since is not None)
+    catalog = interview.semantic_catalog(session)
+    result_fields, result_evidence = dict(fields), dict(evidence)
+    for key, stage in catalog.items():
+        if stage != question_id or key in result_fields:
+            continue
+        item = memory.get(key, {})
+        if item.get("status") not in {"known", "negated"} or item.get("source_event_id") not in turn_for_event:
+            continue
+        source = next((entry for entry in history if entry["event_id"] == item["source_event_id"]), None)
+        if source is None:
+            continue
+        value = item.get("value", "")
+        event = InterviewEvent.objects.filter(pk=source["event_id"], session=session).first()
+        if event is None:
+            continue
+        anchors = [anchor["quote"] for anchor in event.data.get("interpreter", {}).get("anchors", [])
+                   if anchor.get("field") == key and anchor.get("source") == "this_response"]
+        quote = next((candidate for candidate in anchors if candidate in source["text"]), None)
+        if quote is None and value and value in source["text"]:
+            quote = value
+        if quote is None and source["text"] and len(source["text"]) <= 300:
+            quote = source["text"]
+        if not quote:
+            continue
+        result_fields[key] = value
+        result_evidence[key] = [{"turn": turn_for_event[source["event_id"]], "quote": quote}]
+    return result_fields, result_evidence
 
 
 def _semantic_provider_retry_seconds(attempts, retry_after):
@@ -1482,33 +1528,75 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
         return
     try:
         if session.current_question == "P9":
-            correction = re.fullmatch(r"CORRIGIR\s+(P[1-8])", text.strip(), re.I)
-            if correction:
+            natural_correction = bool(
+                semantic_candidate
+                and semantic_candidate.get("question_id") == "P9"
+                and semantic_candidate.get("correction_classification") == "correction"
+                and semantic_candidate.get("session_id") == session.pk
+                and semantic_candidate.get("revision") == initial_revision
+                and semantic_candidate.get("recap_version") == session.recap_version
+                and semantic_candidate.get("answer_digest") == hashlib.sha256(text.encode("utf-8")).hexdigest()
+                and (semantic_candidate.get("presentation_outbound_id") is None
+                     or semantic_candidate.get("presentation_outbound_id") == observed_presentation_id)
+            )
+            if natural_correction:
+                correction_fields, correction_evidence = _carry_unchanged_recap_fields(
+                    session, semantic_candidate["correction_question_id"],
+                    semantic_candidate["fields"], semantic_candidate["evidence"],
+                    since=gate_event.created_at if gate_event else None,
+                )
                 progress = interview.request_correction(
                     session.pk, actor=invite.operator, expected_revision=session.revision,
-                    question_id=correction.group(1).upper(), source_text=text, channel_incoming=reply,
-                )
-                kind, override = "question", None
-            else:
-                confirmation = re.fullmatch(r"CONFIRMO(?:\s+([A-F0-9]{64}))?", text.strip(), re.I)
-                expected = session.recap_version.upper() if session.recap_version else None
-                recap_was_presented = InterviewEvent.objects.filter(
-                    session=session, question_id="P9", channel_outbound=latest_prompt,
-                    kind__in=("present", "prompt_interaction_observed"),
-                    data__recap_version=session.recap_version,
-                ).exists()
-                if (confirmation is None or expected is None
-                        or (confirmation.group(1) is not None and confirmation.group(1).upper() != expected)
-                        or latest_prompt.question_id != "P9" or not recap_was_presented):
-                    reply.state = "recorded"
-                    reply.save(update_fields=["state"])
-                    return
-                progress = interview.simulate_response(
-                    session.pk, actor=invite.operator, expected_revision=session.revision,
-                    question_id="P9", source_text="confirmo", recap_version=session.recap_version,
+                    question_id=semantic_candidate["correction_question_id"], source_text=text,
                     channel_incoming=reply,
                 )
-                kind, override = "question", None
+                correction_result = {
+                    "session_id": session.pk, "revision": progress.revision,
+                    "question_id": semantic_candidate["correction_question_id"],
+                    "answer_digest": semantic_candidate["answer_digest"],
+                    "classification": "sufficient", "fields": correction_fields,
+                    "evidence": correction_evidence, "clarification": None, "clarification_field": None,
+                    "provider": semantic_candidate["provider"], "model": semantic_candidate["model"],
+                    "latency_ms": semantic_candidate["latency_ms"],
+                }
+                evaluated = interview.evaluate_response(
+                    session.pk, actor=invite.operator, expected_revision=progress.revision,
+                    question_id=semantic_candidate["correction_question_id"], source_text=text,
+                    channel_incoming=reply, semantic_result=correction_result,
+                    semantic_history_since=gate_event.created_at if gate_event else None,
+                    allow_semantic_correction=True,
+                )
+                progress = evaluated.progress
+                kind = "clarification" if evaluated.prompt_kind == "clarification" else "decision" if evaluated.prompt_kind == "decision" else "question"
+                override = evaluated.prompt
+            else:
+                correction = re.fullmatch(r"CORRIGIR\s+(P[1-8])", text.strip(), re.I)
+                if correction:
+                    progress = interview.request_correction(
+                        session.pk, actor=invite.operator, expected_revision=session.revision,
+                        question_id=correction.group(1).upper(), source_text=text, channel_incoming=reply,
+                    )
+                    kind, override = "question", None
+                else:
+                    confirmation = re.fullmatch(r"CONFIRMO(?:\s+([A-F0-9]{64}))?", text.strip(), re.I)
+                    expected = session.recap_version.upper() if session.recap_version else None
+                    recap_was_presented = InterviewEvent.objects.filter(
+                        session=session, question_id="P9", channel_outbound=latest_prompt,
+                        kind__in=("present", "prompt_interaction_observed"),
+                        data__recap_version=session.recap_version,
+                    ).exists()
+                    if (confirmation is None or expected is None
+                            or (confirmation.group(1) is not None and confirmation.group(1).upper() != expected)
+                            or latest_prompt.question_id != "P9" or not recap_was_presented):
+                        reply.state = "recorded"
+                        reply.save(update_fields=["state"])
+                        return
+                    progress = interview.simulate_response(
+                        session.pk, actor=invite.operator, expected_revision=session.revision,
+                        question_id="P9", source_text="confirmo", recap_version=session.recap_version,
+                        channel_incoming=reply,
+                    )
+                    kind, override = "question", None
         elif text.strip().casefold() in {"parar", "pausar", "quero parar", "quero pausar"}:
             progress = interview.simulate_response(
                 session.pk, actor=invite.operator, expected_revision=session.revision,
@@ -1527,6 +1615,7 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
                 semantic_result = {key: semantic_candidate[key] for key in (
                     "session_id", "revision", "question_id", "answer_digest", "classification",
                     "fields", "evidence", "clarification", "provider", "model", "latency_ms",
+                    "clarification_field",
                 )}
                 semantic_result["revision"] = session.revision
             evaluated = interview.evaluate_response(

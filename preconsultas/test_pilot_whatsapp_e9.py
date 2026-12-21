@@ -11,7 +11,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from . import aurora_services, interview, whatsapp
-from .conversational_ai import Interpretation, InterpretationError
+from .conversational_ai import Interpretation, InterpretationError, RecapCorrection
 from .models import (Clinic, Consultation, InterviewEvent, InterviewSession, Patient, ReceptionProfile,
                      PilotWhatsAppDeliveryAttempt, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOperationalEvent,
@@ -192,25 +192,17 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
         self.assertEqual(state.events.get(kind="prompt_interaction_observed", question_id="P3")
                          .channel_outbound.state, "uncertain")
 
-    def test_medication_clarification_keeps_use_and_accepts_name_without_dose(self):
+    def test_medication_use_is_sufficient_without_optional_name_or_dose(self):
         self.boot_invitation()
         self.answer("CONFIRMO", "IN-P0-MED")
         for index in range(1, 5):
             self.answer(FIXTURE_ANSWERS[f"P{index}"][0], f"IN-P{index}-MED")
         use = "Tomo remédios controlados."
-        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer", return_value=Interpretation(
-            "sufficient", {"medication_use": use}, None, "fake", "fake-model", 1,
-            {"medication_use": [{"turn": "current", "quote": use}]},
-        )):
-            self.answer(use, "IN-P5-PARTIAL-MED")
+        self.answer(use, "IN-P5-PARTIAL-MED")
         state = InterviewSession.objects.get(pk=self.session_id)
-        self.assertEqual((state.current_question, state.question_state), ("P5", "awaiting_clarification"))
-        self.assertIn("Quais medicamentos", self.invite.outbound_messages.latest("pk").text)
-        self.answer("O nome é Alfa.", "IN-P5-FINAL-MED")
-        state.refresh_from_db()
         self.assertEqual(state.current_question, "P6")
         self.assertEqual(state.events.get(kind="response", question_id="P5").data["fields"],
-                         {"medication_use": use, "medication_name": "Alfa"})
+                         {"medication_use": use})
         self.answer("N tenho.", "IN-P6-MED")
         state.refresh_from_db()
         self.assertEqual(state.current_question, "P7")
@@ -230,6 +222,32 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
                          {"medication_use": "Não."})
         self.assertEqual(state.answers["P6"]["outcome"], "unknown")
         self.assertEqual(state.events.get(kind="response", question_id="P6").data["fields"], {})
+
+    def test_natural_recap_correction_reopens_only_the_evidenced_stage(self):
+        self.boot_invitation()
+        self.answer("CONFIRMO", "IN-P0-NATURAL-CORRECTION")
+        for index in range(1, 9):
+            text, _fields = FIXTURE_ANSWERS[f"P{index}"]
+            if index == 7:
+                text = "Não vou enviar documentos."
+            self.answer(text, f"IN-P{index}-NATURAL-CORRECTION")
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual((state.state, state.current_question), ("awaiting_confirmation", "P9"))
+        corrected_text = "Na verdade, começou há três dias, não há cinco."
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_recap_correction", return_value=RecapCorrection(
+            "correction", "P2", {"onset": "há três dias"},
+            {"onset": [{"turn": "current", "quote": "começou há três dias"}]}, "fake", "fake-model", 1,
+        )) as model:
+            self.answer(corrected_text, "IN-P9-NATURAL-CORRECTION")
+        self.assertEqual(model.call_count, 1)
+        state.refresh_from_db()
+        self.assertEqual((state.state, state.current_question), ("awaiting_confirmation", "P9"), msg={
+            "inbox": list(self.invite.replies.values_list("state", "normalized")),
+            "events": list(state.events.values_list("kind", "question_id", "data")),
+        })
+        self.assertEqual(state.events.filter(kind="correction_requested", question_id="P2").count(), 1)
+        corrected = state.events.filter(kind="response", question_id="P2").latest("pk")
+        self.assertEqual(corrected.data["fields"], {"onset": "há três dias", "evolution": "permaneceu igual"})
 
     def test_reuses_existing_consultation_and_processes_fictional_p0_to_p9(self):
         self.assertEqual(Patient.objects.count(), self.patient_count)
@@ -297,7 +315,7 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
             self.answer(FIXTURE_ANSWERS[f"P{index}"][0], f"IN-P{index}-P9-UNCERTAIN")
 
         def send_text(_recipient, text):
-            if text.startswith("Recapitulação das suas respostas"):
+            if text.startswith("Confira se este registro representa"):
                 raise TransportError("provider_unavailable", category="provider_unavailable", stage="send")
             return "OUT-P9-UNCERTAIN"
 

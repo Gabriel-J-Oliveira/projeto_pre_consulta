@@ -171,9 +171,11 @@ da conta real e do round-trip com o aparelho está registrada no ROADMAP.
 Em uma sessão fictícia com aceite registrado, o avaliador local recebe a
 resposta da pergunta corrente. Uma fala fora do assunto reapresenta a mesma
 pergunta. Uma fala ambígua pede confirmação. Os complementos de início/evolução
-em P2 e de uso/nome do medicamento em P5 podem aproveitar uma resposta parcial
-da mesma passagem pelo bloco, com referências a ambas as falas. Em P2, uma
-informação de tempo conflitante exige confirmação ou correção explícita.
+em P2 podem aproveitar uma resposta parcial da mesma passagem pelo bloco, com
+referências às falas usadas. Em P5, registrar se há uso de medicamento é
+suficiente; nome, dose e frequência são detalhes opcionais e não bloqueiam o
+avanço. Em P2, uma informação de tempo conflitante exige confirmação ou correção
+explícita.
 
 O segundo recibo consome o último slot da pergunta. Se a resposta ainda for
 insuficiente, o motor entra em awaiting_decision e oferece desconhecimento,

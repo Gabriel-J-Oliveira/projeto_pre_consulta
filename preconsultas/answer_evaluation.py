@@ -148,6 +148,5 @@ def _medication(text, command, previous, prompt):
     if previous and name:
         return Assessment("sufficient", fields={"medication_name": name[1]})
     if command == "sim" or re.match(r"^(?:eu )?(?:uso|tomo|utilizo)\b", command):
-        return Assessment("partial", fields={"medication_use": text.strip()},
-                          clarification="Qual é o nome do medicamento fictício? Se souber, diga 'O nome é...'")
+        return Assessment("sufficient", fields={"medication_use": text.strip()})
     return Assessment("ambiguous", clarification=prompt)

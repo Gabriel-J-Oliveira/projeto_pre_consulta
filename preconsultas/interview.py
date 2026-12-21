@@ -522,6 +522,64 @@ def _is_correction(text):
     ))
 
 
+def _patient_recap_text(session):
+    """Render an evidence-only patient recap without exposing internal P-stage IDs."""
+    labels = {
+        "P1": "Motivo da consulta",
+        "P2": "Início e evolução",
+        "P3": "Impacto no dia a dia",
+        "P4": "Histórico de saúde",
+        "P5": "Medicamentos",
+        "P6": "Alergias",
+        "P7": "Documentos",
+        "P8": "Outras informações",
+    }
+    memory = semantic_memory(session) if hasattr(session, "events") and hasattr(session, "script") else {}
+    summaries = []
+    for question_id in QUESTIONS[1:9]:
+        answer = session.answers.get(question_id)
+        if not answer:
+            continue
+        if answer["outcome"] == "not_applicable":
+            continue
+        label = labels[question_id]
+        outcome = answer["outcome"]
+        text = (answer.get("text") or "").strip()
+        if outcome == "unknown":
+            value = "Você não soube informar esse ponto."
+        elif outcome == "declined":
+            value = "Você preferiu não responder a este ponto."
+        elif outcome == "partial":
+            value = f"Você informou parcialmente: {text}" if text else "Você informou parcialmente este ponto."
+        else:
+            value = text or "Você não acrescentou detalhes neste ponto."
+        if question_id == "P5" and memory.get("medication_use", {}).get("status") == "known":
+            optional_labels = {"medication_name": "nome", "dose": "dose", "frequency": "frequência"}
+            absent = [label for key, label in optional_labels.items()
+                      if memory.get(key, {}).get("status") == "missing"]
+            if absent:
+                value += f" Detalhes não informados: {', '.join(absent)}."
+        summaries.append(f"{label}: {value}")
+
+    field_labels = {
+        "reason": "motivo", "onset": "início", "evolution": "evolução", "impact": "impacto no dia a dia",
+        "history": "histórico de saúde", "medication_use": "uso de medicamentos",
+        "medication_name": "nome do medicamento", "dose": "dose", "frequency": "frequência",
+        "allergies": "alergias", "additional_information": "outras informações",
+    }
+    conflicts = [field_labels[key] for key, item in memory.items()
+                 if item.get("status") == "contradictory" and key in field_labels]
+    if conflicts:
+        summaries.append("Pontos com informações divergentes: " + ", ".join(conflicts) + ".")
+
+    return "\n".join((
+        "Confira se este registro representa o que você contou:",
+        *summaries,
+        "Se quiser corrigir algo, diga em suas palavras o que precisa mudar. "
+        "Para confirmar o encerramento, responda CONFIRMO.",
+    ))[:3500]
+
+
 def _resolve_observed_answers(session):
     """Commit supported observations through the existing answer projection."""
     memory = semantic_memory(session)
@@ -649,9 +707,21 @@ def semantic_history(session, *, since=None, verified_channel_only=False):
                                  "text": event.data["source_text"]}
     if session.current_question in {f"P{i}" for i in range(1, 9)}:
         events = session.events.filter(question_id=session.current_question)
+        correction = events.filter(kind="correction_requested").order_by("-pk").first()
         boundary = events.filter(kind__in=("response", "correction_requested")).order_by("-pk").first()
         if boundary is not None:
             events = events.filter(pk__gt=boundary.pk)
+        # A recap correction reopens a stage after removing its old projection.
+        # Keep the previous source turn available so unchanged fields can be
+        # carried forward with their original evidence.
+        if correction is not None:
+            previous = correction.data.get("previous", {})
+            for reference in previous.get("references", []):
+                event = eligible.filter(pk=reference.get("source_id"), question_id=session.current_question,
+                                        kind="response").first()
+                if event and event.data.get("source_text"):
+                    sources[event.pk] = {"event_id": event.pk, "question_id": event.question_id,
+                                         "text": event.data["source_text"]}
         for event in eligible.filter(pk__in=events, kind="response_evaluated").order_by("pk"):
             if event.data.get("source_text"):
                 sources[event.pk] = {"event_id": event.pk, "question_id": event.question_id,
@@ -686,7 +756,7 @@ def _distinct_clarification(session, definition, result, previous, fields):
             "P1": "Ainda não identifiquei o motivo. É uma consulta de rotina ou há algo específico que queira conversar com o médico?",
             "P3": "Qual atividade ficou mais difícil ou mudou? Pode ser, por exemplo, dormir, trabalhar ou caminhar.",
             "P4": "O que você lembra sobre alguma condição de saúde, cirurgia ou internação anterior? Se não souber, pode registrar isso.",
-            "P5": "Você usa algum medicamento atualmente? Se sim, diga o nome e, se souber, a dose ou o horário. Se não usa, diga isso.",
+            "P5": "Você usa algum medicamento atualmente? Pode responder sim, não, não sabe ou preferir não responder.",
             "P6": "Você tem alguma alergia conhecida? Se não souber ou não tiver, diga qual dessas opções descreve melhor sua resposta.",
             "P7": "Você pretende enviar um documento fictício ou prefere não enviar? Não envie arquivos por este canal.",
             "P8": "Que outra informação você gostaria de deixar registrada? Se não houver, pode dizer que não deseja acrescentar.",
@@ -695,7 +765,7 @@ def _distinct_clarification(session, definition, result, previous, fields):
             prompt = specific[session.current_question]
         else:
             labels = {"reason": "o motivo da consulta", "impact": "o impacto na rotina", "history": "o histórico mencionado",
-                      "medication_use": "o uso de medicamentos", "medication_name": "o nome do medicamento, se souber",
+                      "medication_use": "o uso de medicamentos",
                       "allergies": "a informação sobre alergias", "documents_decision": "se pretende enviar documentos",
                       "additional_information": "outra informação que queira registrar"}
             detail = ", ".join(labels.get(name, "a informação solicitada") for name in sorted(missing))
@@ -707,7 +777,8 @@ def _distinct_clarification(session, definition, result, previous, fields):
 
 @transaction.atomic
 def evaluate_response(session_id, *, actor, expected_revision, question_id, source_text, recap_version=None,
-                      channel_incoming=None, semantic_result=None, semantic_history_since=None):
+                      channel_incoming=None, semantic_result=None, semantic_history_since=None,
+                      allow_semantic_correction=False):
     """Apply a free-text answer in the fictitious pilot using the local evaluator."""
     session, actor = _locked(session_id, actor, expected_revision, doctor_only=channel_incoming is None)
     source_text = _text(source_text)
@@ -720,8 +791,13 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
         intent = "stop" if progress.state == "paused" else "decline" if progress.state == "declined" else "answer"
         return EvaluatedReply(progress, "sufficient", intent)
 
+    allowed_question_states = WAITING_STATES - {"evaluating"}
+    if allow_semantic_correction:
+        # A P9 correction and its evidence-backed answer are applied in one
+        # inbox transaction before the reopened prompt is dispatched.
+        allowed_question_states = allowed_question_states | {"not_presented"}
     _require(session.state == "in_progress" and question_id == session.current_question
-             and session.question_state in WAITING_STATES - {"evaluating"})
+             and session.question_state in allowed_question_states)
     participation = session.answers.get("P0", {})
     _require(participation.get("outcome") == "answered" and participation.get("references"),
              "explicit_acceptance_required")
@@ -749,9 +825,10 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
     # contradictory answer into a completed clinical step.
     if (result.intent != "answer" or result.conflict
             or result.classification == "off_topic"
-            or result.classification == "contradictory" and not _is_correction(source_text)
+            or result.classification == "contradictory" and not (_is_correction(source_text) or allow_semantic_correction)
             or command.startswith("corrigindo:") and result.classification == "sufficient"):
-        semantic_result = None
+        if not (allow_semantic_correction and result.intent == "answer" and result.classification != "off_topic"):
+            semantic_result = None
     interpreter = None
     if semantic_result is not None:
         try:
@@ -760,7 +837,8 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
             catalog = semantic_catalog(session)
             classification = semantic_result["classification"]
             if (set(semantic_result) != {"session_id", "revision", "question_id", "answer_digest", "classification",
-                                        "fields", "evidence", "clarification", "provider", "model", "latency_ms"}
+                                        "fields", "evidence", "clarification", "clarification_field",
+                                        "provider", "model", "latency_ms"}
                     or semantic_result["session_id"] != session.pk or semantic_result["revision"] != session.revision
                     or semantic_result["question_id"] != question_id
                     or semantic_result["answer_digest"] != hashlib.sha256(source_text.encode("utf-8")).hexdigest()
@@ -771,7 +849,12 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                            or len(semantic_result[name]) > 120
                            for name in ("provider", "model"))
                     or any(type(value) is not str or not value or len(value) > 500
-                           for value in fields.values())):
+                           for value in fields.values())
+                    or semantic_result["clarification"] is not None
+                    and (not isinstance(semantic_result["clarification"], str)
+                         or len(semantic_result["clarification"]) > 220)
+                    or semantic_result["clarification_field"] is not None
+                    and semantic_result["clarification_field"] not in set(definition["required_fields"])):
                 raise ValueError("invalid semantic proposal")
             evidence = semantic_result["evidence"]
             if type(evidence) is not dict or set(fields) != set(evidence):
@@ -812,26 +895,26 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
             conflicts = {key for key, value in fields.items()
                          if key in previous and not conversational_ai.same_normalized_value(previous[key], value)}
             explicit_correction = (
-                bool(conflicts) and _is_correction(source_text)
+                bool(conflicts) and (_is_correction(source_text) or allow_semantic_correction)
                 and all(any(anchor["turn"] == "current" for anchor in semantic_result["evidence"][key])
                         for key in conflicts)
             )
+            combined = previous | fields
+            required = set(definition["required_fields"])
             if (conflicts and not explicit_correction) or classification == "contradictory":
                 result = type(result)("contradictory", clarification=
                                       "Essa informação parece diferente do que você já informou. Qual resposta devo considerar?")
             elif classification in {"ambiguous", "partial"} and not fields:
-                # Keep E5's current-stage evaluation alongside any new evidence.
-                pass
+                # A targeted semantic follow-up is permitted only for one
+                # still-missing required field. E3 remains the coverage gate.
+                if (semantic_result.get("clarification")
+                        and semantic_result.get("clarification_field") in required - combined.keys()):
+                    result = type(result)("partial", clarification=semantic_result["clarification"])
             elif classification == "off_topic":
                 result = type(result)("off_topic", clarification=semantic_result.get("clarification") or definition["prompt"])
             else:
-                combined = previous | fields
-                required = set(definition["required_fields"])
-                medication_detail_needed = (
-                    question_id == "P5" and "medication_use" in fields and "medication_name" not in combined
-                    and "medication_use" not in previous and not contextual_negative
-                    and result.classification != "sufficient"
-                )
+                proposed_clarification = semantic_result.get("clarification")
+                proposed_target = semantic_result.get("clarification_field")
                 unknown_conflicts = {
                     key for key in semantically_unknown
                     if key in previous and _observation_status(previous[key]) != "unknown"
@@ -847,14 +930,13 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                 elif (classification == "sufficient" and required and required <= semantically_declined
                       and definition["allow_decline"]):
                     result = type(result)("sufficient", "decline")
-                elif medication_detail_needed:
-                    result = type(result)("partial", fields=fields,
-                                          clarification="Quais medicamentos você usa, se souber?")
                 elif set(definition["required_fields"]) <= combined.keys():
                     result = type(result)("sufficient", fields=fields)
                 elif fields:
                     result = type(result)("partial", fields=fields,
-                                          clarification=semantic_result.get("clarification"))
+                                          clarification=(proposed_clarification
+                                                         if proposed_target in required - combined.keys()
+                                                         else None))
                 else:
                     result = type(result)("ambiguous", clarification=semantic_result.get("clarification") or definition["prompt"])
             anchor_records = []
@@ -883,10 +965,6 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
         except (KeyError, TypeError, ValueError):
             # A malformed or stale model proposal never changes the deterministic E5 result.
             interpreter = {"provider": "rejected", "evidence": "fallback_e5"}
-    if (question_id == "P5" and result.classification == "partial" and result.intent == "answer"
-            and "medication_use" in result.fields and "medication_name" not in (previous | result.fields)):
-        result = type(result)("partial", fields=result.fields,
-                              clarification="Quais medicamentos você usa, se souber?")
     if question_id == "P2" and result.intent == "answer" and result.classification in {"partial", "sufficient"}:
         memory = semantic_memory(session)
         boundary = _correction_boundary(session, question_id)
