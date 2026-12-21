@@ -186,6 +186,17 @@ interpretação concorrente, e não faz chamada de modelo para esse conteúdo. U
 adapter futuro usa o gateway multiprovedor e devolve candidatos referenciados
 para validação E3.
 
+### Recebimento pelo WhatsApp (I8B)
+
+`channel.v1/message_received` aceita `content.kind=audio` com metadados pequenos
+(referência opaca, MIME, nome gerado, tamanho opcional, duração opcional e
+indicador de voice note); nunca inclui base64 ou chave de mídia no webhook
+normalizado. `transcription.v1` é executado depois do download privado pelo
+worker. O resultado conserva `source_id`, `source_version`, `context_id`, evento
+de consentimento e versão do processador. Nesta entrega o resultado fica como
+artefato privado versionado; sua integração à memória e à conversa E3 pertence
+à I8D.
+
 ## 6. outbound.v1 — intenção de envio e recibo
 
 send: outbound_id, participant_ref, question_id nullable, purpose, text até 4000,

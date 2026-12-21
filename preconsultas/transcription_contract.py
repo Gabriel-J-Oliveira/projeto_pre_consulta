@@ -126,7 +126,8 @@ def validate_response(response, request):
         if response["transcript"] is not None or response["segments"] != []:
             raise ContractError("partial_result_not_allowed")
         if response["error_code"] not in {"provider_unavailable", "transient_failure", "unsupported_media",
-                                          "invalid_audio", "transcription_failed"}:
+                                          "invalid_audio", "transcription_failed", "provider_not_configured",
+                                          "external_data_not_authorized", "interview_inactive"}:
             raise ContractError("invalid_error_code")
     return json.loads(json.dumps(response, ensure_ascii=True, allow_nan=False))
 

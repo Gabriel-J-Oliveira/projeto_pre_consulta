@@ -3236,3 +3236,37 @@ regressão completa `preconsultas` (567 testes, 26 skips). `git diff --check` e
 `compileall` passaram. A PR draft #41 foi aberta; a CI PostgreSQL 17/Redis
 (run `50822488708`) passou, incluindo check de configuração, plano/aplicação de
 migrations, carga demo repetida, regressão E2E I4 e suíte de testes.
+
+### I8B — recebimento e transcrição de áudio WhatsApp (21/12/2026)
+
+Implementação na branch `codex/i8b-whatsapp-audio`, baseada na branch/PR #41
+`codex/i8a-multimodal-foundation` em `b92f8763d49468dbdfce41aaf8e3dbf684d2253f`.
+O webhook agora normaliza `audioMessage` para `channel.v1`, persiste entrada
+idempotente e agenda download pelo ID opaco do evento na Evolution. O arquivo
+OGG/Opus é verificado, armazenado no volume privado I8A/E7 e transcrito pelo
+worker `pilot_documents` sob `transcription.v1`. O adapter multipart é
+independente de provedor, configurável para OpenAI oficial (`gpt-transcribe`) ou
+Groq compatível para desenvolvimento; feature, transmissão externa e chave ficam
+desligadas/vazias por padrão. Um gate ativo da sessão é obrigatório antes de
+enviar áudio a um provedor externo.
+
+O original, hash, metadados, tentativas e resultado ficam privados e versionados.
+Mensagens são bloqueadas em ordem por entrevista enquanto mídia anterior é
+resolvida. Download/transcrição com falha, áudio incompreensível e cancelamento
+preservam a entrada e um resultado técnico sanitizado. A transcrição ainda não
+alimenta a memória nem o E3; essa ponte fica explicitamente para I8D. Sem novas
+dependências de container e sem chamada real à OpenAI/Groq nesta entrega.
+
+Migração aditiva `0035_pilotconversationmedia_failure_code_and_more`: tamanho
+declarado passa a 64 bits; mídia aceita estados de download e guarda código de
+falha. Não há alteração/backfill dos registros anteriores. Validação local:
+53 testes focados passaram; regressão completa `preconsultas` executou 578
+testes e passou com 26 skips antes do último teste de gate, que passou no foco.
+`check`, `makemigrations --check --dry-run`, `compileall` e `git diff --check`
+passaram. Sem teste PostgreSQL/Redis executado localmente; esta branch herdará o
+CI empilhado para PostgreSQL 17/Redis. A VM não está acessível nesta sessão
+(TCP 192.168.106.112:22 e :18000 falharam); nada foi publicado remotamente.
+Próximo passo: abrir PR draft empilhada sobre #41, aguardar CI e publicar apenas
+quando a homologação voltar a responder. Conceito e operação foram atualizados
+em `README.md` de planejamento, contratos e `docs/deploy.md`; nenhum README
+principal extra foi necessário.

@@ -1693,3 +1693,39 @@ Evolution nem materializa transcrição/OCR no E3; não anunciar suporte ao paci
 até a próxima integração do transporte e do consumidor ordenado E3. Resultados
 e bytes originais são legíveis apenas pelo serviço com autorização médica E3;
 recepção não recebe conteúdo clínico.
+
+## 33. I8B — áudio WhatsApp e transcrição assíncrona
+
+Não há serviço ou volume Docker novo. O worker `pilot.media.drain`, já roteado
+na fila `pilot_documents`, baixa `audioMessage` da Evolution e usa o armazenamento
+privado `PILOT_DOCUMENT_ROOT`. O adapter Evolution usa
+`/chat/getBase64FromMediaMessage/{instance}`; o corpo contém somente a chave do
+evento. A resposta codificada fica limitada a 15 MiB e o arquivo decodificado a
+10 MiB. O formato nativo OGG/Opus é validado pela assinatura `OggS` e pelo
+marcador `OpusHead`; bytes de áudio não ficam no PostgreSQL.
+
+A migração aditiva `0035_pilotconversationmedia_failure_code_and_more` amplia
+estados de download, registra código de falha e tamanho declarado de 64 bits.
+Ela não remove nem altera conteúdo legado. Confirme `migrate --plan` antes de
+aplicar; mantenha a release anterior para rollback de código, preservando o
+schema aditivo e o volume privado.
+
+Transcrição externa fica desligada por padrão. Para homologar explicitamente,
+configure no worker, por secret/env protegido e fora do Git:
+
+```text
+PRECONSULTA_TRANSCRIPTION_ENABLED=true
+PRECONSULTA_TRANSCRIPTION_ALLOW_EXTERNAL_DATA=true
+PRECONSULTA_TRANSCRIPTION_PROVIDER=openai
+PRECONSULTA_TRANSCRIPTION_BASE_URL=https://api.openai.com/v1
+PRECONSULTA_TRANSCRIPTION_MODEL=gpt-transcribe
+PRECONSULTA_TRANSCRIPTION_API_KEY=<secret operacional>
+```
+
+A alternativa `PRECONSULTA_TRANSCRIPTION_PROVIDER=groq` usa endpoint e modelo
+compatíveis para desenvolvimento. A habilitação também exige gate externo ativo
+para a sessão; sem ele, o arquivo permanece preservado e a tentativa registra
+`external_data_not_authorized`. Falhas transitórias recebem retry limitado;
+áudio incompreensível e falhas finais permanecem registradas sem virar resposta.
+O resultado `transcription.v1` fica privado e ligado à versão original; não entra
+na conversa, memória ou E3 até a I8D.

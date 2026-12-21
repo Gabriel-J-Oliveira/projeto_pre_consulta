@@ -1197,3 +1197,17 @@ resposta clínica. Original, transcrição/OCR e interpretação permanecem arte
 distintos. Essa fundação ainda requer a integração Evolution de download/ingress
 e a ponte de resultados para memória E3; não habilita áudio/imagem/PDF para um
 paciente no WhatsApp automaticamente.
+
+### Evolução I8B — áudio de WhatsApp
+
+I8B completa o ingresso de áudio sem criar outro sistema de filas ou arquivos:
+Evolution resolve mídia pelo ID do evento, `PilotConversationMedia` preserva
+origem e versão no volume privado de E7, e `pilot.media.drain` executa download
+e transcrição na fila Celery `pilot_documents`. O adapter usa `transcription.v1`
+independente do provedor; OpenAI é o padrão configurável e Groq é opcional para
+desenvolvimento. Ambos exigem opt-in externo e gate por sessão. Eventos de texto
+e mídia criam barreiras de ordem por sessão. O transcript fica como artefato
+privado, ainda sem alimentar memória/E3 nem a conversa; essa ponte é o futuro
+escopo da I8D. Falha de serviço, formato inválido, cancelamento e áudio
+incompreensível são estados técnicos preservados, nunca resposta clínica
+automática.

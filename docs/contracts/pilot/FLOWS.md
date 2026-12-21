@@ -240,3 +240,23 @@ materializa transcrição/extração na memória E3. A recepção operacional de
 continua inalterada. A próxima integração deve baixar mídia por uma interface de
 transporte autenticada, alimentar este serviço e propor resultado ao E3 em ordem;
 nenhuma saída do processador altera a etapa por si só.
+
+### I8B — mensagem de voz WhatsApp
+
+Para `audioMessage`, o webhook autenticado persiste primeiro a entrada idempotente
+em `PilotWhatsAppIncoming` e cria um `PilotConversationMedia` pendente. O worker
+existente busca os bytes na Evolution por `provider_message_id`, verifica MIME,
+tamanho e assinatura OGG/Opus e grava o original no mesmo armazenamento privado
+de E7. Em seguida, um adapter multipart OpenAI-compatible valida a saída contra
+`transcription.v1`; `gpt-transcribe` é a seleção OpenAI padrão, e Groq pode ser
+selecionada apenas por configuração de desenvolvimento. Ambas permanecem
+desabilitadas por padrão, exigem chave fora do repositório, autorização explícita
+para envio externo e gate ativo da sessão.
+
+A sequência de eventos autenticados da sessão atua como barreira: um texto
+posterior aguarda áudio anterior até o processamento terminar, e downloads de
+áudio não ultrapassam texto anterior ainda pendente. Duplicatas mantêm uma única
+origem e tentativas; falha de download/transcrição, áudio sem fala, cancelamento
+e resposta inválida permanecem registrados sem virar resposta clínica nem mover
+o E3. A transcrição ainda não é aplicada à memória/E3 nesta etapa; isso fica para
+I8D. Recepção não recebe acesso a bytes, transcrição ou detalhes clínicos.
