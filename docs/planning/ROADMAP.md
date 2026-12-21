@@ -3205,4 +3205,4 @@ campo; a correção precisa citar literalmente sua nova informação, passa por
 O encerramento ainda exige confirmação explícita da recapitulação vigente.
 Nenhuma migração foi adicionada. A execução sintética real com Groq permanece
 condicionada à disponibilidade de quota; não houve mensagem externa nesta etapa.
-Regressões locais e CI PostgreSQL/Redis devem ser verificadas no HEAD desta PR.
+A regressão local completa passou (570 testes; 26 skips) e a CI PostgreSQL/Redis do HEAD `32107d030a80024dccf40e2141dd549c32d26ac7` passou no run 50811098358. SSH à VM homologação expirou nas portas 22 e 18000; não houve implantação nem alteração de serviços.
