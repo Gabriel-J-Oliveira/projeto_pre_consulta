@@ -217,3 +217,26 @@ consulta somente uma lista allowlist de estado operacional e eventos sanitizados
 ela não recebe texto, códigos, número, respostas ou documentos. A leitura clínica
 continua sob as permissões existentes do médico atribuído e da clínica. Staff e
 superusuário sem vínculo não ganham acesso por flag administrativa.
+
+## 10. Fundação multimodal I8A
+
+Texto continua como evento de conversa E4/E9, com identidade autenticada e
+ordenação existente. Após P0 aceito, o adaptador interno pode associar um evento
+de mídia já resolvido a um único `PilotWhatsAppIncoming`; o arquivo original é
+gravado no mesmo volume privado de E7 e metadados, hash e versão ficam ligados à
+sessão pelo convite. Reentrega idêntica é idempotente; bytes diferentes sob o
+mesmo evento são conflito. O worker usa a fila `pilot_documents` já existente,
+processando por ordem do evento de entrada da mesma sessão.
+
+E7/`document.v1` processa PDF e imagem pelo extrator instalado. Áudio usa o
+contrato provider-neutral `transcription.v1`; sem um adapter habilitado, o áudio
+permanece na fila e não é apresentado como compreendido. `ai.v1` continua sendo
+o port existente para interpretação com referência de mídia. Saídas derivadas
+retêm source/version/result_version; somente o médico atribuído pode ler o
+original ou o resultado por serviço interno.
+
+Esta fundação ainda não conecta payloads de mídia do webhook Evolution nem
+materializa transcrição/extração na memória E3. A recepção operacional de texto
+continua inalterada. A próxima integração deve baixar mídia por uma interface de
+transporte autenticada, alimentar este serviço e propor resultado ao E3 em ordem;
+nenhuma saída do processador altera a etapa por si só.

@@ -165,6 +165,27 @@ Hash/versionamento do resultado é calculado pelo backend. Conclusão posterior
 à entrevista é permitida. A validade do arquivo/tarefa é conferida pela sua versão:
 uma mudança apenas do estado da sessão não descarta uma extração válida.
 
+## 5.1 transcription.v1 — transcrição fiel de áudio
+
+O schema está em `schemas/transcription.v1.schema.json`; o validador
+independente de Django está em `preconsultas/transcription_contract.py`.
+
+`transcribe.request` contém um único source de áudio, referência privada opaca,
+MIME/filename/tamanho/SHA-256, identidade do evento já normalizada por
+`channel.v1`, sessão, revisão observada e referência ao evento P0 aceito. Não
+inclui bytes, telefone, JID ou credenciais. `transcribe.result` ecoa request,
+contexto, source e versão exatos e contém transcrição/segmentos ou erro
+sanitizado, nunca ambos. O contrato não permite resumo, interpretação clínica,
+correção gramatical, inferência ou decisão de etapa. O backend valida o par e
+persiste a transcrição como resultado derivado ligado à versão original.
+
+Extração documental continua em `document.v1` e E7; interpretação multimodal
+continua no port provider-neutral existente `ai.v1`, que já aceita sources
+`audio`, `image` e `pdf` por referência. O I8A não cria gateway nem contrato de
+interpretação concorrente, e não faz chamada de modelo para esse conteúdo. Um
+adapter futuro usa o gateway multiprovedor e devolve candidatos referenciados
+para validação E3.
+
 ## 6. outbound.v1 — intenção de envio e recibo
 
 send: outbound_id, participant_ref, question_id nullable, purpose, text até 4000,

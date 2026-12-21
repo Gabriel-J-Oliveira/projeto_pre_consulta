@@ -1178,3 +1178,22 @@ simples, sem IDs P1–P9, e distingue desconhecimento, recusa e informação
 divergente. Uma correção natural identificada pelo gateway reabre uma etapa por
 meio do serviço E3, preserva campos não corrigidos com suas fontes e continua
 exigindo `CONFIRMO` para concluir.
+
+### Fundação multimodal I8A
+
+| Camada | Componente reaproveitado / novo | Limite mantido |
+| --- | --- | --- |
+| Transporte | `channel.v1`, `PilotWhatsAppIncoming` e identidade E4 | O webhook continua autenticando e resolvendo identidade; I8A não altera o payload Evolution nem baixa mídia ainda. |
+| Original privado | Volume `PILOT_DOCUMENT_ROOT` e novo `private_media_store.py`, também usado por E7 | UUID opaco, bytes fora do PostgreSQL, SHA-256/MIME/nome/tamanho/versionamento persistidos; nenhum endpoint público novo. |
+| Associação | `PilotConversationMedia` → evento inbound → convite → sessão → consulta/paciente/clínica | Só entrada autenticada em entrevista ativa depois do P0 aceito. A leitura clínica usa a autorização médica E3 existente. |
+| Extração | `document_extraction.extract_pages` e `document.v1` | Reusa Poppler/Tesseract/Pillow e fila existente; sem OCR ou worker paralelo. |
+| Áudio | novo `transcription.v1` + port `Transcriber` | Contrato vincula evento, consentimento, revisão e versão. Não existe modelo/transcrição operacional nesta etapa; sem adapter, áudio não é classificado como entendido. |
+| Interpretação | source de mídia existente `ai.v1`; gateway conversacional multiprovedor e memória E3 | I8A não cria gateway nem integra resultado à conversa. A futura integração deve validar evidência e transição no E3. |
+| Assíncrono | Celery `document-worker`, fila `pilot_documents` | Jobs idempotentes, versionados, leased e ordenados por evento dentro da sessão. Nenhum serviço Docker novo. |
+
+E7 permanece o caminho de documentos anexados no roteiro. A nova entidade de
+mídia cobre a origem autenticada pelo canal sem reclassificar documento como
+resposta clínica. Original, transcrição/OCR e interpretação permanecem artefatos
+distintos. Essa fundação ainda requer a integração Evolution de download/ingress
+e a ponte de resultados para memória E3; não habilita áudio/imagem/PDF para um
+paciente no WhatsApp automaticamente.

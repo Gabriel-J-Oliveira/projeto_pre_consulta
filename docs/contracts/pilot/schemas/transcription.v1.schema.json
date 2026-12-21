@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lume.example/contracts/transcription.v1.schema.json",
+  "title": "Lume transcription.v1",
+  "description": "Provider-neutral request and correlated result for faithful audio transcription.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "operation", "request_id", "session_id", "expected_revision", "consent_event_id", "source", "context_id"],
+      "properties": {
+        "contract_version": {"const": "transcription.v1"},
+        "operation": {"const": "transcribe.request"},
+        "request_id": {"$ref": "#/$defs/token"},
+        "session_id": {"$ref": "#/$defs/positive"},
+        "expected_revision": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "consent_event_id": {"$ref": "#/$defs/token"},
+        "context_id": {"$ref": "#/$defs/digest"},
+        "source": {
+          "type": "object", "additionalProperties": false,
+          "required": ["source_id", "version", "kind", "media", "origin", "event_id"],
+          "properties": {
+            "source_id": {"$ref": "#/$defs/positive"},
+            "version": {"$ref": "#/$defs/digest"},
+            "kind": {"const": "audio"},
+            "origin": {"const": "channel.v1"},
+            "event_id": {"$ref": "#/$defs/token"},
+            "media": {"$ref": "#/$defs/media"}
+          }
+        }
+      }
+    },
+    {
+      "type": "object", "additionalProperties": false,
+      "required": ["contract_version", "operation", "request_id", "session_id", "expected_revision", "context_id", "source_id", "source_version", "status", "transcript", "segments", "error_code"],
+      "properties": {
+        "contract_version": {"const": "transcription.v1"},
+        "operation": {"const": "transcribe.result"},
+        "request_id": {"$ref": "#/$defs/token"},
+        "session_id": {"$ref": "#/$defs/positive"},
+        "expected_revision": {"type": "integer", "minimum": 0, "maximum": 9223372036854775807},
+        "context_id": {"$ref": "#/$defs/digest"},
+        "source_id": {"$ref": "#/$defs/positive"},
+        "source_version": {"$ref": "#/$defs/digest"},
+        "status": {"enum": ["succeeded", "failed", "rejected"]},
+        "transcript": {"type": ["string", "null"], "maxLength": 8000},
+        "segments": {"type": "array", "maxItems": 200, "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["index", "text"],
+          "properties": {"index": {"type": "integer", "minimum": 0}, "text": {"type": "string", "maxLength": 2000}}
+        }},
+        "error_code": {"type": ["string", "null"], "enum": ["provider_unavailable", "transient_failure", "unsupported_media", "invalid_audio", "transcription_failed", null]}
+      }
+    }
+  ],
+  "$defs": {
+    "token": {"type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$"},
+    "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "positive": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807},
+    "media": {
+      "type": "object", "additionalProperties": false,
+      "required": ["reference", "mime_type", "filename", "size_bytes", "sha256"],
+      "properties": {
+        "reference": {"$ref": "#/$defs/token"},
+        "mime_type": {"enum": ["audio/mpeg", "audio/ogg", "audio/wav"]},
+        "filename": {"type": "string", "minLength": 1, "maxLength": 180, "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$"},
+        "size_bytes": {"$ref": "#/$defs/positive"},
+        "sha256": {"$ref": "#/$defs/digest"}
+      }
+    }
+  }
+}

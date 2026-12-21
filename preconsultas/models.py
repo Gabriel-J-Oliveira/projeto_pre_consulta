@@ -1211,6 +1211,65 @@ class PilotDocumentAttempt(models.Model):
         ]
 
 
+class PilotConversationMedia(models.Model):
+    """Immutable private media attached to one authenticated WhatsApp input."""
+
+    KIND_CHOICES = [("audio", "Áudio"), ("image", "Imagem"), ("pdf", "PDF")]
+    STATE_CHOICES = [
+        ("queued", "Na fila"), ("processing", "Processando"),
+        ("succeeded", "Processado"), ("failed", "Falha"), ("rejected", "Rejeitado"),
+    ]
+
+    incoming = models.OneToOneField(
+        PilotWhatsAppIncoming, on_delete=models.PROTECT, related_name="private_media",
+    )
+    kind = models.CharField(max_length=8, choices=KIND_CHOICES)
+    blob_ref = models.CharField(max_length=32, unique=True)
+    source_version = models.CharField(max_length=64, unique=True)
+    sha256 = models.CharField(max_length=64)
+    mime_type = models.CharField(max_length=40)
+    filename = models.CharField(max_length=180)
+    size_bytes = models.PositiveIntegerField()
+    session_revision = models.PositiveBigIntegerField()
+    metadata = models.JSONField(default=dict, blank=True)
+    state = models.CharField(max_length=12, choices=STATE_CHOICES, default="queued")
+    available_at = models.DateTimeField(default=timezone.now)
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["state", "available_at", "incoming"],
+                                name="pilot_media_queue_ready")]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError("A origem privada de mídia é imutável.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("A origem privada de mídia deve ser preservada.")
+
+
+class PilotConversationMediaAttempt(models.Model):
+    """Versioned processing result; it never overwrites the received original."""
+
+    media = models.ForeignKey(PilotConversationMedia, on_delete=models.PROTECT, related_name="attempts")
+    number = models.PositiveSmallIntegerField()
+    capability = models.CharField(max_length=24)
+    processor_id = models.CharField(max_length=80)
+    processor_version = models.CharField(max_length=80)
+    request = models.JSONField()
+    result = models.JSONField(null=True)
+    result_version = models.CharField(max_length=64, blank=True)
+    state = models.CharField(max_length=12, default="processing")
+    lease_until = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["media", "number"],
+                                                name="pilot_media_attempt_unique")]
+        indexes = [models.Index(fields=["state", "lease_until"], name="pilot_media_attempt_lease")]
+
+
 class PilotEvidenceContext(models.Model):
     """Current material-evidence fingerprint, independent from interview revision."""
 

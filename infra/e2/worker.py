@@ -15,9 +15,17 @@ app.conf.update(
     worker_prefetch_multiplier=1,
 )
 if os.environ.get("PILOT_DOCUMENT_ROOT"):
-    app.conf.task_routes = {"pilot.documents.drain": {"queue": "pilot_documents"}}
+    app.conf.task_routes = {
+        "pilot.documents.drain": {"queue": "pilot_documents"},
+        "pilot.media.drain": {"queue": "pilot_documents"},
+    }
     app.conf.beat_schedule["poll-pilot-documents"] = {
         "task": "pilot.documents.drain",
+        "schedule": 5.0,
+        "options": {"expires": 5},
+    }
+    app.conf.beat_schedule["poll-pilot-conversation-media"] = {
+        "task": "pilot.media.drain",
         "schedule": 5.0,
         "options": {"expires": 5},
     }
@@ -61,3 +69,11 @@ def drain_documents():
     from preconsultas.pilot_documents import drain
 
     drain()
+
+
+@app.task(name="pilot.media.drain", time_limit=DEADLINE_SECONDS + 15)
+def drain_conversation_media():
+    """Process one private inbound media artifact on the existing document queue."""
+    from preconsultas.conversation_media import drain_media
+
+    drain_media()
