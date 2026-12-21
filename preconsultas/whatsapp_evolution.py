@@ -1,5 +1,7 @@
 """HTTP client for the dedicated local EvolutionAPI 2.3.7 service."""
 from dataclasses import dataclass, field
+import base64
+import binascii
 import json
 import os
 import re
@@ -64,7 +66,7 @@ class EvolutionClient:
         self.config = config
         self.opener = build_opener(ProxyHandler({}), NoRedirect())
 
-    def _request(self, path, data=None, timeout=15, *, stage="provider_request"):
+    def _request(self, path, data=None, timeout=15, *, stage="provider_request", max_response_bytes=512 * 1024):
         body = None if data is None else json.dumps(data).encode("utf-8")
         req = Request(
             self.base_url + path, data=body,
@@ -72,8 +74,8 @@ class EvolutionClient:
         )
         try:
             with self.opener.open(req, timeout=timeout) as response:
-                raw = response.read(512 * 1024 + 1)
-            if len(raw) > 512 * 1024:
+                raw = response.read(max_response_bytes + 1)
+            if len(raw) > max_response_bytes:
                 raise TransportError("invalid_provider_response", category="invalid_provider_response", stage=stage)
             return json.loads(raw)
         except HTTPError as error:
@@ -163,6 +165,30 @@ class EvolutionClient:
             raise TransportError("identity_lookup_unresolved", category="identity_lookup_unresolved",
                                  stage="identity_lookup")
         return identity
+
+    def download_media(self, provider_message_id):
+        """Download one inbound Evolution media by opaque provider message ID."""
+        if not valid_message_id(provider_message_id):
+            raise TransportError("invalid_media_reference", category="invalid_media_reference", stage="media_download")
+        result = self._request(
+            f"/chat/getBase64FromMediaMessage/{self.config.instance}",
+            {"message": {"key": {"id": provider_message_id}}, "convertToMp4": False},
+            timeout=20, stage="media_download", max_response_bytes=15 * 1024 * 1024,
+        )
+        encoded = result.get("base64") if isinstance(result, dict) else None
+        if not isinstance(encoded, str) and isinstance(result, dict) and isinstance(result.get("data"), dict):
+            encoded = result["data"].get("base64")
+        if isinstance(encoded, str) and encoded.startswith("data:"):
+            encoded = encoded.partition(",")[2]
+        if not isinstance(encoded, str) or not encoded or len(encoded) > 14 * 1024 * 1024:
+            raise TransportError("invalid_media_response", category="invalid_media_response", stage="media_download")
+        try:
+            content = base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            raise TransportError("invalid_media_response", category="invalid_media_response", stage="media_download") from None
+        if not content or len(content) > 10 * 1024 * 1024:
+            raise TransportError("invalid_media_size", category="invalid_media_size", stage="media_download")
+        return content
 
     def send_text(self, recipient, text):
         if not isinstance(text, str) or not 1 <= len(text) <= 4000:

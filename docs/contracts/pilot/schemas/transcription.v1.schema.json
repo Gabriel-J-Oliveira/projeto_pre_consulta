@@ -49,7 +49,7 @@
           "required": ["index", "text"],
           "properties": {"index": {"type": "integer", "minimum": 0}, "text": {"type": "string", "maxLength": 2000}}
         }},
-        "error_code": {"type": ["string", "null"], "enum": ["provider_unavailable", "transient_failure", "unsupported_media", "invalid_audio", "transcription_failed", null]}
+        "error_code": {"type": ["string", "null"], "enum": ["provider_unavailable", "transient_failure", "unsupported_media", "invalid_audio", "transcription_failed", "provider_not_configured", "external_data_not_authorized", "interview_inactive", null]}
       }
     }
   ],

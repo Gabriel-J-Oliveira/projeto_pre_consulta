@@ -74,6 +74,10 @@ def drain_documents():
 @app.task(name="pilot.media.drain", time_limit=DEADLINE_SECONDS + 15)
 def drain_conversation_media():
     """Process one private inbound media artifact on the existing document queue."""
+    from preconsultas import audio_transcription
     from preconsultas.conversation_media import drain_media
+    from preconsultas.whatsapp_evolution import EvolutionClient, EvolutionConfig
 
-    drain_media()
+    config = EvolutionConfig.load()
+    media_client = EvolutionClient(config) if config is not None else None
+    drain_media(media_client=media_client, transcriber=audio_transcription.configured_transcriber())

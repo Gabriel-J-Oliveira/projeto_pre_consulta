@@ -1216,6 +1216,7 @@ class PilotConversationMedia(models.Model):
 
     KIND_CHOICES = [("audio", "Áudio"), ("image", "Imagem"), ("pdf", "PDF")]
     STATE_CHOICES = [
+        ("download_pending", "Download pendente"), ("downloading", "Baixando"),
         ("queued", "Na fila"), ("processing", "Processando"),
         ("succeeded", "Processado"), ("failed", "Falha"), ("rejected", "Rejeitado"),
     ]
@@ -1224,15 +1225,16 @@ class PilotConversationMedia(models.Model):
         PilotWhatsAppIncoming, on_delete=models.PROTECT, related_name="private_media",
     )
     kind = models.CharField(max_length=8, choices=KIND_CHOICES)
-    blob_ref = models.CharField(max_length=32, unique=True)
+    blob_ref = models.CharField(max_length=32, unique=True, null=True, blank=True)
     source_version = models.CharField(max_length=64, unique=True)
-    sha256 = models.CharField(max_length=64)
+    sha256 = models.CharField(max_length=64, blank=True, default="")
     mime_type = models.CharField(max_length=40)
     filename = models.CharField(max_length=180)
-    size_bytes = models.PositiveIntegerField()
+    size_bytes = models.PositiveBigIntegerField(null=True, blank=True)
     session_revision = models.PositiveBigIntegerField()
     metadata = models.JSONField(default=dict, blank=True)
-    state = models.CharField(max_length=12, choices=STATE_CHOICES, default="queued")
+    state = models.CharField(max_length=16, choices=STATE_CHOICES, default="queued")
+    failure_code = models.CharField(max_length=48, blank=True, default="")
     available_at = models.DateTimeField(default=timezone.now)
     received_at = models.DateTimeField(auto_now_add=True)
 

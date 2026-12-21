@@ -156,6 +156,77 @@
                     "media"
                   ],
                   "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "audio"
+                    },
+                    "media": {
+                      "type": "object",
+                      "properties": {
+                        "reference": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120,
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$"
+                        },
+                        "mime_type": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64
+                        },
+                        "filename": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 180,
+                          "pattern": "^[^/\\\\]+$"
+                        },
+                        "size_bytes": {
+                          "oneOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9223372036854775807
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "duration_seconds": {
+                          "oneOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 3600
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "voice_note": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "reference",
+                        "mime_type",
+                        "filename",
+                        "size_bytes",
+                        "duration_seconds",
+                        "voice_note"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "media"
+                  ],
+                  "additionalProperties": false
                 }
               ]
             }

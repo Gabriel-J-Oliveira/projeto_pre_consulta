@@ -123,6 +123,18 @@ class PilotContractTests(unittest.TestCase):
             payload["data"]["occurred_at"] = timestamp
             self.rejected(payload)
 
+    def test_channel_audio_descriptor_accepts_native_opus_metadata_without_audio_bytes(self):
+        payload = self.sample("channel.v1/message_received")
+        payload["data"]["content"] = {
+            "kind": "audio", "media": {
+                "reference": "a" * 64, "mime_type": "audio/ogg", "filename": "whatsapp-audio.ogg",
+                "size_bytes": 10_485_760, "duration_seconds": 45, "voice_note": True,
+            },
+        }
+        self.assertEqual(validate(payload), payload)
+        payload["data"]["content"]["media"]["size_bytes"] = 2**63
+        self.rejected(payload)
+
     def test_source_ids_and_references_must_be_unique(self):
         request, response = self.evaluation()
         request["data"]["sources"] *= 2

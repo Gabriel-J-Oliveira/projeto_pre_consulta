@@ -13,7 +13,8 @@ from django.utils import timezone
 
 from . import interview, conversational_ai, ai_session_gate
 from .answer_evaluation import DECLINE as DECLINE_ANSWERS, UNKNOWN as UNKNOWN_ANSWERS
-from .models import (Consultation, InterviewEvent, InterviewSession, PilotWhatsAppDeliveryAttempt,
+from .models import (Consultation, InterviewEvent, InterviewSession, PilotConversationMedia,
+                     PilotWhatsAppDeliveryAttempt,
                      Patient, PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOperationalEvent, PilotWhatsAppOutbound,
                      PilotWhatsAppQuarantinedEvent)
@@ -254,11 +255,34 @@ def _parse(raw, instance):
     else:
         logger.info("pilot_wa stage=sender_normalization outcome=normalized")
     message = data.get("message")
+    for wrapper in ("ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2"):
+        nested = message.get(wrapper) if isinstance(message, dict) else None
+        if isinstance(nested, dict) and isinstance(nested.get("message"), dict):
+            message = nested["message"]
+            break
     text = message.get("conversation") if isinstance(message, dict) else None
     if text is None and isinstance(message, dict) and isinstance(message.get("extendedTextMessage"), dict):
         text = message["extendedTextMessage"].get("text")
     if not isinstance(text, str) or len(text) > 2000:
         text = None
+    media = None
+    audio = message.get("audioMessage") if isinstance(message, dict) else None
+    if isinstance(audio, dict):
+        raw_mime = audio.get("mimetype", "")
+        raw_mime = raw_mime.split(";", 1)[0].strip().casefold() if isinstance(raw_mime, str) else ""
+        if not re.fullmatch(r"[a-z0-9.+-]{1,32}/[a-z0-9.+-]{1,32}", raw_mime):
+            raw_mime = "unknown"
+        mime_type = "audio/ogg" if raw_mime == "audio/ogg" else raw_mime
+        declared_size = audio.get("fileLength")
+        if type(declared_size) is not int or not 0 < declared_size <= 2**63 - 1:
+            declared_size = None
+        duration = audio.get("seconds")
+        if type(duration) is not int or duration < 0 or duration > 3600:
+            duration = None
+        ext = {"audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/wav": "wav"}.get(mime_type, "bin")
+        media = {"mime_type": mime_type[:64] or "unknown", "filename": f"whatsapp-audio.{ext}",
+                 "size_bytes": declared_size, "duration_seconds": duration,
+                 "voice_note": audio.get("ptt") is True}
     provider_id = key.get("id")
     timestamp = data.get("messageTimestamp")
     if not valid_message_id(provider_id) or type(timestamp) is not int:
@@ -269,6 +293,7 @@ def _parse(raw, instance):
         raise ChannelError("invalid_event") from None
     return {"recipient": recipient, "identities": identities, "identity_conflict": identity_conflict,
             "text": text.strip() if text else None,
+            "media": media,
             "provider_id": provider_id, "occurred": occurred}
 
 
@@ -409,7 +434,7 @@ def cancel_interview_session(session_id, *, actor, expected_revision, reason):
     invite = (PilotWhatsAppInvite.objects.select_for_update().filter(pk=invite_id).first()
               if invite_id is not None else None)
     incoming = list(PilotWhatsAppIncoming.objects.select_for_update().filter(
-        invite_id=invite_id, state="pending",
+        invite_id=invite_id, state__in=("pending", "media_pending"),
     ).order_by("pk")) if invite_id is not None else []
     outbounds = list(PilotWhatsAppOutbound.objects.select_for_update().filter(
         invite_id=invite_id,
@@ -453,6 +478,9 @@ def cancel_interview_session(session_id, *, actor, expected_revision, reason):
     for reply in incoming:
         reply.state = "stale"
         reply.save(update_fields=["state"])
+        PilotConversationMedia.objects.filter(incoming=reply, state__in=(
+            "download_pending", "downloading", "queued", "processing",
+        )).update(state="failed", failure_code="session_cancelled")
         incoming_cancelled += 1
 
     ai_session_gate.revoke_external_ai_session_gate(
@@ -571,7 +599,8 @@ def receive_webhook(raw, config):
     # A delivered webhook retry may arrive after P0 has already been consumed.
     # Deduplicate by the authenticated provider event before matching the
     # command against the now-advanced interview state.
-    stable = {"provider_message_id": provider_id, "text": text, "occurred_at": occurred.isoformat()}
+    stable = {"provider_message_id": provider_id, "text": text, "media": parsed.get("media"),
+              "occurred_at": occurred.isoformat()}
     event_version = fingerprint(stable)
     known_event = PilotWhatsAppIncoming.objects.filter(correlation_digest=correlation).first()
     if known_event:
@@ -620,7 +649,7 @@ def receive_webhook(raw, config):
                 return _quarantine_unresolved(parsed, config)
             if not _binding_matches_phone(item, config.instance, recipient):
                 return _quarantine_unresolved(parsed, config)
-    if text is None:
+    if text is None and parsed.get("media") is None:
         return "ignored"
     plain_decision = _plain_consent_decision(text)
     if plain_decision:
@@ -706,6 +735,9 @@ def receive_webhook(raw, config):
         ).first()
         if binding and (binding.patient_id != patient_id or binding.identity_kind != "lid"):
             return _quarantine_unresolved(parsed, config)
+    content = ({"kind": "text", "text": text} if parsed.get("media") is None else {
+        "kind": "audio", "media": {"reference": event_version, **parsed["media"]},
+    })
     event = validate({
         "contract_version": "channel.v1", "operation": "message_received",
         "request_id": f"wa-{event_version}", "session_id": invite.session_id, "expected_revision": None,
@@ -714,7 +746,7 @@ def receive_webhook(raw, config):
             "participant_ref": f"pilot-{invite.pk}", "provider_message_id": provider_id,
             "event_version": event_version, "occurred_at": occurred.isoformat(),
             "received_at": timezone.now().isoformat(), "direction": "inbound",
-            "content": {"kind": "text", "text": text},
+            "content": content,
         },
     })
     identity = event_identity(event)
@@ -722,7 +754,8 @@ def receive_webhook(raw, config):
         identity=identity, defaults={"invite": invite, "event_version": event_version,
                                     "correlation_digest": correlation,
                                     "normalized": event, "occurred_at": occurred,
-                                    "external_ai_identity_verified": identity_verified},
+                                    "external_ai_identity_verified": identity_verified,
+                                    "state": "media_pending" if parsed.get("media") is not None else "pending"},
     )
     if not created and known.event_version != event_version:
         logger.warning("pilot_wa stage=inbox outcome=rejected reason=event_conflict correlation=%s",
@@ -732,6 +765,9 @@ def receive_webhook(raw, config):
         known.correlation_digest = correlation
         known.save(update_fields=["correlation_digest"])
     if created:
+        if parsed.get("media") is not None:
+            from .conversation_media import queue_audio_download
+            queue_audio_download(known.pk)
         PilotWhatsAppOperationalEvent.objects.create(
             consultation_id=invite.session.consultation_id, kind="inbound_received",
         )
@@ -753,6 +789,7 @@ def _quarantine_unresolved(parsed, config, *, provenance="whatsapp_evolution_mes
         "provider_id": parsed["provider_id"],
         "occurred_at": parsed["occurred"].isoformat(),
         "text": parsed["text"],
+        "media": parsed.get("media"),
     }
     now = timezone.now()
     event, created = PilotWhatsAppQuarantinedEvent.objects.get_or_create(
@@ -811,7 +848,12 @@ def reprocess_routable_quarantined_events(config, *, limit=50):
             raw = json.dumps({
                 "event": "messages.upsert", "instance": config.instance,
                 "data": {"key": rebuilt_key,
-                         "message": {"conversation": text} if text is not None else {},
+                         "message": ({"conversation": text} if text is not None else
+                                     {"audioMessage": {"mimetype": saved["media"]["mime_type"],
+                                                        "seconds": saved["media"].get("duration_seconds"),
+                                                        "fileLength": saved["media"].get("size_bytes"),
+                                                        "ptt": saved["media"].get("voice_note", False)}}
+                                     if saved.get("media") else {}),
                          "messageTimestamp": int(occurred.timestamp())},
             }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -1316,7 +1358,7 @@ def apply_reply(reply_id):
     if reply_order is None:
         return None
     earlier_pending = PilotWhatsAppIncoming.objects.filter(
-        invite_id=reply_order["invite_id"], state="pending",
+        invite_id=reply_order["invite_id"], state__in=("pending", "media_pending"),
     ).filter(
         Q(occurred_at__lt=reply_order["occurred_at"])
         | Q(occurred_at=reply_order["occurred_at"], pk__lt=reply_order["pk"])

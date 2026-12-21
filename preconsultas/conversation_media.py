@@ -35,7 +35,8 @@ class MediaInputError(ValueError):
 class MediaProcessingError(Exception):
     def __init__(self, code="transient_failure", *, transient=True):
         self.code = code if code in {"provider_unavailable", "transient_failure", "unsupported_media",
-                                     "invalid_audio", "transcription_failed"} else "transient_failure"
+                                     "invalid_audio", "transcription_failed", "provider_not_configured",
+                                     "external_data_not_authorized"} else "transient_failure"
         self.transient = transient
         super().__init__("Falha de processamento multimodal.")
 
@@ -56,6 +57,154 @@ class MediaReceipt:
     duplicate: bool = False
 
 
+@transaction.atomic
+def queue_audio_download(incoming_id):
+    """Queue the Evolution media lookup after the authenticated event is durable."""
+    incoming, session = _authorized_incoming(incoming_id, lock=True)
+    content = incoming.normalized.get("data", {}).get("content", {})
+    descriptor = content.get("media") if content.get("kind") == "audio" else None
+    if not isinstance(descriptor, dict):
+        raise MediaInputError("invalid_audio_event")
+    existing = PilotConversationMedia.objects.filter(incoming=incoming).first()
+    if existing:
+        return MediaReceipt(existing.pk, existing.source_version, existing.kind, existing.state, True)
+    mime = descriptor.get("mime_type", "unknown")
+    size = descriptor.get("size_bytes")
+    source_version = fingerprint({"incoming": incoming.pk, "event_version": incoming.event_version,
+                                  "kind": "audio", "media": descriptor})
+    supported = mime in transcription_contract.MIME and (size is None or size <= MAX_FILE_BYTES)
+    media = PilotConversationMedia.objects.create(
+        incoming=incoming, kind="audio", blob_ref=None, source_version=source_version,
+        sha256="", mime_type=mime[:40], filename=descriptor.get("filename", "whatsapp-audio.bin")[:180],
+        size_bytes=size, session_revision=session.revision, metadata={"transport": "whatsapp_evolution",
+                                                                     "voice_note": descriptor.get("voice_note") is True,
+                                                                     "duration_seconds": descriptor.get("duration_seconds")},
+        state="download_pending" if supported else "rejected",
+        failure_code="" if supported else "unsupported_media",
+    )
+    if not supported:
+        PilotWhatsAppIncoming.objects.filter(pk=incoming.pk, state="media_pending").update(state="media_failed")
+    return MediaReceipt(media.pk, media.source_version, media.kind, media.state)
+
+
+def _claim_download(media_id):
+    with transaction.atomic():
+        media = PilotConversationMedia.objects.select_for_update().select_related("incoming").filter(
+            pk=media_id, kind="audio", state="download_pending", available_at__lte=timezone.now(),
+        ).first()
+        if media is None:
+            return None
+        incoming, session = _authorized_incoming(media.incoming_id, lock=True)
+        earlier_message = PilotWhatsAppIncoming.objects.filter(
+            invite__session=session, pk__lt=incoming.pk, state__in=("pending", "media_pending"),
+        ).filter(private_media__isnull=True).exists()
+        prior = earlier_message or PilotConversationMedia.objects.filter(
+            incoming__invite__session=session, incoming__pk__lt=incoming.pk,
+            state__in=("download_pending", "downloading", "queued", "processing"),
+        ).exists()
+        if prior:
+            return None
+        capability_attempt = media.attempts.filter(capability="download").count() + 1
+        number = media.attempts.count() + 1
+        if capability_attempt > len(BACKOFF_SECONDS) + 1:
+            return None
+        provider_id = incoming.normalized["data"]["provider_message_id"]
+        attempt = PilotConversationMediaAttempt.objects.create(
+            media=media, number=number, capability="download", processor_id="evolution-api-media",
+            processor_version="v2", request={"source_version": media.source_version,
+                                               "event_id": incoming.identity,
+                                               "provider_message_id": provider_id},
+            lease_until=timezone.now() + timedelta(seconds=LEASE_SECONDS),
+        )
+        PilotConversationMedia.objects.filter(pk=media.pk).update(state="downloading")
+        return media, attempt, provider_id
+
+
+def _finish_download(media_id, attempt_id, *, content=None, error_code="", transient=False):
+    path = None
+    committed = False
+    try:
+        with transaction.atomic():
+            media = PilotConversationMedia.objects.select_for_update().select_related("incoming").get(pk=media_id)
+            attempt = PilotConversationMediaAttempt.objects.select_for_update().get(pk=attempt_id)
+            if attempt.state != "processing":
+                return
+            incoming = PilotWhatsAppIncoming.objects.select_for_update().get(pk=media.incoming_id)
+            try:
+                _authorized_incoming(incoming.pk)
+                active = incoming.state == "media_pending"
+            except (PermissionDenied, InterviewSession.DoesNotExist):
+                active = False
+            if not active:
+                error_code, transient, content = "interview_inactive", False, None
+            if content is not None:
+                try:
+                    kind, mime = _media_kind(content)
+                except MediaInputError:
+                    kind, mime = None, None
+                expected = media.mime_type
+                if (kind != "audio" or mime not in transcription_contract.MIME
+                        or expected in transcription_contract.MIME and mime != expected
+                        or media.size_bytes is not None and len(content) != media.size_bytes):
+                    content, error_code, transient = None, "invalid_audio", False
+            if content is not None:
+                blob_ref = uuid4().hex
+                path = private_media_store.write_blob(blob_ref, content)
+                digest = sha256(content).hexdigest()
+                PilotConversationMedia.objects.filter(pk=media.pk, state="downloading").update(
+                    blob_ref=blob_ref, sha256=digest, size_bytes=len(content), mime_type=mime,
+                    state="queued", failure_code="",
+                )
+                attempt.result = {"status": "downloaded", "size_bytes": len(content), "sha256": digest}
+                attempt.result_version = fingerprint({"source_version": media.source_version, "sha256": digest})
+                attempt.state = "applied"
+                attempt.save(update_fields=["result", "result_version", "state"])
+                committed = True
+            else:
+                if error_code not in {"provider_unavailable", "transient_failure", "invalid_media_response",
+                                     "invalid_media_size", "invalid_audio", "interview_inactive"}:
+                    error_code = "provider_unavailable"
+                attempt.result = {"status": "failed", "error_code": error_code}
+                attempt.result_version = fingerprint({"source_version": media.source_version, "result": attempt.result})
+                capability_attempt = media.attempts.filter(
+                    capability=attempt.capability, pk__lte=attempt.pk,
+                ).count()
+                if transient and capability_attempt <= len(BACKOFF_SECONDS) and active:
+                    attempt.state = "retrying"
+                    PilotConversationMedia.objects.filter(pk=media.pk).update(
+                        state="download_pending", available_at=timezone.now() + timedelta(
+                            seconds=BACKOFF_SECONDS[capability_attempt - 1]), failure_code=error_code,
+                    )
+                else:
+                    attempt.state = "failed"
+                    PilotConversationMedia.objects.filter(pk=media.pk).update(state="failed", failure_code=error_code)
+                    PilotWhatsAppIncoming.objects.filter(pk=incoming.pk, state="media_pending").update(state="media_failed")
+                attempt.save(update_fields=["result", "result_version", "state"])
+    except Exception:
+        if path is not None:
+            private_media_store.remove_blob(path.name)
+        raise
+    if path is not None and not committed:
+        private_media_store.remove_blob(path.name)
+
+
+def download_audio(media_id, *, media_client):
+    claimed = _claim_download(media_id)
+    if claimed is None:
+        return False
+    media, attempt, provider_id = claimed
+    try:
+        content = media_client.download_media(provider_id)
+        error, transient = "", False
+    except Exception as exc:
+        code = getattr(exc, "code", "")
+        error = code if code in {"provider_unavailable", "invalid_media_response", "invalid_media_size"} else "provider_unavailable"
+        transient = error == "provider_unavailable"
+        content = None
+    _finish_download(media.pk, attempt.pk, content=content, error_code=error, transient=transient)
+    return True
+
+
 def _media_kind(data):
     detected = None
     if data.startswith(b"%PDF-"):
@@ -67,6 +216,8 @@ def _media_kind(data):
     elif data.startswith(b"ID3") or len(data) >= 2 and data[0] == 0xff and data[1] & 0xe0 == 0xe0:
         detected = ("audio", "audio/mpeg")
     elif data.startswith(b"OggS"):
+        if b"OpusHead" not in data[:65536]:
+            raise MediaInputError("unsupported_media")
         detected = ("audio", "audio/ogg")
     elif data.startswith(b"RIFF") and len(data) >= 12 and data[8:12] == b"WAVE":
         detected = ("audio", "audio/wav")
@@ -200,19 +351,24 @@ def _claim(media_id, *, transcriber):
         return None
     prior = PilotConversationMedia.objects.filter(
         incoming__invite__session=session, incoming__pk__lt=media.incoming_id,
-        state__in=("queued", "processing"),
+        state__in=("download_pending", "downloading", "queued", "processing"),
     ).exists()
+    prior = prior or PilotWhatsAppIncoming.objects.filter(
+        invite__session=session, pk__lt=media.incoming_id, state__in=("pending", "media_pending"),
+    ).filter(private_media__isnull=True).exists()
     if prior:
         return None
+    capability = "transcribe" if media.kind == "audio" else "extract"
+    capability_attempt = media.attempts.filter(capability=capability).count() + 1
     number = media.attempts.count() + 1
-    if number > len(BACKOFF_SECONDS) + 1:
+    if capability_attempt > len(BACKOFF_SECONDS) + 1:
         return None
     if media.kind == "audio":
         consent_id = InterviewEvent.objects.filter(session=session, question_id="P0", kind="accepted").order_by("pk").values_list(
             "pk", flat=True,
         ).first()
         request = build_transcription_request(media, consent_event_id=consent_id)
-        processor_id, processor_version, capability = transcriber.processor_id, transcriber.processor_version, "transcribe"
+        processor_id, processor_version = transcriber.processor_id, transcriber.processor_version
     else:
         from .document_extraction import EXTRACTOR
         request = validate({"contract_version": "document.v1", "operation": "process.request",
@@ -269,13 +425,36 @@ def _finish(media_id, attempt_id, result, transient):
     attempt = PilotConversationMediaAttempt.objects.select_for_update().get(pk=attempt_id)
     if attempt.state != "processing":
         return
+    if media.kind == "audio":
+        incoming = PilotWhatsAppIncoming.objects.select_for_update().get(pk=media.incoming_id)
+        try:
+            _authorized_incoming(incoming.pk)
+            channel_audio = media.metadata.get("transport") == "whatsapp_evolution"
+            active = incoming.state == ("media_pending" if channel_audio else "pending")
+        except (PermissionDenied, InterviewSession.DoesNotExist):
+            active = False
+            channel_audio = media.metadata.get("transport") == "whatsapp_evolution"
+        if not active:
+            request = attempt.request
+            result = {"contract_version": "transcription.v1", "result": {
+                "contract_version": transcription_contract.VERSION, "operation": "transcribe.result",
+                "request_id": request["request_id"], "session_id": request["session_id"],
+                "expected_revision": request["expected_revision"], "context_id": request["context_id"],
+                "source_id": request["source"]["source_id"], "source_version": request["source"]["version"],
+                "status": "failed", "transcript": None, "segments": [],
+                "error_code": "interview_inactive",
+            }}
+            transient = False
     attempt.result = result
     attempt.result_version = fingerprint({"source_version": media.source_version, "result": result})
-    if transient and attempt.number <= len(BACKOFF_SECONDS):
+    capability_attempt = media.attempts.filter(
+        capability=attempt.capability, pk__lte=attempt.pk,
+    ).count()
+    if transient and capability_attempt <= len(BACKOFF_SECONDS):
         attempt.state = "retrying"
         media.state = "queued"
         media.available_at = timezone.now() + timedelta(
-            seconds=BACKOFF_SECONDS[attempt.number - 1],
+            seconds=BACKOFF_SECONDS[capability_attempt - 1],
         )
     else:
         if result.get("contract_version") == "transcription.v1":
@@ -286,8 +465,15 @@ def _finish(media_id, attempt_id, result, transient):
             succeeded = False
         attempt.state = "applied" if succeeded else "failed"
         media.state = "succeeded" if attempt.state == "applied" else "failed"
+        if media.kind == "audio" and media.metadata.get("transport") == "whatsapp_evolution":
+            incoming.state = "media_processed" if succeeded else "media_failed"
+            incoming.save(update_fields=["state"])
     attempt.save(update_fields=["result", "result_version", "state"])
-    PilotConversationMedia.objects.filter(pk=media.pk).update(state=media.state, available_at=media.available_at)
+    failure_code = (result.get("result", {}).get("error_code") if result.get("contract_version") == "transcription.v1"
+                    else result.get("error_code")) if media.state == "failed" else ""
+    PilotConversationMedia.objects.filter(pk=media.pk).update(
+        state=media.state, available_at=media.available_at, failure_code=failure_code or "",
+    )
 
 
 def process_media(media_id, *, transcriber=None):
@@ -301,7 +487,38 @@ def process_media(media_id, *, transcriber=None):
     return True
 
 
-def drain_media(*, transcriber=None):
+def _fail_unavailable_audio(media, *, code):
+    with transaction.atomic():
+        media = PilotConversationMedia.objects.select_for_update().select_related("incoming__invite__session").get(
+            pk=media.pk,
+        )
+        if media.state != "queued":
+            return
+        incoming, session = _authorized_incoming(media.incoming_id, lock=True)
+        consent_id = InterviewEvent.objects.filter(session=session, question_id="P0", kind="accepted").order_by(
+            "pk",
+        ).values_list("pk", flat=True).first()
+        request = build_transcription_request(media, consent_event_id=str(consent_id))
+        number = media.attempts.count() + 1
+        attempt = PilotConversationMediaAttempt.objects.create(
+            media=media, number=number, capability="transcribe", processor_id="disabled",
+            processor_version="none", request=request, lease_until=timezone.now(),
+            result={"contract_version": "transcription.v1", "result": {
+                "contract_version": "transcription.v1", "operation": "transcribe.result",
+                "request_id": request["request_id"], "session_id": request["session_id"],
+                "expected_revision": request["expected_revision"], "context_id": request["context_id"],
+                "source_id": request["source"]["source_id"], "source_version": request["source"]["version"],
+                "status": "failed", "transcript": None, "segments": [], "error_code": code,
+            }},
+            state="failed",
+        )
+        attempt.result_version = fingerprint({"source_version": media.source_version, "result": attempt.result})
+        attempt.save(update_fields=["result_version"])
+        PilotConversationMedia.objects.filter(pk=media.pk).update(state="failed", failure_code=code)
+        PilotWhatsAppIncoming.objects.filter(pk=incoming.pk, state="media_pending").update(state="media_failed")
+
+
+def drain_media(*, media_client=None, transcriber=None):
     expired = PilotConversationMediaAttempt.objects.filter(
         state="processing", lease_until__lte=timezone.now(),
     ).order_by("pk").first()
@@ -310,29 +527,66 @@ def drain_media(*, transcriber=None):
             media = PilotConversationMedia.objects.select_for_update().get(pk=expired.media_id)
             attempt = PilotConversationMediaAttempt.objects.select_for_update().get(pk=expired.pk)
             if attempt.state == "processing" and attempt.lease_until <= timezone.now():
-                result = {"status": "failed", "error_code": "transient_failure"}
+                if attempt.capability == "transcribe":
+                    request = attempt.request
+                    result = {"contract_version": "transcription.v1", "result": {
+                        "contract_version": transcription_contract.VERSION, "operation": "transcribe.result",
+                        "request_id": request["request_id"], "session_id": request["session_id"],
+                        "expected_revision": request["expected_revision"], "context_id": request["context_id"],
+                        "source_id": request["source"]["source_id"],
+                        "source_version": request["source"]["version"],
+                        "status": "failed", "transcript": None, "segments": [],
+                        "error_code": "transient_failure",
+                    }}
+                else:
+                    result = {"status": "failed", "error_code": "transient_failure"}
                 attempt.result = result
                 attempt.result_version = fingerprint({"source_version": media.source_version, "result": result})
-                if attempt.number <= len(BACKOFF_SECONDS):
+                capability_attempt = media.attempts.filter(
+                    capability=attempt.capability, pk__lte=attempt.pk,
+                ).count()
+                if capability_attempt <= len(BACKOFF_SECONDS):
                     attempt.state = "retrying"
-                    media.state = "queued"
-                    media.available_at = timezone.now() + timedelta(seconds=BACKOFF_SECONDS[attempt.number - 1])
+                    media.state = "download_pending" if attempt.capability == "download" else "queued"
+                    media.available_at = timezone.now() + timedelta(
+                        seconds=BACKOFF_SECONDS[capability_attempt - 1],
+                    )
                 else:
                     attempt.state = "failed"
                     media.state = "failed"
+                    if media.kind == "audio":
+                        PilotWhatsAppIncoming.objects.filter(pk=media.incoming_id, state="media_pending").update(
+                            state="media_failed",
+                        )
                 attempt.save(update_fields=["result", "result_version", "state"])
                 PilotConversationMedia.objects.filter(pk=media.pk).update(
                     state=media.state, available_at=media.available_at,
                 )
         return True
-    candidates = PilotConversationMedia.objects.filter(state="queued", available_at__lte=timezone.now())
-    # An unconfigured audio adapter must not block unrelated patients' PDF/image
-    # jobs. Per-session ordering remains enforced by _claim(), so a later item
-    # from the same interview still waits behind the audio item.
-    if transcriber is None:
-        candidates = candidates.exclude(kind="audio")
-    media_id = candidates.order_by("incoming_id", "pk").values_list("pk", flat=True).first()
-    return bool(media_id and process_media(media_id, transcriber=transcriber))
+    candidates = PilotConversationMedia.objects.filter(
+        state__in=("download_pending", "queued"), available_at__lte=timezone.now(),
+    ).select_related("incoming__invite__session").order_by("incoming_id", "pk")[:60]
+    # Select the earliest runnable item per session. A queued transcription must
+    # run before a later download from that same conversation, while unrelated
+    # interviews remain independently processable.
+    for media in candidates:
+        if media.state == "download_pending":
+            if media_client is not None and download_audio(media.pk, media_client=media_client):
+                return True
+            continue
+        if media.kind == "audio":
+            if transcriber is None and media.metadata.get("transport") == "whatsapp_evolution":
+                _fail_unavailable_audio(media, code="provider_not_configured")
+                return True
+            requires_gate = getattr(transcriber, "requires_external_gate", False)
+            if requires_gate:
+                from . import ai_session_gate
+                if ai_session_gate.active_external_gate_event(media.incoming.invite.session_id) is None:
+                    _fail_unavailable_audio(media, code="external_data_not_authorized")
+                    return True
+        if process_media(media.pk, transcriber=transcriber):
+            return True
+    return False
 
 
 def read_media_result(session_id, media_id, *, actor):
