@@ -1661,3 +1661,35 @@ pipeline de webhook/inbox/E3 e com transporte Evolution simulado. A Groq retorno
 aceita e o caso não passou de P1. A base de teste foi destruída pelo runner.
 Nenhuma mensagem foi enviada. Não considerar a condução conversacional validada
 até uma entrevista sintética completa passar quando a quota estiver disponível.
+
+## 32. Fundação multimodal I8A
+
+I8A acrescenta a migração aditiva `0034_pilotconversationmedia...`, com origem
+privada por evento inbound autenticado e tentativas/resultados de processamento.
+Ela não faz backfill nem altera mensagens, entrevistas, documentos E7, consentimento
+ou sessões. Verifique `migrate --plan` antes da primeira implantação e mantenha o
+volume `documents` existente; nunca use `down -v`, limpe arquivos ou recicle o
+banco para publicar esta alteração.
+
+O armazenamento comum está em `PILOT_DOCUMENT_ROOT` e permanece privado. E7 e a
+fundação de mídia usam o mesmo diretório, referência opaca e escrita exclusiva
+com modo restrito; não é necessário volume, container ou dependência adicional.
+O processamento de PDF/imagem usa o `document-worker` e a fila `pilot_documents`
+existentes. O worker agenda `pilot.media.drain` a cada cinco segundos quando o
+root privado está configurado. A ordem é pelo ID do evento inbound dentro de uma
+sessão e a tentativa possui lease/retry limitado.
+
+Áudio está preparado pelo contrato `transcription.v1`, sem credencial ou adapter
+de provedor configurado nesta entrega. Sem transcriber injetado/configurado, o
+job não é marcado como sucesso nem como incompreensão do paciente; permanece
+pendente. `document.v1` continua sendo a saída de extração E7. A interpretação
+de mídia continua usando o port `ai.v1` existente; nenhum gateway paralelo ou
+modelo local foi adicionado.
+
+A função `conversation_media.receive_media` é interna e exige um
+`PilotWhatsAppIncoming` já autenticado/associado a convite aceito, evento P0 de
+aceite e sessão ativa. I8A ainda não liga essa função ao download de anexos da
+Evolution nem materializa transcrição/OCR no E3; não anunciar suporte ao paciente
+até a próxima integração do transporte e do consumidor ordenado E3. Resultados
+e bytes originais são legíveis apenas pelo serviço com autorização médica E3;
+recepção não recebe conteúdo clínico.

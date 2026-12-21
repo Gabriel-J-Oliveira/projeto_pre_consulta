@@ -1,9 +1,6 @@
 """Private registration and durable extraction of fictitious pilot documents."""
 from datetime import timedelta
 from hashlib import sha256
-import os
-from pathlib import Path
-import re
 from uuid import uuid4
 
 from django.core.exceptions import PermissionDenied
@@ -13,6 +10,7 @@ from django.utils import timezone
 from . import interview
 from .document_extraction import DEADLINE_SECONDS, EXTRACTOR, DocumentError, extract_pages, media_type
 from .models import InterviewSession, PilotDocument, PilotDocumentAttempt, PilotDocumentVersion
+from . import private_media_store
 from .pilot_contracts import fingerprint, validate, validate_pair
 from .pilot_contracts.specifications import MAX_FILE_BYTES
 
@@ -22,12 +20,13 @@ REJECTED_CODES = {"malformed_document", "unsupported_media", "size_limit"}
 
 
 def _blob_path(reference):
-    root = os.environ.get("PILOT_DOCUMENT_ROOT")
-    if not root or not Path(root).is_absolute():
-        raise DocumentError("provider_unavailable", "Volume privado do piloto indisponível.", transient=True)
-    if not re.fullmatch(r"[a-f0-9]{32}", reference):
-        raise DocumentError("invalid_provenance", "Referência de arquivo inválida.")
-    return Path(root) / reference
+    try:
+        return private_media_store.blob_path(reference)
+    except private_media_store.PrivateMediaError as error:
+        unavailable = str(error) == "private_store_unavailable"
+        raise DocumentError("provider_unavailable" if unavailable else "invalid_provenance",
+                            "Volume privado do piloto indisponível." if unavailable
+                            else "Referência de arquivo inválida.", transient=unavailable) from None
 
 
 def _p7(session):
@@ -100,9 +99,12 @@ def register_document(session_id, *, actor, expected_revision, upload, filename,
             )
             _request(version, 1)  # Validate metadata before writing any bytes.
             target = _blob_path(ref)
-            with open(target, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
-                path = target
-                stream.write(data)
+            try:
+                private_media_store.write_blob(ref, data)
+            except private_media_store.PrivateMediaError as error:
+                raise DocumentError("provider_unavailable", "Volume privado do piloto indisponível.",
+                                    transient=True) from error
+            path = target
             document.current_version = version
             document.save(update_fields=["current_version"])
             late = not _snapshot_open(session)
@@ -126,7 +128,7 @@ def register_document(session_id, *, actor, expected_revision, upload, filename,
             return _document_reference(version)
     except Exception:
         if path is not None:
-            path.unlink(missing_ok=True)
+            private_media_store.remove_blob(path.name)
         raise
 
 
@@ -169,10 +171,13 @@ def _result(request, *, error=None, pages=None, ocr_pages=()):
 def _extract(request):
     media = request["data"]["media"]
     try:
-        with _blob_path(media["reference"]).open("rb") as stream:
-            data = stream.read(MAX_FILE_BYTES + 1)
-        if len(data) != media["size_bytes"] or sha256(data).hexdigest() != media["sha256"]:
-            raise DocumentError("invalid_provenance", "O arquivo não corresponde à versão registrada.")
+        try:
+            data = private_media_store.read_blob(media["reference"], size_bytes=media["size_bytes"],
+                                                 sha256=media["sha256"])
+        except private_media_store.PrivateMediaError as error:
+            unavailable = str(error) == "private_store_unavailable"
+            raise DocumentError("transient_failure" if unavailable else "invalid_provenance",
+                                "O arquivo privado não pôde ser verificado.", transient=unavailable) from None
         pages, ocr_pages = extract_pages(data, media["mime_type"], request["data"]["version"])
     except DocumentError as error:
         return _result(request, error=error), error.transient

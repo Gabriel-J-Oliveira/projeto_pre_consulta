@@ -3206,3 +3206,32 @@ O encerramento ainda exige confirmação explícita da recapitulação vigente.
 Nenhuma migração foi adicionada. A execução sintética real com Groq permanece
 condicionada à disponibilidade de quota; não houve mensagem externa nesta etapa.
 A regressão local completa passou (570 testes; 26 skips) e a CI PostgreSQL/Redis do HEAD `32107d030a80024dccf40e2141dd549c32d26ac7` passou no run 50811098358. SSH à VM homologação expirou nas portas 22 e 18000; não houve implantação nem alteração de serviços.
+
+## I8A — Fundação e arquitetura multimodal
+
+Base de implementação: PR #40, `380d97cbc8a2af6c8c12c4a1b72932d14faa746b`.
+I8A preserva o fluxo textual E4/E9 e acrescenta uma fundação de mídia sem
+acoplamento a OpenAI ou Groq. Usa o inbound autenticado já associado à sessão,
+o armazenamento privado comum com E7, o worker `pilot_documents`, `document.v1`
+para extração, `ai.v1` como contrato multimodal existente e `transcription.v1`
+para áudio. Originais são endereçados por referência opaca, protegidos contra
+sobrescrita e verificados por tamanho e SHA-256; tentativas têm versão, lease,
+retry limitado e associação à revisão da sessão. A fila preserva ordem dentro
+da sessão, sem áudio sem adapter bloquear mídias de outras sessões.
+
+A migração `0034_pilotconversationmedia_pilotconversationmediaattempt_and_more`
+é aditiva e não altera dados existentes. Testes controlados usam somente bytes e
+transcrições fictícias. A base deliberadamente ainda não baixa mídia do webhook
+Evolution nem grava resultados de OCR/transcrição na memória ou no E3; portanto,
+essa entrega é fundação técnica, não habilitação de áudio/imagem/PDF para
+pacientes. A próxima integração deve implementar o adapter de mídia do canal,
+conectar os resultados validados à evidência versionada e só então permitir a
+interpretação pelo gateway compartilhado. Não há credencial OpenAI configurada.
+
+A tentativa de acesso à homologação em 21/12/2026 expirou em SSH e a porta web
+18000 não respondeu; I7.2D permaneceu sem nova implantação nesta etapa. Nenhum
+serviço ou dado remoto foi alterado. A validação local da I8A passou: `manage.py
+check`, `makemigrations --check --dry-run`, 18 testes focados (3 skips) e a
+regressão completa `preconsultas` (567 testes, 26 skips). `git diff --check` e
+`compileall` passaram. CI PostgreSQL/Redis e PR draft serão registrados após o
+push desta branch.
