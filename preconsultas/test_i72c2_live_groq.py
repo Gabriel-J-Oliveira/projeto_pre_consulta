@@ -205,6 +205,8 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
                         # At most one targeted retry per stage; preserve raw input and use E3 normally.
                         clarification = ("Na verdade, começou há quatro dias e ontem piorou."
                                          if stage == "P2" and index == 18 else
+                                         "Piorou bastante ontem." if stage == "P2" else
+                                         "Não lembro." if stage == "P4" else
                                          stage_answers[stage][0] if stage != "P1" else
                                          "Estou com dor fictícia no ombro.")
                         incoming(recipient, clarification, f"I72C2-{index:02d}-{stage}-C")
