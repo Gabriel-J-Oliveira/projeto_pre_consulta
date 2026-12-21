@@ -29,11 +29,16 @@ def _enabled(name):
 
 
 def external_provider_selected():
-    return (os.getenv("PRECONSULTA_CONVERSATIONAL_AI_PROVIDER", "ollama").strip().casefold()
-            == "openai_compatible")
+    return os.getenv("PRECONSULTA_CONVERSATIONAL_AI_PROVIDER", "ollama").strip().casefold() in {
+        "openai_compatible", "openai_responses",
+    }
 
 
 def _external_runtime_ready():
+    provider = os.getenv("PRECONSULTA_CONVERSATIONAL_AI_PROVIDER", "ollama").strip().casefold()
+    endpoint = os.getenv("PRECONSULTA_AI_BASE_URL", "").strip()
+    if provider == "openai_responses" and not endpoint:
+        endpoint = "https://api.openai.com/v1"
     return (
         _enabled("PRECONSULTA_CONVERSATIONAL_AI_ENABLED")
         and external_provider_selected()
@@ -41,7 +46,7 @@ def _external_runtime_ready():
         and _enabled("PRECONSULTA_AI_SESSION_GATE_ENABLED")
         and os.getenv("PRECONSULTA_DEPLOYMENT_ENV", "production").strip().casefold() == "homologation"
         and bool(os.getenv("PRECONSULTA_AI_API_KEY", "").strip())
-        and bool(os.getenv("PRECONSULTA_AI_BASE_URL", "").strip())
+        and bool(endpoint)
         and bool(os.getenv("PRECONSULTA_AI_MODEL", "").strip())
     )
 

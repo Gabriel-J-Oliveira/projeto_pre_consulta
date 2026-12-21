@@ -82,6 +82,11 @@ class ExternalAISessionGateTests(DemoActors, TestCase):
             with patch.dict(os.environ, {"PRECONSULTA_AI_DEMO_APPROVED_CONTACTS": ""}):
                 self.assertIsNone(ai_session_gate.active_external_gate_event(self.session_id))
 
+            with patch.dict(os.environ, {"PRECONSULTA_CONVERSATIONAL_AI_PROVIDER": "openai_responses"}):
+                self.assertTrue(ai_session_gate.external_provider_selected())
+                with patch.dict(os.environ, {"PRECONSULTA_AI_BASE_URL": ""}):
+                    self.assertTrue(ai_session_gate._external_runtime_ready())
+
             with patch.dict(os.environ, {"PRECONSULTA_CONVERSATIONAL_AI_ENABLED": "false"}):
                 self.assertIsNone(ai_session_gate.active_external_gate_event(self.session_id))
 
@@ -250,7 +255,7 @@ class ExternalAISessionGateTests(DemoActors, TestCase):
 
 
 
-class AutomaticGroqTests(WhatsAppE9Fixture, TestCase):
+class AutomaticExternalAIProviderTests(WhatsAppE9Fixture, TestCase):
     def policy(self, *cases):
         approved = []
         for case in cases:
@@ -312,6 +317,28 @@ class AutomaticGroqTests(WhatsAppE9Fixture, TestCase):
         self.assertEqual(PilotConversationalAISessionGateEvent.objects.filter(enabled=True).count(), 2)
         self.assertEqual(PilotConversationalAISessionGateEvent.objects.filter(enabled=False).count(), 1)
 
+    def test_provider_failure_preserves_original_turn_and_blocks_later_reply_order(self):
+        from .models import InterviewEvent
+
+        self.boot_invitation()
+        with self.policy(self.case):
+            self.answer("CONFIRMO", "AUTO-OUTAGE-P0")
+            first = "Tenho uma dor fictícia no joelho que começou há cinco dias."
+            with patch("preconsultas.conversational_ai.interpret_answer",
+                       side_effect=InterpretationError("transport_unavailable")):
+                self.answer(first, "AUTO-OUTAGE-P1")
+            original = self.invite.replies.get(normalized__data__provider_message_id="AUTO-OUTAGE-P1")
+            self.assertEqual((original.state, original.semantic_attempts), ("pending", 1))
+            self.assertIsNotNone(original.semantic_retry_at)
+            self.assertFalse(InterviewEvent.objects.filter(session_id=self.session_id, kind="response",
+                                                            question_id="P1").exists())
+            self.assertEqual(InterviewSession.objects.get(pk=self.session_id).current_question, "P1")
+
+            with patch("preconsultas.whatsapp.conversational_ai.interpret_answer") as later_model:
+                self.answer("Quero acrescentar outra informação fictícia.", "AUTO-OUTAGE-P1-LATER")
+                later_model.assert_not_called()
+            self.assertGreaterEqual(self.invite.replies.filter(state="pending").count(), 2)
+
     def test_two_contacts_have_separate_context_and_revocation_is_respected(self):
         self.boot_invitation()
         self.case.patient.refresh_from_db()
@@ -342,7 +369,10 @@ class AutomaticGroqTests(WhatsAppE9Fixture, TestCase):
                 second_answer("Motivo fictício para a consulta.", "TWO-P1-B")
                 interpret.assert_called_once()
                 self.assertEqual(interpret.call_args.kwargs["previous_answers"], [])
-            self.assertEqual(InterviewSession.objects.get(pk=second_id).current_question, "P2")
+            self.assertEqual(InterviewSession.objects.get(pk=second_id).current_question, "P1")
+            deferred = PilotWhatsAppIncoming.objects.filter(invite__session_id=second_id,
+                                                              normalized__data__provider_message_id="TWO-P1-B").first()
+            self.assertEqual((deferred.state, deferred.semantic_attempts), ("pending", 1))
             self.assertIsNotNone(ai_session_gate.active_external_gate_event(second_id))
             with patch.dict(os.environ, {"PRECONSULTA_AI_SESSION_GATE_ENABLED": "false"}):
                 self.assertIsNone(ai_session_gate.active_external_gate_event(second_id))

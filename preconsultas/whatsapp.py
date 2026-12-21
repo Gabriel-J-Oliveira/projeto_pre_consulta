@@ -1238,16 +1238,61 @@ def _semantic_reply_candidate(reply_id):
             "presentation_outbound_id": prompt.pk if recover_presentation else None,
         }
     except conversational_ai.InterpretationError as error:
-        logger.warning("pilot_wa stage=semantic_interpretation outcome=fallback reason=%s", str(error))
+        # A model/provider failure is not evidence that the patient was unclear.
+        # Keep the authenticated inbox event pending so the same turn can be
+        # retried in order; never route it through E5 as a fake misunderstanding.
+        retry_after = _semantic_provider_retry_seconds(reply.semantic_attempts, error.retry_after)
+        logger.warning("pilot_wa stage=semantic_interpretation outcome=deferred reason=%s retry_after_s=%s",
+                       str(error), retry_after)
+        return {"_provider_retry_seconds": retry_after}
     except (KeyError, TypeError, ValueError):
         logger.warning("pilot_wa stage=semantic_interpretation outcome=fallback reason=invalid_context")
-    except Exception:  # provider bugs must fail closed to E5 and must not leak exception bodies
-        logger.warning("pilot_wa stage=semantic_interpretation outcome=fallback reason=provider_failure")
+    except Exception:  # Never log exception bodies; preserve the original turn for retry.
+        retry_after = _semantic_provider_retry_seconds(reply.semantic_attempts, None)
+        logger.warning("pilot_wa stage=semantic_interpretation outcome=deferred reason=provider_failure "
+                       "retry_after_s=%s", retry_after)
+        return {"_provider_retry_seconds": retry_after}
     return None
 
 
+def _semantic_provider_retry_seconds(attempts, retry_after):
+    """Small bounded backoff for provider failures; unrelated to model/vendor quota policy."""
+    backoff = min(30 * (2 ** min(max(int(attempts or 0), 0), 3)), 240)
+    if type(retry_after) in {int, float} and 0 <= retry_after <= 60:
+        backoff = max(backoff, int(retry_after))
+    return backoff
+
+
 def apply_reply(reply_id):
+    reply_order = PilotWhatsAppIncoming.objects.filter(pk=reply_id).values(
+        "invite_id", "occurred_at", "pk",
+    ).first()
+    if reply_order is None:
+        return None
+    earlier_pending = PilotWhatsAppIncoming.objects.filter(
+        invite_id=reply_order["invite_id"], state="pending",
+    ).filter(
+        Q(occurred_at__lt=reply_order["occurred_at"])
+        | Q(occurred_at=reply_order["occurred_at"], pk__lt=reply_order["pk"])
+    ).exists()
+    if earlier_pending:
+        logger.info("pilot_wa stage=inbox_worker outcome=deferred reason=earlier_reply_pending")
+        return None
     candidate = _semantic_reply_candidate(reply_id)
+    if isinstance(candidate, dict) and "_provider_retry_seconds" in candidate:
+        delay = candidate["_provider_retry_seconds"]
+        reply = PilotWhatsAppIncoming.objects.filter(pk=reply_id, state="pending").only(
+            "semantic_attempts",
+        ).first()
+        if reply is None:
+            return None
+        attempts = min(reply.semantic_attempts + 1, 32767)
+        updated = PilotWhatsAppIncoming.objects.filter(
+            pk=reply_id, state="pending", semantic_attempts=reply.semantic_attempts,
+        ).update(semantic_attempts=attempts, semantic_retry_at=timezone.now() + timedelta(seconds=delay))
+        if updated:
+            return None
+        return None
     return _apply_reply_locked(reply_id, candidate)
 
 
@@ -1700,7 +1745,9 @@ def drain(client=None):
     reprocess_routable_quarantined_events(client.config)
     pending = PilotWhatsAppIncoming.objects.filter(
         invite__instance=instance, invite__state__in=("accepted", "uncertain", "pending"), state="pending",
-    ).order_by("occurred_at", "pk").values_list("pk", flat=True)
+    ).filter(Q(semantic_retry_at__isnull=True) | Q(semantic_retry_at__lte=timezone.now())).order_by(
+        "occurred_at", "pk",
+    ).values_list("pk", flat=True)
     for reply_id in list(pending[:30]):
         apply_reply(reply_id)
     PilotWhatsAppOutbound.objects.filter(

@@ -1606,3 +1606,58 @@ horas. O worker reavalia eventos marcados como rota ambígua depois que o confli
 desaparece. Ao atingir o TTL, a limpeza zera `encrypted_payload` e marca eventos
 pendentes como `expired`, preservando a linha e os FKs de auditoria. Não apague
 eventos nem remova constraints para contornar a proteção de auditoria.
+
+## 31. Gateway conversacional I7.2C.2 — configuração de transporte
+
+O gateway não exige dependência Python ou configuração permanente específica da
+Groq. `PRECONSULTA_CONVERSATIONAL_AI_PROVIDER` seleciona `ollama`,
+`openai_compatible` (Chat Completions) ou `openai_responses` (API oficial OpenAI
+Responses). O modelo e a chave ficam em `PRECONSULTA_AI_MODEL` e
+`PRECONSULTA_AI_API_KEY`; o endpoint é `PRECONSULTA_AI_BASE_URL`. Em
+`openai_responses`, o endpoint oficial `https://api.openai.com/v1` é o padrão se
+a variável não estiver definida. Credenciais devem permanecer no segredo/override
+privado do worker e nunca em `.env` versionado, logs ou fixtures.
+
+As capacidades do modelo são configuráveis fora do contrato clínico:
+`PRECONSULTA_AI_RESPONSE_FORMAT` (`json_schema` por padrão ou `json_object`),
+`PRECONSULTA_AI_REASONING_EFFORT`, `PRECONSULTA_AI_TEMPERATURE` e
+`PRECONSULTA_AI_MAX_OUTPUT_TOKENS`. O adaptador envia apenas os parâmetros
+configurados e normaliza respostas/refusals/erros para o contrato comum; Python
+continua validando JSON, campos, evidências e segurança. O Chat Completions
+compatível e a Responses API têm envelopes separados, sem diferenças no E3.
+
+A política de dados externos, homologação, gate individual, identidade validada
+e aprovação fictícia existentes permanecem obrigatórios. Não habilite OpenAI
+antes de configurar o endpoint/modelo/chave, aprovar explicitamente o envio da
+classe de dados autorizada e executar uma entrevista sintética completa pelo
+pipeline. Nenhuma chamada ou chave OpenAI está configurada neste incremento.
+
+Indisponibilidade do provedor mantém o evento autenticado no inbox com backoff
+limitado e ordenação por entrevista; não aciona o E5 para fingir que o paciente
+não foi entendido. E5 continua sendo o caminho normal quando o gateway está
+desligado. Não altere migrações nem reinicie Evolution para configurar IA; após
+aprovação, publique somente os serviços Django/Celery que contêm o gateway e
+confirme flags e gate antes do teste.
+
+### Release homologada — `i72c2-af526f3` (21/12/2026)
+
+O commit `af526f3a62abe4ce4a603c80e0ce6c197f5d1529` passou na CI PostgreSQL/Redis
+(run `50796426586`) e foi construído como `preconsulta-e2-app:i72c2-af526f3` em
+`/opt/preconsulta/releases/i72c2-af526f3`. A migration `0033` adiciona apenas
+`semantic_attempts` e `semantic_retry_at` a `PilotWhatsAppIncoming`; foi aplicada
+após backup PostgreSQL validado em
+`/var/backups/preconsulta/pre-i72c2-af526f3.dump` (root-only, modo 0600).
+
+Foram recriados somente `web` e `worker` com `--no-deps`. Django `check`,
+`makemigrations --check --dry-run`, login HTTP 200 e Celery `pong` passaram.
+Web/worker, PostgreSQL, Redis, worker documental e Evolution estão saudáveis;
+Evolution respondeu `open`. As contagens de 4 usuários, 11 pacientes, 21
+consultas, 10 entrevistas e 2 documentos não mudaram. A configuração Groq já
+existente no worker foi mantida; a chave não foi exibida nem copiada.
+
+Uma única entrevista sintética foi tentada em banco de teste isolado, pelo
+pipeline de webhook/inbox/E3 e com transporte Evolution simulado. A Groq retornou
+429 duas vezes (`Retry-After` de 30 e 60 segundos); não houve interpretação
+aceita e o caso não passou de P1. A base de teste foi destruída pelo runner.
+Nenhuma mensagem foi enviada. Não considerar a condução conversacional validada
+até uma entrevista sintética completa passar quando a quota estiver disponível.

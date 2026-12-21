@@ -77,6 +77,48 @@ class WhatsAppE9Fixture(DemoActors):
 
 
 class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
+    def test_provider_rate_limit_defers_same_authenticated_reply_then_semantic_path_applies(self):
+        from django.utils import timezone
+
+        self.boot_invitation()
+        self.answer("CONFIRMO", "IN-P0-RATE")
+        text = "Uma dor fictícia no joelho direito começou há cinco dias."
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer",
+                   side_effect=InterpretationError("provider_rate_limited", retry_after=4)):
+            self.answer(text, "IN-P1-RATE")
+        reply = self.invite.replies.latest("pk")
+        self.assertEqual((reply.state, reply.semantic_attempts), ("pending", 1))
+        self.assertIsNotNone(reply.semantic_retry_at)
+        state = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual(state.current_question, "P1")
+        self.assertFalse(PilotWhatsAppOutbound.objects.filter(
+            invite=self.invite, question_id="P1", state="pending",
+        ).exists())
+
+        PilotWhatsAppIncoming.objects.filter(pk=reply.pk).update(semantic_retry_at=timezone.now())
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer",
+                   side_effect=InterpretationError("provider_rate_limited", retry_after=4)):
+            whatsapp.drain(self.fake)
+        reply.refresh_from_db()
+        self.assertEqual((reply.state, reply.semantic_attempts), ("pending", 2))
+        self.assertEqual(InterviewSession.objects.get(pk=self.session_id).current_question, "P1")
+
+        fields = {"reason": text}
+        interpretation = Interpretation(
+            "sufficient", fields, None, "openai_compatible", "fictional-model", 1200,
+            {"reason": [{"turn": "current", "quote": text}]},
+        )
+        PilotWhatsAppIncoming.objects.filter(pk=reply.pk).update(semantic_retry_at=timezone.now())
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer", return_value=interpretation):
+            whatsapp.drain(self.fake)
+        reply.refresh_from_db()
+        state.refresh_from_db()
+        self.assertEqual(reply.state, "applied")
+        self.assertNotEqual(state.current_question, "P1")
+        response = InterviewEvent.objects.get(session_id=self.session_id, kind="response", question_id="P1")
+        self.assertEqual(response.data["fields"]["reason"], text)
+        self.assertEqual(response.data["interpreter"]["provider"], "openai_compatible")
+
     def test_semantic_interpreter_resolves_natural_p2_and_queues_p3_without_loop(self):
         self.boot_invitation()
         self.answer("CONFIRMO", "IN-P0-AI")
@@ -109,13 +151,12 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
         self.assertEqual(response.data["interpreter"]["provider"], "fake")
         self.assertTrue(PilotWhatsAppOutbound.objects.filter(invite=self.invite, question_id="P3", state="accepted").exists())
 
-    def test_interpreter_failure_uses_improved_e5_fallback_for_natural_p2_reply(self):
+    def test_deterministic_e5_remains_available_when_external_ai_is_not_selected(self):
         self.boot_invitation()
         self.answer("CONFIRMO", "IN-P0-FAIL")
         self.answer(FIXTURE_ANSWERS["P1"][0], "IN-P1-FAIL")
         answer = "Ha 3 dias, era uma dor fraca e agora estou muita dificuldade de engolir."
-        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer",
-                   side_effect=InterpretationError("provider_unavailable")):
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer", return_value=None):
             self.answer(answer, "IN-P2-FAIL")
         state = InterviewSession.objects.get(pk=self.session_id)
         self.assertEqual(state.current_question, "P3")
@@ -597,9 +638,11 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
         old_row = PilotWhatsAppIncoming.objects.get(normalized__data__provider_message_id="IN-OLD")
         new_row = PilotWhatsAppIncoming.objects.get(normalized__data__provider_message_id="IN-NEW")
         whatsapp.apply_reply(new_row.pk)
+        new_row.refresh_from_db()
+        self.assertEqual(new_row.state, "pending")
         whatsapp.apply_reply(old_row.pk)
         old_row.refresh_from_db()
-        self.assertEqual(old_row.state, "stale")
+        self.assertEqual(old_row.state, "applied")
         self.assertEqual(InterviewEvent.objects.filter(session_id=self.session_id, question_id="P1",
                                                        kind="response").count(), 1)
         self.assertEqual(InterviewSession.objects.get(pk=self.session_id).current_question, "P2")

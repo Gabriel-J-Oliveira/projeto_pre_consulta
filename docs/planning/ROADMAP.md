@@ -3110,3 +3110,81 @@ receber um novo `CONFIRMO` na entrevista existente, sem novo agendamento.
 Conceito e operação foram atualizados em `docs/state-engine.md`,
 `docs/planning/README.md` e `docs/deploy.md`. Não houve alteração no motor I7.2C
 nem no frontend Astra além do texto de confirmação do cancelamento.
+
+## I7.2C.2 — Robustez de interpretação Groq (PR #39; validação incompleta)
+
+A PR #39 (`codex/i72c2-groq-robustness`, HEAD `8efb760b8dc847c07f6e13584827c1781200b515`)
+trata duas falhas observadas: respostas HTTP 429 da Groq levavam diretamente ao
+fallback E5 e uma proposta semântica válida de estado desconhecido/recusa era
+reduzida a ambiguidade pelo E3. O pipeline agora permite uma repetição atrasada,
+limitada e auditável do mesmo evento inbox após rate limit, preserva os campos
+semânticos válidos e registra desconhecido/recusa por meio dos resultados já
+existentes do E3. O fallback continua ativo; não há envio enquanto o evento
+aguarda nova tentativa.
+
+Uma entrevista sintética completa com Groq real (`qwen/qwen3.8-27b`) atravessou
+webhook, inbox, Celery, E3 e transporte Evolution simulado: 8 chamadas, latência
+média de 652 ms, zero fallback e rejeições, 8 de 9 campos conhecidos cobertos e
+um campo corretamente preservado como desconhecido; 7.663 tokens totais. Isso
+comprova o caminho de uma execução, não a qualidade estatística exigida para o
+piloto.
+
+A validação solicitada de 20 entrevistas completas não foi concluída. O provedor
+retornou HTTP 429 repetidamente, inclusive após respeitar `Retry-After: 30`; a
+execução foi interrompida sem forçar novas chamadas. Em uma tentativa anterior,
+um perfil de teste conflitante também interrompeu a execução na sexta entrevista;
+esse caso foi corrigido no harness, mas a quota continuou impedindo o lote. As
+métricas parciais não equivalem a 20 entrevistas e não autorizam homologação.
+
+Os testes focados locais (16 testes semânticos) e CI PostgreSQL 17/Redis
+(`#50717669942`, HEAD acima) passaram. A migração 0033 existe na branch e foi
+validada apenas no banco isolado de teste. Não foi aplicada ao banco compartilhado;
+nenhum container operacional foi atualizado. A homologação permanece na release
+`i72c1-d367f4b`, com a configuração atual preservada. Para retomar a validação de
+20 entrevistas, é necessário aguardar ou obter uma janela de quota que comporte
+o lote; até lá, manter a PR aberta e não implantar.
+
+## I7.2C.2 — mudança de estratégia para gateway conversacional
+
+A orientação da homologação foi atualizada: Groq é provedor temporário; a API
+oficial OpenAI será o destino antes de qualquer piloto com cliente. O código
+mantém memória, contrato estruturado, evidência e validação independentes do
+transporte, adicionando o adaptador oficial Responses ao adaptador Chat
+Completions já existente. Não há dependência da Groq no E3; o gate de dados
+externos reconhece ambos os transportes, sem relaxar consentimento ou identidade.
+
+Erro de provedor deixa o evento autenticado pendente, com retry/backoff limitado.
+Eventos posteriores da mesma entrevista aguardam o anterior; falha de API não é
+transformada em esclarecimento atribuído ao paciente. O E5 permanece disponível
+quando a IA externa está desligada. Foi suspensa a exigência de 20 entrevistas
+reais com Groq; realizar uma entrevista sintética completa por incremento quando
+há disponibilidade, usando Evolution simulada e banco isolado. A CI anterior da
+PR passou, mas esta revisão do gateway ainda precisa das regressões locais,
+PostgreSQL/Redis e CI do novo HEAD. A homologação atual segue na release
+`i72c1-d367f4b`; não implantar antes dessas validações.
+
+Próximo passo: validar a interface Responses com respostas de contrato/erro,
+executar regressões e uma entrevista completa com Groq real se a quota permitir;
+submeter a PR atualizada à CI. Depois, preparar a primeira configuração OpenAI
+somente com autorização explícita dos dados e credencial operacional.
+
+### Homologação do gateway — 21/12/2026
+
+O HEAD `af526f3a62abe4ce4a603c80e0ce6c197f5d1529` passou na CI PostgreSQL/Redis
+(run `50796426586`) e foi publicado em `/opt/preconsulta/releases/i72c2-af526f3`,
+imagem `preconsulta-e2-app:i72c2-af526f3`. A migration `0033` foi aplicada após
+backup validado em `/var/backups/preconsulta/pre-i72c2-af526f3.dump`, modo 0600,
+root-only. Somente `web` e `worker` foram recriados. Web, worker, PostgreSQL 17,
+Redis, worker documental e Evolution permaneceram saudáveis; Evolution respondeu
+`open`. As contagens antes/depois ficaram em 4 usuários, 11 pacientes, 21
+consultas, 10 entrevistas e 2 documentos.
+
+Checks Django, ausência de drift e Celery `pong` passaram. Uma única entrevista
+sintética foi iniciada pelo pipeline de webhook/inbox/E3, com base de teste
+isolada e transporte Evolution simulado. A Groq retornou HTTP 429 em duas
+tentativas, com `Retry-After` de 30 e 60 segundos; nenhuma interpretação foi
+aceita e a entrevista não avançou além de P1. O teste encerrou e removeu sua base
+temporária; não houve envio WhatsApp. Portanto, a entrevista sintética completa
+pela Groq permanece pendente e a qualidade conversacional ainda não foi
+reavaliada neste release. A interface e o backend seguem disponíveis para
+homologação manual, mas respostas podem aguardar a disponibilidade da quota.

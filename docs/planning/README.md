@@ -1150,3 +1150,21 @@ têm evidência literal suficiente. A resposta consolidada referencia os
 eventos originais usados em cada campo para leitura médica e publicação.
 Incerteza e conflito não bastam para dispensar uma pergunta. O consentimento,
 a decisão sobre documentos e a confirmação final seguem o fluxo explícito.
+
+### Gateway conversacional I7.2C.2 — transportes desacoplados
+
+O contrato de interpretação, a memória de sessão, as evidências literais e a
+validação Python/E3 não dependem do provedor. O gateway monta um `ProviderConfig`
+de deployment e seleciona Ollama, Chat Completions OpenAI-compatible ou o
+endpoint oficial OpenAI Responses. Modelo, endpoint, credencial e opções de
+saída estruturada, reasoning, temperatura e limite de saída ficam no adaptador
+e na configuração externa ao motor. A chave não é incluída na representação da
+configuração nem nos logs.
+
+Uma falha externa não é apresentada ao paciente como incompreensão: a resposta
+autenticada permanece pendente e é retentada com backoff limitado; uma resposta
+posterior da mesma entrevista aguarda a anterior, preservando a ordem. Quando o
+gateway está desligado, E5 segue como caminho determinístico normal. E3 continua
+controlando cobertura, consentimento e transições; o provedor apenas propõe
+interpretações com evidência ancorada. OpenAI ainda exige segredo operacional,
+autorização da classe de dados e homologação real antes de uso com paciente.
