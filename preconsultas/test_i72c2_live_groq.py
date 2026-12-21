@@ -22,6 +22,7 @@ from .test_pilot_whatsapp_e9 import WhatsAppE9Fixture
 
 LIVE = os.getenv("PRECONSULTA_RUN_LIVE_GROQ_SYNTHETIC", "false").casefold() == "true"
 PACE_SECONDS = float(os.getenv("PRECONSULTA_LIVE_GROQ_PACE_SECONDS", "2"))
+INTERVIEW_COUNT = int(os.getenv("PRECONSULTA_LIVE_GROQ_INTERVIEWS", "20"))
 
 
 class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
@@ -36,8 +37,10 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
             self.fail("live Groq key unavailable in test container; no key is displayed")
         self.assertGreaterEqual(PACE_SECONDS, 1.0, "Pace below 1 req/s is prohibited for this live run")
 
+        self.assertGreaterEqual(INTERVIEW_COUNT, 1)
+        self.assertLessEqual(INTERVIEW_COUNT, 20)
         cases = [(self.case, RECIPIENT)]
-        for index in range(1, 20):
+        for index in range(1, INTERVIEW_COUNT):
             recipient = f"551199{index:07d}"
             patient = Patient.objects.create(name=f"Pessoa sintética {index:02d}", phone=recipient)
             case = Consultation.objects.create(
@@ -263,5 +266,5 @@ class LiveGroqWhatsAppPipelineTests(WhatsAppE9Fixture, TestCase):
             "model": flags["PRECONSULTA_AI_MODEL"],
         }
         print("I7.2C.2 live Groq synthetic metrics: " + json.dumps(summary, sort_keys=True))
-        self.assertEqual(metrics["completed"], 20)
+        self.assertEqual(metrics["completed"], INTERVIEW_COUNT)
         self.assertEqual(metrics["unauthorized_transitions"], 0)
