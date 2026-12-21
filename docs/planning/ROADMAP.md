@@ -3110,3 +3110,36 @@ receber um novo `CONFIRMO` na entrevista existente, sem novo agendamento.
 Conceito e operação foram atualizados em `docs/state-engine.md`,
 `docs/planning/README.md` e `docs/deploy.md`. Não houve alteração no motor I7.2C
 nem no frontend Astra além do texto de confirmação do cancelamento.
+
+## I7.2C.2 — Robustez de interpretação Groq (PR #39; validação incompleta)
+
+A PR #39 (`codex/i72c2-groq-robustness`, HEAD `8efb760b8dc847c07f6e13584827c1781200b515`)
+trata duas falhas observadas: respostas HTTP 429 da Groq levavam diretamente ao
+fallback E5 e uma proposta semântica válida de estado desconhecido/recusa era
+reduzida a ambiguidade pelo E3. O pipeline agora permite uma repetição atrasada,
+limitada e auditável do mesmo evento inbox após rate limit, preserva os campos
+semânticos válidos e registra desconhecido/recusa por meio dos resultados já
+existentes do E3. O fallback continua ativo; não há envio enquanto o evento
+aguarda nova tentativa.
+
+Uma entrevista sintética completa com Groq real (`qwen/qwen3.8-27b`) atravessou
+webhook, inbox, Celery, E3 e transporte Evolution simulado: 8 chamadas, latência
+média de 652 ms, zero fallback e rejeições, 8 de 9 campos conhecidos cobertos e
+um campo corretamente preservado como desconhecido; 7.663 tokens totais. Isso
+comprova o caminho de uma execução, não a qualidade estatística exigida para o
+piloto.
+
+A validação solicitada de 20 entrevistas completas não foi concluída. O provedor
+retornou HTTP 429 repetidamente, inclusive após respeitar `Retry-After: 30`; a
+execução foi interrompida sem forçar novas chamadas. Em uma tentativa anterior,
+um perfil de teste conflitante também interrompeu a execução na sexta entrevista;
+esse caso foi corrigido no harness, mas a quota continuou impedindo o lote. As
+métricas parciais não equivalem a 20 entrevistas e não autorizam homologação.
+
+Os testes focados locais (16 testes semânticos) e CI PostgreSQL 17/Redis
+(`#50717669942`, HEAD acima) passaram. A migração 0033 existe na branch e foi
+validada apenas no banco isolado de teste. Não foi aplicada ao banco compartilhado;
+nenhum container operacional foi atualizado. A homologação permanece na release
+`i72c1-d367f4b`, com a configuração atual preservada. Para retomar a validação de
+20 entrevistas, é necessário aguardar ou obter uma janela de quota que comporte
+o lote; até lá, manter a PR aberta e não implantar.
