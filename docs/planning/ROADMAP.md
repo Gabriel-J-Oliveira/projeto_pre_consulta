@@ -3233,5 +3233,6 @@ A tentativa de acesso à homologação em 21/12/2026 expirou em SSH e a porta we
 serviço ou dado remoto foi alterado. A validação local da I8A passou: `manage.py
 check`, `makemigrations --check --dry-run`, 18 testes focados (3 skips) e a
 regressão completa `preconsultas` (567 testes, 26 skips). `git diff --check` e
-`compileall` passaram. CI PostgreSQL/Redis e PR draft serão registrados após o
-push desta branch.
+`compileall` passaram. A PR draft #41 foi aberta; a CI PostgreSQL 17/Redis
+(run `50822488708`) passou, incluindo check de configuração, plano/aplicação de
+migrations, carga demo repetida, regressão E2E I4 e suíte de testes.
