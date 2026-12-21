@@ -149,7 +149,7 @@ class ConversationalAIContractTests(TestCase):
         self.assertEqual(image_part["type"], "input_image")
         self.assertEqual(image_part["image_url"], "data:image/png;base64," +
                          __import__("base64").b64encode(image_bytes).decode("ascii"))
-        self.assertEqual((pdf_part["type"], pdf_part["filename"]), ("input_file", "laudo.pdf"))
+        self.assertEqual((pdf_part["type"], pdf_part["filename"]), ("input_file", "evidence-2.pdf"))
         self.assertTrue(pdf_part["file_data"].startswith("data:application/pdf;base64,"))
         self.assertEqual(resolved, [(321, 1), (321, 2)])
 

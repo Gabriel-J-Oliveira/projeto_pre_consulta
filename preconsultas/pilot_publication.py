@@ -18,6 +18,7 @@ from .models import (
     Consultation, Doctor, InterviewEvent, InterviewSession, MedicalCorrection, MedicalReview,
     OperationalEvent, PilotDocument, PilotDocumentAttempt, PilotEvidenceContext,
     PilotPublication, PilotPublicationCandidate, PilotPublicationEvent,
+    PilotConversationMedia, PilotConversationMediaAttempt,
 )
 from .pilot_contracts import PilotContractError, fingerprint, validate
 
@@ -166,9 +167,50 @@ def _documents(session):
     return documents, evidence, pending, failed
 
 
+def _conversation_media(session):
+    """Versioned evidence from WhatsApp audio, images and PDFs, kept by origin."""
+    items, evidence, pending, failed = [], [], [], []
+    for media in PilotConversationMedia.objects.filter(
+        incoming__invite__session=session,
+    ).order_by("incoming_id", "pk"):
+        attempt = media.attempts.filter(state="applied").order_by("-number").first()
+        result = attempt.result if attempt and attempt.result else {}
+        payload = result.get("result", {}) if result else {}
+        if media.kind == "audio":
+            data = payload if payload.get("contract_version") == "transcription.v1" else {}
+            extracted = {"transcript": data.get("transcript") if data.get("status") == "succeeded" else None,
+                         "segments": deepcopy(data.get("segments", [])) if data.get("status") == "succeeded" else []}
+        else:
+            data = payload.get("data", {}) if payload.get("contract_version") == "document.v1" else {}
+            extracted = {"pages": deepcopy(data.get("pages", [])) if data.get("status") == "succeeded" else [],
+                         "limitations": deepcopy(data.get("limitations", []))}
+        state = media.state
+        items.append({
+            "media_id": media.pk, "source_version": media.source_version, "kind": media.kind,
+            "state": state, "mime_type": media.mime_type, "filename": media.filename,
+            "sha256": media.sha256, "received_at": media.received_at.isoformat(),
+            "caption": media.metadata.get("caption") or "", "extraction": extracted,
+            "attempt_id": attempt.pk if attempt else None,
+            "result_version": attempt.result_version if attempt else None,
+        })
+        if state in {"download_pending", "downloading", "queued", "processing"}:
+            pending.append({"media_id": media.pk, "version": media.source_version, "status": "pending"})
+        elif state in {"failed", "rejected"}:
+            failed.append({"media_id": media.pk, "version": media.source_version, "status": "failed"})
+        ref = {"kind": "conversation_media", "source_id": media.pk,
+               "version": media.source_version, "media_kind": media.kind,
+               "result_version": attempt.result_version if attempt else None,
+               "origin": "transcription.v1" if media.kind == "audio" else "document.v1"}
+        evidence.append(ref)
+        if attempt and attempt.result_version:
+            evidence.append({**ref, "kind": "conversation_media_result", "source_id": attempt.pk})
+    return items, evidence, pending, failed
+
+
 def _material(session):
     answers, closure, answer_refs, source_events = _answer_content(session)
     documents, document_refs, pending, failed = _documents(session)
+    conversation_media, media_refs, pending_media, failed_media = _conversation_media(session)
     # There is no approved semantic contradiction detector. Preserve both origins
     # side by side and mark each question/document comparison for the physician.
     comparisons = [
@@ -185,9 +227,10 @@ def _material(session):
         "confirmed_recap_version": closure["confirmed_recap_version"],
         "confirmed_at": closure["confirmed_at"], "confirmation": closure["confirmation_reference"],
         "answers": answers, "source_events": source_events,
-        "documents": documents, "comparisons": comparisons,
+        "documents": documents, "conversation_media": conversation_media,
+        "comparisons": comparisons,
     }
-    evidence = answer_refs + document_refs
+    evidence = answer_refs + document_refs + media_refs
     material_content = deepcopy(content)
     for document in material_content["documents"]:
         if document["state"] in PENDING_DOCUMENT_STATES:
@@ -196,11 +239,17 @@ def _material(session):
             document["state"] = "failed"
     material_pending = [{**item, "status": "pending"} for item in pending]
     material_failed = [{**item, "status": "failed"} for item in failed]
+    material_content["conversation_media"] = [
+        {**item, "state": "pending" if item["state"] in {"download_pending", "downloading", "queued", "processing"}
+         else item["state"]}
+        for item in material_content["conversation_media"]
+    ]
     # queued/processing/retry counters are operational; only content or a change
     # between pending, failed and succeeded changes the publication context.
     context = fingerprint({"content": material_content, "evidence": evidence,
-                           "pending_documents": material_pending, "failed_documents": material_failed})
-    return content, evidence, pending, failed, context
+                           "pending_documents": material_pending, "failed_documents": material_failed,
+                           "pending_conversation_media": pending_media, "failed_conversation_media": failed_media})
+    return content, evidence, pending, failed, context, pending_media, failed_media
 
 
 def _invalidate_for_context(session, context_id, *, actor=None, origin="publication_service"):
@@ -228,7 +277,7 @@ def _invalidate_for_context(session, context_id, *, actor=None, origin="publicat
 
 def sync_evidence_context_locked(session, *, actor=None, origin="publication_service"):
     """Reconcile persisted E7 results with the tracked context under the session lock."""
-    _content, _refs, _pending, _failed, context_id = _material(session)
+    _content, _refs, _pending, _failed, context_id, _pending_media, _failed_media = _material(session)
     context, changed = _invalidate_for_context(session, context_id, actor=actor, origin=origin)
     return context, changed
 
@@ -237,7 +286,7 @@ def record_document_change_locked(session, version, *, result_version, source_id
     """E7 hook: call after its document result/version is persisted, with session locked."""
     if session.state != "completed":
         return None
-    _content, refs, _pending, _failed, context_id = _material(session)
+    _content, refs, _pending, _failed, context_id, _pending_media, _failed_media = _material(session)
     old = PilotEvidenceContext.objects.select_for_update().filter(session=session).first()
     previous = old.context_id if old else None
     context, changed = _invalidate_for_context(session, context_id, actor=version.operator,
@@ -266,13 +315,15 @@ def build_candidate(session_id, *, actor, expected_revision):
         session, actor = _session_locked(session_id, actor, expected_revision)
         if session.state != "completed":
             _fail("context_mismatch")
-        content, evidence, pending, failed, fingerprint_value = _material(session)
+        content, evidence, pending, failed, fingerprint_value, pending_media, failed_media = _material(session)
         context, _changed = _invalidate_for_context(session, fingerprint_value, actor=actor)
         current = PilotPublicationCandidate.objects.filter(
             session=session, state=PilotPublicationCandidate.CURRENT,
         ).first()
         candidate_version = fingerprint({"content": content, "evidence": evidence,
-                                         "gaps": {"pending_documents": pending, "failed_documents": failed},
+                                         "gaps": {"pending_documents": pending, "failed_documents": failed,
+                                                  "pending_conversation_media": pending_media,
+                                                  "failed_conversation_media": failed_media},
                                          "context_id": context.context_id, "evidence_revision": context.revision})
         if (current and current.context_id == context.context_id
                 and current.evidence_revision == context.revision and current.version == candidate_version):
@@ -285,7 +336,9 @@ def build_candidate(session_id, *, actor, expected_revision):
             session=session, number=number, version=candidate_version, context_id=context.context_id,
             evidence_revision=context.revision, interview_revision=session.revision,
             content=content, evidence=evidence,
-            gaps={"pending_documents": pending, "failed_documents": failed}, created_by=actor,
+            gaps={"pending_documents": pending, "failed_documents": failed,
+                  "pending_conversation_media": pending_media, "failed_conversation_media": failed_media},
+            created_by=actor,
         )
         PilotPublicationEvent.objects.create(
             session=session, candidate=candidate, actor=actor, action="candidate_built",
@@ -327,17 +380,19 @@ def publish_candidate(session_id, candidate_id, *, actor, expected_revision, ack
         ).first()
         if candidate is None:
             _fail("context_mismatch")
-        content, evidence, pending, failed, current_context = _material(session)
+        content, evidence, pending, failed, current_context, pending_media, failed_media = _material(session)
         context, _changed = _invalidate_for_context(session, current_context, actor=actor)
         if (candidate.context_id != context.context_id or candidate.evidence_revision != context.revision
                 or candidate.interview_revision != session.revision
                 or candidate.version != fingerprint({"content": content, "evidence": evidence,
-                    "gaps": {"pending_documents": pending, "failed_documents": failed},
+                    "gaps": {"pending_documents": pending, "failed_documents": failed,
+                            "pending_conversation_media": pending_media,
+                            "failed_conversation_media": failed_media},
                     "context_id": context.context_id, "evidence_revision": context.revision})):
             stale_context = True
         if not stale_context:
             acknowledged = _validate_acknowledgements(pending, failed, acknowledged_documents)
-            partial = bool(pending or failed)
+            partial = bool(pending or failed or pending_media or failed_media)
             previous = session.pilot_publications.order_by("-revision").first()
             if previous:
                 if session.consultation.status != Consultation.STATUS_READY:
@@ -464,7 +519,7 @@ def review_action(session_id, publication_id, *, actor, expected_revision, publi
             _fail("context_mismatch")
         if session.consultation.status != Consultation.STATUS_READY:
             _fail("context_mismatch")
-        content, _evidence, pending, failed, current_context = _material(session)
+        content, _evidence, pending, failed, current_context, _pending_media, _failed_media = _material(session)
         context, _changed = _invalidate_for_context(session, current_context, actor=actor)
         if (context.context_id != publication.context_id or context.revision != publication.evidence_revision
                 or publication.candidate_version != publication.candidate.version):

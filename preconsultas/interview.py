@@ -472,7 +472,7 @@ def semantic_memory(session, *, since=None, verified_channel_only=False):
     """Project memory from session-local evidence without rewriting E3 answers."""
     catalog = semantic_catalog(session)
     memory = {key: {"status": "missing"} for key in catalog}
-    events = session.events.filter(kind__in=("response", "response_evaluated"))
+    events = session.events.filter(kind__in=("response", "response_evaluated", "multimodal_interpretation"))
     if since is not None:
         events = events.filter(recorded_at__gte=since)
     if verified_channel_only:
@@ -484,6 +484,15 @@ def semantic_memory(session, *, since=None, verified_channel_only=False):
         for key, observation in data.get("interpreter", {}).get("observations", {}).items():
             if key in memory:
                 _merge_observation(memory, key, {**observation, "source_event_id": event.pk})
+        if event.kind == "multimodal_interpretation":
+            for key, observation in data.get("observations", {}).items():
+                if key in memory and type(observation) is dict and isinstance(observation.get("value"), str):
+                    origin_id = observation.get("source_event_id") or data.get("source_event_id") or event.pk
+                    _merge_observation(memory, key, {
+                        **observation, "source_event_id": origin_id,
+                        "source_kind": observation.get("source_kind", data.get("source_kind", "patient_document")),
+                    })
+            continue
         if event.kind != "response":
             continue
         for key, question_id in catalog.items():
@@ -511,7 +520,22 @@ def semantic_memory(session, *, since=None, verified_channel_only=False):
                     corrected = corrected or any(conversational_ai.same_normalized_value(value, item)
                                                  for item in variants)
                 _merge_observation(memory, key, {"status": _observation_status(value), "value": value,
-                                                "source_event_id": event.pk, "correction": corrected})
+                                                "source_event_id": event.pk, "source_kind": "patient_text",
+                                                "correction": corrected})
+        # A semantic turn may use an earlier transcription or document as its
+        # evidence. Attribute those fields to the original multimodal event so
+        # later publication and conflict handling keep both source origins.
+        for key, origin_id in data.get("interpreter", {}).get("field_origins", {}).items():
+            value = data.get("fields", {}).get(key)
+            if key not in memory or not value or type(origin_id) is not int:
+                continue
+            origin = session.events.filter(pk=origin_id, kind="multimodal_evidence").only("data").first()
+            if origin is None:
+                continue
+            _merge_observation(memory, key, {
+                "status": _observation_status(value), "value": value,
+                "source_event_id": origin.pk, "source_kind": origin.data.get("source_kind", "patient_document"),
+            })
     return memory
 
 
@@ -561,6 +585,23 @@ def _patient_recap_text(session):
                 value += f" Detalhes não informados: {', '.join(absent)}."
         summaries.append(f"{label}: {value}")
 
+    # Keep source modality visible in the recap. These entries are evidence
+    # summaries, not additional patient answers or clinician conclusions.
+    if hasattr(session, "events"):
+        for event in session.events.filter(kind="multimodal_evidence").order_by("pk"):
+            source_text = (event.data.get("source_text") or "").strip()
+            if not source_text:
+                continue
+            if event.data.get("source_kind") == "patient_audio_transcript":
+                label = "Transcrição do áudio enviado"
+            else:
+                page_numbers = [str(page.get("number")) for page in event.data.get("pages", [])
+                                if type(page) is dict and type(page.get("number")) is int]
+                label = "Conteúdo extraído do documento enviado"
+                if page_numbers:
+                    label += " · páginas " + ", ".join(page_numbers[:8])
+            summaries.append(f"{label}: {source_text[:700]}")
+
     field_labels = {
         "reason": "motivo", "onset": "início", "evolution": "evolução", "impact": "impacto no dia a dia",
         "history": "histórico de saúde", "medication_use": "uso de medicamentos",
@@ -584,7 +625,7 @@ def _resolve_observed_answers(session):
     """Commit supported observations through the existing answer projection."""
     memory = semantic_memory(session)
     corrections = dict(session.events.filter(kind="correction_requested").order_by("pk").values_list("question_id", "pk"))
-    for definition in session.script["questions"][2:9]:
+    for definition in session.script["questions"][1:9]:
         question_id = definition["question_id"]
         if question_id == "P7":
             continue
@@ -680,7 +721,7 @@ def _merge_observation(memory, key, observation):
 
 
 def semantic_history(session, *, since=None, verified_channel_only=False):
-    """Return bounded accepted answers plus current-step attempts for evidence anchoring."""
+    """Return accepted text and processed media source turns for evidence anchoring."""
     sources = {}
     eligible = session.events.all()
     if since is not None:
@@ -726,7 +767,148 @@ def semantic_history(session, *, since=None, verified_channel_only=False):
             if event.data.get("source_text"):
                 sources[event.pk] = {"event_id": event.pk, "question_id": event.question_id,
                                      "text": event.data["source_text"]}
-    return [sources[key] for key in sorted(sources)][-8:]
+    # Processed media is a first-class evidence turn. Audio remains identified
+    # as a patient transcript; OCR/document text remains document-originated.
+    for event in eligible.filter(kind="multimodal_evidence").order_by("pk"):
+        text = event.data.get("source_text")
+        if isinstance(text, str) and text.strip():
+            sources[event.pk] = {"event_id": event.pk, "question_id": event.question_id,
+                                 "text": text[:2_000], "origin": event.data.get("source_kind", "patient_document")}
+    return [sources[key] for key in sorted(sources)][-12:]
+
+
+def interpret_multimodal_source(media_id, *, provider=None):
+    """Interpret one completed I8 source into session memory through the shared gateway.
+
+    This records evidence only. It does not mark an interview answer complete or
+    advance E3. The next ordinary E3 transition may use these observations.
+    """
+    from . import ai_session_gate, conversation_media
+
+    media = conversation_media.PilotConversationMedia.objects.select_related(
+        "incoming__invite__session__consultation",
+    ).filter(pk=media_id, state="succeeded").first()
+    if media is None or media.metadata.get("transport") != "whatsapp_evolution":
+        return False
+    try:
+        incoming, session = conversation_media._authorized_incoming(media.incoming_id)
+    except (PermissionDenied, InterviewSession.DoesNotExist):
+        return False
+    if session.current_question not in {f"P{i}" for i in range(1, 9)}:
+        return False
+    gate_event = None
+    if ai_session_gate.external_provider_selected():
+        if not incoming.external_ai_identity_verified:
+            return False
+        gate_event = ai_session_gate.active_external_gate_event(session.pk)
+        if gate_event is None or incoming.recorded_at < gate_event.created_at:
+            return False
+
+    source_event = session.events.filter(
+        kind="multimodal_evidence", data__media_id=media.pk,
+        data__source_version=media.source_version,
+    ).order_by("-pk").first()
+    if source_event is None or not source_event.data.get("source_text"):
+        return False
+    if session.events.filter(kind="multimodal_interpretation",
+                             data__result_version=source_event.data.get("result_version")).exists():
+        return False
+
+    question = session.script["questions"][int(session.current_question[1:])]
+    history = semantic_history(session, since=gate_event.created_at if gate_event else None,
+                               verified_channel_only=gate_event is not None)[-8:]
+    previous_answers = [{"question_id": item["question_id"], "text": item["text"],
+                         "origin": item.get("origin", "patient_text")} for item in history]
+    memory = semantic_memory(session, since=gate_event.created_at if gate_event else None,
+                             verified_channel_only=gate_event is not None)
+    provider_memory = {
+        key: ({name: item[name] for name in ("status", "value") if name in item}
+              | ({"alternative": item["alternative"]["value"]} if "alternative" in item else {}))
+        for key, item in memory.items()
+    }
+    sources = []
+    if media.kind in {"image", "pdf"}:
+        sources = [conversation_media.ai_v1_media_source(media)]
+    interpreted = conversational_ai.interpret_answer(
+        question, source_event.data["source_text"], previous_answers=previous_answers,
+        field_catalog=semantic_catalog(session) | {key: question["question_id"] for key in question["allowed_fields"]},
+        memory=provider_memory, provider=provider, sources=sources,
+        consultation_id=session.consultation_id,
+        current_origin=source_event.data.get("source_kind", "patient_document"),
+    )
+    if interpreted is None or not interpreted.fields:
+        return False
+
+    turn_event_ids = [item["event_id"] for item in history]
+    observations = {}
+    anchors_by_field = {}
+    for field, value in interpreted.fields.items():
+        anchors = interpreted.evidence.get(field, [])
+        if not anchors:
+            continue
+        origins = []
+        safe_anchors = []
+        for anchor in anchors:
+            if anchor["turn"] == "current":
+                origin_id = source_event.pk
+            else:
+                turn_index = int(anchor["turn"].removeprefix("prior_")) - 1
+                if turn_index < 0 or turn_index >= len(turn_event_ids):
+                    continue
+                origin_id = turn_event_ids[turn_index]
+            origin_event = session.events.filter(pk=origin_id).only("kind", "data").first()
+            if origin_event is None:
+                continue
+            origin_kind = (origin_event.data.get("source_kind") if origin_event.kind == "multimodal_evidence"
+                           else "patient_text")
+            if anchor["quote"] not in (origin_event.data.get("source_text") or ""):
+                continue
+            origins.append(origin_id)
+            safe_anchors.append({"source_event_id": origin_id, "quote": anchor["quote"],
+                                 "source_kind": origin_kind})
+        if not safe_anchors:
+            continue
+        source_kind = safe_anchors[0]["source_kind"] if len({item["source_kind"] for item in safe_anchors}) == 1 else "multiple"
+        observations[field] = {"status": _observation_status(value), "value": value,
+                              "source_event_id": safe_anchors[0]["source_event_id"],
+                              "source_event_ids": sorted(set(origins)), "source_kind": source_kind,
+                              "anchors": safe_anchors}
+        anchors_by_field[field] = safe_anchors
+    if not observations:
+        return False
+
+    with transaction.atomic():
+        locked = InterviewSession.objects.select_for_update().filter(pk=session.pk).first()
+        locked_media = conversation_media.PilotConversationMedia.objects.select_for_update().filter(
+            pk=media.pk, state="succeeded", source_version=media.source_version,
+        ).first()
+        if (locked is None or locked_media is None or locked.revision != session.revision
+                or locked.state != "in_progress" or locked.current_question != question["question_id"]):
+            return False
+        locked_incoming = conversation_media.PilotWhatsAppIncoming.objects.select_for_update().filter(
+            pk=incoming.pk, state="media_processed", invite__active=True, invite__state="accepted",
+        ).first()
+        if locked_incoming is None:
+            return False
+        if gate_event and not ai_session_gate.candidate_gate_is_current(locked.pk, gate_event.pk):
+            return False
+        if InterviewEvent.objects.filter(session=locked, kind="multimodal_interpretation",
+                                         data__result_version=source_event.data.get("result_version")).exists():
+            return True
+        active_question = locked.current_question
+        _event(locked, None, "multimodal_interpretation", late=True, question_id=active_question,
+               origin="semantic_gateway", channel_incoming=locked_incoming,
+               data={"source_event_id": source_event.pk, "source_version": media.source_version,
+                     "result_version": source_event.data.get("result_version"),
+                     "provider": interpreted.provider, "model": interpreted.model,
+                     "latency_ms": interpreted.latency_ms, "observations": observations,
+                     "anchors": anchors_by_field})
+        _resolve_observed_answers(locked)
+        if active_question in locked.answers:
+            _advance(locked, use_memory=True)
+            _finish(locked)
+            return _progress(locked)
+    return False
 
 
 def _normalize_clarification(value):

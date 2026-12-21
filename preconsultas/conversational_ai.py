@@ -357,6 +357,7 @@ class OpenAIResponsesProvider(ChatProvider):
     """Official OpenAI Responses API transport with the same semantic contract."""
 
     name = "openai_responses"
+    supports_multimodal = True
 
     def __init__(self, endpoint: str, model: str, api_key: str, timeout: int = MAX_SECONDS,
                  capabilities: ProviderCapabilities | None = None, media_resolver=None):
@@ -385,8 +386,12 @@ class OpenAIResponsesProvider(ChatProvider):
         scope_id = user.get("consultation_id")
         if type(scope_id) is not int or scope_id <= 0:
             raise InterpretationError("invalid_context")
-        blocks = [{"type": "input_text", "text": json.dumps(user, ensure_ascii=False)}]
-        for source in sources:
+        # Resolve private references locally. Internal DB IDs, opaque storage
+        # references and upload filenames must not leave the application.
+        public_user = {key: value for key, value in user.items()
+                       if key not in {"sources", "consultation_id"}}
+        blocks = [{"type": "input_text", "text": json.dumps(public_user, ensure_ascii=False)}]
+        for index, source in enumerate(sources, start=1):
             media = source.get("media")
             if (type(media) is not dict or source.get("kind") not in {"image", "pdf"}
                     or type(media.get("reference")) is not str
@@ -407,7 +412,7 @@ class OpenAIResponsesProvider(ChatProvider):
                 blocks.append({"type": "input_image", "image_url": f"data:{mime};base64,{encoded}",
                                "detail": "auto"})
             elif source["kind"] == "pdf" and mime == "application/pdf":
-                blocks.append({"type": "input_file", "filename": media["filename"],
+                blocks.append({"type": "input_file", "filename": f"evidence-{index}.pdf",
                                "file_data": f"data:application/pdf;base64,{encoded}", "detail": "auto"})
             else:
                 raise InterpretationError("invalid_context")
@@ -725,12 +730,20 @@ def validate_anchored_fields(fields, evidence, turn_sources, *, previous_fields=
     return True
 
 
-def validate_spontaneous_fields(fields, evidence, current_fields, answer):
+def validate_spontaneous_fields(fields, evidence, current_fields, answer, *, source_origins=None):
     """Context-dependent confirmations and historical quotes cannot fill another stage."""
+    source_origins = source_origins or {}
     for key in fields.keys() - set(current_fields):
         value = fields[key]
-        if (evidence[key] != [{"turn": "current", "quote": value}]
-                or len(re.findall(r"\w+", value)) < 3 or len(_fact_tokens(value)) < 2 or value not in answer
+        anchors = evidence[key]
+        current_anchor = (anchors == [{"turn": "current", "quote": value}]
+                          and value in answer)
+        documented_anchor = (len(anchors) == 1 and anchors[0]["turn"] in source_origins
+                             and source_origins[anchors[0]["turn"]] in {
+                                 "patient_audio_transcript", "patient_document",
+                             })
+        if (not (current_anchor or documented_anchor)
+                or len(re.findall(r"\w+", value)) < 3 or len(_fact_tokens(value)) < 2
                 or contextual_negative(key, value)):
             raise ValueError("invalid_spontaneous_evidence")
 
@@ -757,11 +770,13 @@ def _extract_literal_item(item, fields, turn_sources):
 
 
 def interpret_answer(question: dict, answer: str, *, previous_fields=None, previous_prompts=(),
-                     previous_answers=(), provider=None, field_catalog=None, memory=None):
+                     previous_answers=(), provider=None, field_catalog=None, memory=None, sources=None,
+                     consultation_id=None, current_origin="patient_text"):
     """Return a constrained proposal or raise; callers must use deterministic fallback.
 
-    Only the current answer and a bounded transcript from this interview leave
-    the process. No patient, clinic, consultation, invitation or user IDs are sent.
+    Only the current answer, bounded source text and authorized image/PDF bytes
+    leave the process. No patient, consultation, invitation, upload filename or
+    user IDs are sent to a provider.
     A provider is injectable so tests never require a live LLM.
     """
     if not isinstance(answer, str) or not answer.strip() or len(answer) > MAX_REPLY_BYTES:
@@ -776,7 +791,8 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
     for item in previous_answers:
         if isinstance(item, str):
             turn = {"question_id": None, "text": item}
-        elif type(item) is dict and set(item) == {"question_id", "text"}:
+        elif (type(item) is dict and {"question_id", "text"} <= set(item)
+              and set(item) <= {"question_id", "text", "origin"}):
             turn = item
         else:
             raise InterpretationError("invalid_context")
@@ -788,6 +804,11 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
     if sum(len(item["text"]) for item in turns) > 6_000:
         raise InterpretationError("context_too_large")
     turn_sources = {f"prior_{index + 1}": item["text"] for index, item in enumerate(turns)}
+    source_origins = {f"prior_{index + 1}": item.get("origin", "patient_text")
+                      for index, item in enumerate(turns)}
+    if current_origin not in {"patient_text", "patient_audio_transcript", "patient_document"}:
+        raise InterpretationError("invalid_context")
+    source_origins["current"] = current_origin
     turn_sources["current"] = answer
     schema = _schema(fields, [f"prior_{index + 1}" for index in range(len(turns))])
     required_fields = set(question["required_fields"])
@@ -800,6 +821,13 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
             "previous_answers": [{"turn": f"prior_{index + 1}", **item}
                                  for index, item in enumerate(turns)],
             "answer": answer}
+    if sources and getattr(provider, "supports_multimodal", False):
+        if type(sources) is not list or len(sources) > 6:
+            raise InterpretationError("invalid_context")
+        user["sources"] = sources
+        if type(consultation_id) is not int or consultation_id <= 0:
+            raise InterpretationError("invalid_context")
+        user["consultation_id"] = consultation_id
     system = _SYSTEM
     if field_catalog is not None:
         user["field_catalog"] = field_catalog
@@ -807,6 +835,9 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
         user["missing_required_fields"] = sorted(missing_required_fields)
         system += (
             "\nExtraia também informações explícitas de outros campos do catálogo, sem repetir a memória. "
+            "Turnos anteriores podem identificar relato em transcrição de áudio ou conteúdo extraído de documento. "
+            "Mantenha essa origem: conteúdo documental não deve ser descrito como fala do paciente. "
+            "Use apenas texto literal disponível como evidência e preserve divergências entre origens. "
             "Classificação e esclarecimento se referem somente à pergunta ativa. "
             "Ao propor esclarecimento, preencha clarification_field com o campo obrigatório pendente correspondente. "
             "Só proponha esclarecimento se missing_required_fields não estiver vazio; pergunte sobre um único campo "
@@ -849,7 +880,8 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
                     proposed = {key: value}
                     evidence = {key: anchors}
                     validate_anchored_fields(proposed, evidence, turn_sources, previous_fields=previous_fields)
-                    validate_spontaneous_fields(proposed, evidence, current_fields, answer)
+                    validate_spontaneous_fields(proposed, evidence, current_fields, answer,
+                                                source_origins=source_origins)
             except (TypeError, ValueError):
                 if field_catalog is None:
                     raise
@@ -874,7 +906,8 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
                 extracted[key] = answer.strip()
         validate_anchored_fields(extracted, evidence_by_field, turn_sources, previous_fields=previous_fields)
         if field_catalog is not None:
-            validate_spontaneous_fields(extracted, evidence_by_field, current_fields, answer)
+            validate_spontaneous_fields(extracted, evidence_by_field, current_fields, answer,
+                                        source_origins=source_origins)
         clarification = result["clarification"]
         clarification_field = result["clarification_field"]
         if clarification is not None:

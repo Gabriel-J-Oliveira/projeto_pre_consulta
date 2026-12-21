@@ -1293,7 +1293,7 @@ def _semantic_reply_candidate(reply_id):
         question = session.script["questions"][int(session.current_question[1:])]
         previous = interview._partial_evidence(session)
         history = interview.semantic_history(session, since=gate_event.created_at if gate_event_id else None,
-                                             verified_channel_only=gate_event_id is not None)
+                                             verified_channel_only=gate_event_id is not None)[-8:]
         prompts = session.events.filter(
             kind="response_evaluated", question_id=session.current_question,
         )
@@ -1303,7 +1303,9 @@ def _semantic_reply_candidate(reply_id):
             prompts = prompts.filter(recorded_at__gte=gate_event.created_at,
                                      channel_incoming__external_ai_identity_verified=True)
         previous_fields = previous.data.get("fields", {}) if previous else {}
-        previous_answers = [{"question_id": item["question_id"], "text": item["text"]} for item in history]
+        previous_answers = [{"question_id": item["question_id"], "text": item["text"],
+                             **({"origin": item["origin"]} if item.get("origin") else {})}
+                            for item in history]
         prompt_history = list(prompts.order_by("-pk").values_list("data", flat=True)[:2])
         prompt_history = [item.get("prompt", "") for item in reversed(prompt_history) if item.get("prompt")]
         catalog = interview.semantic_catalog(session)
@@ -1313,11 +1315,20 @@ def _semantic_reply_candidate(reply_id):
         memory = {key: {name: item[name] for name in ("status", "value") if name in item}
                   | ({"alternative": item["alternative"]["value"]} if "alternative" in item else {})
                   for key, item in memory.items()}
+        from . import conversation_media
+        native_sources = []
+        if ai_session_gate.external_provider_selected():
+            media_rows = conversation_media.PilotConversationMedia.objects.filter(
+                incoming__invite__session=session, incoming__occurred_at__lte=reply.occurred_at,
+                state="succeeded", kind__in=("image", "pdf"),
+            ).select_related("incoming").order_by("-incoming_id")[:6]
+            native_sources = [conversation_media.ai_v1_media_source(media)
+                              for media in reversed(list(media_rows))]
         interpretation = conversational_ai.interpret_answer(
             question, text, previous_fields=previous_fields, previous_prompts=prompt_history,
             previous_answers=previous_answers,
             field_catalog=catalog | {key: question["question_id"] for key in question["allowed_fields"]},
-            memory=memory,
+            memory=memory, sources=native_sources, consultation_id=session.consultation_id,
         )
         if interpretation is None:
             return None
