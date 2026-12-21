@@ -3167,3 +3167,24 @@ Próximo passo: validar a interface Responses com respostas de contrato/erro,
 executar regressões e uma entrevista completa com Groq real se a quota permitir;
 submeter a PR atualizada à CI. Depois, preparar a primeira configuração OpenAI
 somente com autorização explícita dos dados e credencial operacional.
+
+### Homologação do gateway — 21/12/2026
+
+O HEAD `af526f3a62abe4ce4a603c80e0ce6c197f5d1529` passou na CI PostgreSQL/Redis
+(run `50796426586`) e foi publicado em `/opt/preconsulta/releases/i72c2-af526f3`,
+imagem `preconsulta-e2-app:i72c2-af526f3`. A migration `0033` foi aplicada após
+backup validado em `/var/backups/preconsulta/pre-i72c2-af526f3.dump`, modo 0600,
+root-only. Somente `web` e `worker` foram recriados. Web, worker, PostgreSQL 17,
+Redis, worker documental e Evolution permaneceram saudáveis; Evolution respondeu
+`open`. As contagens antes/depois ficaram em 4 usuários, 11 pacientes, 21
+consultas, 10 entrevistas e 2 documentos.
+
+Checks Django, ausência de drift e Celery `pong` passaram. Uma única entrevista
+sintética foi iniciada pelo pipeline de webhook/inbox/E3, com base de teste
+isolada e transporte Evolution simulado. A Groq retornou HTTP 429 em duas
+tentativas, com `Retry-After` de 30 e 60 segundos; nenhuma interpretação foi
+aceita e a entrevista não avançou além de P1. O teste encerrou e removeu sua base
+temporária; não houve envio WhatsApp. Portanto, a entrevista sintética completa
+pela Groq permanece pendente e a qualidade conversacional ainda não foi
+reavaliada neste release. A interface e o backend seguem disponíveis para
+homologação manual, mas respostas podem aguardar a disponibilidade da quota.
