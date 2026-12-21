@@ -7,8 +7,10 @@
   <title>{{ consultation.patient.name }} · Lume Saúde</title>
   <link rel="icon" href="{% static 'preconsultas/favicon.svg' %}" type="image/svg+xml">
   <link rel="stylesheet" href="{% static 'preconsultas/aurora_medical_workspace.css' %}">
-  <link rel="stylesheet" href="{% static 'preconsultas/aurora_medical_workspace_runtime.css' %}?v=origem1">
-  <script src="{% static 'preconsultas/medical_workspace.js' %}?v=origem1" defer></script>
+  <link rel="stylesheet" href="{% static 'preconsultas/aurora_medical_workspace_runtime.css' %}?v=i8e">
+  <link rel="stylesheet" href="{% static 'preconsultas/medical_media.css' %}">
+  <script src="{% static 'preconsultas/medical_media.js' %}" defer></script>
+  <script src="{% static 'preconsultas/medical_workspace.js' %}?v=i8e" defer></script>
 </head>
 <body class="medical-workspace" data-status-url="{{ status_url }}" data-current-version="{{ status_version }}">
   <a class="skip" href="#clinical-content">Ir para o atendimento</a>
@@ -111,10 +113,11 @@
                 <button data-view="chat" class="on" aria-pressed="true">Conversa</button>
                 <button data-view="documents" aria-pressed="false">Anexos <span>{{ documents|length }}</span></button>
               </div>
+              {% include "preconsultas/includes/medical_media.html" %}
               <div class="thread" data-evidence="chat" tabindex="0" aria-label="Conversa da entrevista">
                 {% for item in timeline %}
                   {% if item.direction != 'system' %}
-                    <article class="bubble {{ item.direction }}" tabindex="-1" data-at="{{ item.at|date:'U.u' }}">
+                    <article class="bubble {{ item.direction }}" tabindex="-1" data-sort="{{ item.at|date:'U.u' }}" data-at="{{ item.at|date:'U.u' }}">
                       <div class="line"><strong>{% if item.direction == 'patient' %}Paciente{% else %}Lume Saúde{% endif %}</strong><time>{{ item.at|date:"d/m · H:i" }}</time></div>
                       <p>{{ item.text }}</p>
                       {% if item.direction == 'assistant' %}
@@ -129,14 +132,14 @@
                       {% endif %}
                     </article>
                   {% endif %}
-                {% empty %}<p>Nenhuma pergunta ou resposta registrada.</p>{% endfor %}
+                {% empty %}<p data-empty-thread>Nenhuma pergunta ou resposta registrada.</p>{% endfor %}
                 <details class="flow-events"><summary>Eventos técnicos</summary>
                   {% for item in timeline %}{% if item.direction == 'system' %}<p>{{ item.at|date:"d/m H:i:s" }} · {{ item.label }}</p>{% endif %}{% endfor %}
                 </details>
               </div>
               <section class="story" data-evidence="documents" aria-labelledby="documents-title">
                 <div class="line"><div><span class="caps">EVIDÊNCIAS DOCUMENTAIS</span><h2 id="documents-title">Documentos enviados</h2></div><span class="badge gray">{{ documents|length }}</span></div>
-                {% for document in documents %}<article class="box document"><div class="line"><div><strong>{{ document.filename }}</strong><p>{{ document.state_label }}{% if document.pages %} · {{ document.pages|length }} página(s){% endif %}</p></div><a class="btn link" href="{{ document.download_url }}">Baixar arquivo</a></div>{% if document.pages %}<details><summary>Texto extraído por OCR</summary>{% for page in document.pages %}<div class="entry"><small>Página {{ page.number }}</small><p>{{ page.text }}</p></div>{% endfor %}</details>{% endif %}{% for limitation in document.limitations %}<p class="notice gold">{{ limitation }}</p>{% endfor %}</article>{% empty %}<p class="box">Nenhum documento enviado.</p>{% endfor %}
+                {% for document in documents %}<article class="box document" data-mime="{{ document.mime_type }}"><div class="line"><div><strong>{{ document.filename }}</strong><p>{{ document.state_label }}{% if document.pages %} · {{ document.pages|length }} página(s){% endif %}</p></div><a class="btn link" href="{{ document.download_url }}">Baixar arquivo</a></div>{% if document.pages %}<details><summary>Texto extraído por OCR</summary>{% for page in document.pages %}<div class="entry"><small>Página {{ page.number }}</small><p>{{ page.text }}</p></div>{% endfor %}</details>{% endif %}{% for limitation in document.limitations %}<p class="notice gold">{{ limitation }}</p>{% endfor %}</article>{% empty %}<p data-empty-files class="box">Nenhum documento enviado.</p>{% endfor %}
               </section>
               <button hidden class="link" data-return>↑ Voltar ao campo</button>
             </aside>

@@ -26,6 +26,10 @@
       const status = await response.json();
       const version = String(status.version ?? status.revision ?? "0");
       if (version !== initialVersion) {
+        if (document.querySelector("dialog[open], .voice.playing")) {
+          label.textContent = "Novas informações disponíveis";
+          return;
+        }
         if (label) label.textContent = "Novas informações recebidas — atualizando a consulta";
         const notice = document.getElementById("live-update");
         if (notice) notice.dataset.updated = "true";
@@ -126,7 +130,7 @@
     const source = button.parentElement.querySelector(".source");
     const matches = messages.filter(message => button.dataset.origin &&
       message.dataset.at === button.dataset.origin &&
-      message.querySelector("p").textContent === source.querySelector("p").textContent);
+      (message.querySelector("[data-quote]") || message.querySelector("p"))?.textContent === source.querySelector("p").textContent);
     if (matches.length === 1 && assisted.has(button.dataset.origin)) {
       const badge = document.createElement("span");
       badge.className = "badge forest";
@@ -143,6 +147,8 @@
       show("chat", true);
       back.hidden = false;
       const message = matches[0];
+      const transcript = message.querySelector("details[data-extract]");
+      if (transcript) transcript.open = true;
       const thread = message.parentElement;
       thread.scrollTop += message.getBoundingClientRect().top - thread.getBoundingClientRect().top -
         Math.max(0, (thread.clientHeight - message.offsetHeight) / 2);

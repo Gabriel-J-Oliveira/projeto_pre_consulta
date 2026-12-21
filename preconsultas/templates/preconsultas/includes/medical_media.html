@@ -1,0 +1,29 @@
+<template id="media-turns">
+  {% for event in session.events.all %}
+    {% if event.kind == "multimodal_evidence" %}
+      {% with media=event.channel_incoming.private_media %}
+        <article class="bubble patient media-turn" tabindex="-1" data-kind="{{ event.data.media_kind }}"
+                 data-sort="{{ media.received_at|default:event.recorded_at|date:'U.u' }}" data-at="{{ event.recorded_at|date:'U.u' }}"
+                 data-file="{{ media.original_url }}" data-name="{{ media.filename }}" data-mime="{{ event.data.mime_type }}">
+          <div class="line"><strong>Paciente</strong><time>{{ media.received_at|default:event.recorded_at|date:"d/m · H:i" }}</time></div>
+          <div class="file-slot"></div>
+          {% if event.data.caption %}<p>{{ event.data.caption }}</p>{% endif %}
+          <details data-extract><summary>{% if event.data.media_kind == "audio" %}Transcrição{% else %}Texto do documento{% endif %}</summary><p data-quote>{{ event.data.source_text }}</p></details>
+        </article>
+      {% endwith %}
+    {% endif %}
+  {% endfor %}
+  {% for reply in session.wa_invite.replies.all %}
+    {% if reply.state == "media_pending" or reply.state == "media_failed" %}
+      <article class="bubble patient media-turn" tabindex="-1" data-sort="{{ reply.recorded_at|date:'U.u' }}" data-kind="{{ reply.private_media.kind }}" data-name="{{ reply.private_media.filename }}">
+        <div class="line"><strong>Paciente</strong><time>{{ reply.recorded_at|date:"d/m · H:i" }}</time></div>
+        <p>{{ reply.private_media.filename|default:"Anexo" }}</p>
+        {% if reply.state == "media_failed" %}<small class="media-error">Falha ao processar o arquivo.</small>{% else %}<small role="status" class="processing">Processando arquivo…</small>{% endif %}
+      </article>
+    {% endif %}
+  {% endfor %}
+</template>
+<dialog id="media-viewer" aria-labelledby="viewer-name">
+  <div class="viewer-bar"><strong id="viewer-name"></strong><a class="link" download>Baixar original</a><button class="btn" aria-label="Fechar visualizador" autofocus>×</button></div>
+  <div class="viewer-body"></div>
+</dialog>
