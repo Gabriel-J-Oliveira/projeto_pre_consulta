@@ -43,6 +43,43 @@ class Interpretation:
     completion_tokens: int | None = None
 
 
+@dataclass(frozen=True)
+class ProviderCapabilities:
+    """Wire-format features selected for a provider/model, outside E3."""
+
+    response_format: str = "json_schema"
+    reasoning_effort: str | None = None
+    temperature: float | None = None
+    max_output_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    """Deployment-owned transport configuration; never passed into interview rules."""
+
+    kind: str
+    model: str
+    endpoint: str
+    credential: str = field(repr=False, compare=False)
+    capabilities: ProviderCapabilities = field(default_factory=ProviderCapabilities)
+
+
+def _validate_provider_capabilities(capabilities):
+    if not isinstance(capabilities, ProviderCapabilities):
+        raise InterpretationError("invalid_provider_capabilities")
+    if capabilities.response_format not in {"json_schema", "json_object"}:
+        raise InterpretationError("unsupported_response_format")
+    if capabilities.reasoning_effort not in {None, "none", "minimal", "low", "medium", "high", "xhigh", "max"}:
+        raise InterpretationError("unsupported_reasoning_effort")
+    if (capabilities.temperature is not None
+            and (type(capabilities.temperature) not in {float, int} or not 0 <= capabilities.temperature <= 2)):
+        raise InterpretationError("unsupported_temperature")
+    if (capabilities.max_output_tokens is not None
+            and (type(capabilities.max_output_tokens) is not int
+                 or not 64 <= capabilities.max_output_tokens <= 16_384)):
+        raise InterpretationError("unsupported_output_limit")
+
+
 class InterpretationError(Exception):
     """Safe diagnostic category; never contains provider body or patient content."""
 
@@ -203,12 +240,13 @@ class OllamaProvider(ChatProvider):
 
 
 class OpenAICompatibleProvider(ChatProvider):
-    """Opt-in adapter for a configured OpenAI-compatible endpoint."""
+    """Opt-in adapter for a configured Chat Completions compatible endpoint."""
 
     name = "openai_compatible"
 
     def __init__(self, endpoint: str, model: str, api_key: str, timeout: int = MAX_SECONDS,
-                 response_format: str = "json_schema", reasoning_effort: str | None = None):
+                 response_format: str = "json_schema", reasoning_effort: str | None = None,
+                 capabilities: ProviderCapabilities | None = None):
         if not IDENTIFIER.fullmatch(model) or not api_key:
             raise InterpretationError("provider_not_configured")
         if urlsplit(endpoint).scheme != "https":
@@ -217,17 +255,15 @@ class OpenAICompatibleProvider(ChatProvider):
         self.model = model
         self.api_key = api_key
         self.timeout = min(max(int(timeout), 1), MAX_SECONDS)
-        if response_format not in {"json_schema", "json_object"}:
-            raise InterpretationError("unsupported_response_format")
-        if reasoning_effort not in {None, "none", "minimal", "low", "medium", "high", "xhigh", "max"}:
-            raise InterpretationError("unsupported_reasoning_effort")
-        self.response_format = response_format
-        self.reasoning_effort = reasoning_effort
+        self.capabilities = capabilities or ProviderCapabilities(
+            response_format=response_format, reasoning_effort=reasoning_effort, temperature=0,
+        )
+        _validate_provider_capabilities(self.capabilities)
         self.last_metrics = {}
 
     def complete(self, *, system: str, user: dict, schema: dict) -> tuple[str, str]:
         self.last_metrics = {}
-        if self.response_format == "json_schema":
+        if self.capabilities.response_format == "json_schema":
             response_format = {"type": "json_schema", "json_schema": {
                 "name": "answer_interpretation", "strict": True, "schema": schema,
             }}
@@ -235,13 +271,17 @@ class OpenAICompatibleProvider(ChatProvider):
             response_format = {"type": "json_object"}
             system = system + "\nRetorne JSON conforme este schema; o backend valida tudo: " + json.dumps(schema)
         payload = {
-            "model": self.model, "temperature": 0,
+            "model": self.model,
             "response_format": response_format,
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": json.dumps(user, ensure_ascii=False)}],
         }
-        if self.reasoning_effort is not None:
-            payload["reasoning_effort"] = self.reasoning_effort
+        if self.capabilities.temperature is not None:
+            payload["temperature"] = self.capabilities.temperature
+        if self.capabilities.reasoning_effort is not None:
+            payload["reasoning_effort"] = self.capabilities.reasoning_effort
+        if self.capabilities.max_output_tokens is not None:
+            payload["max_completion_tokens"] = self.capabilities.max_output_tokens
         payload = json.dumps(payload).encode("utf-8")
         request = Request(self.endpoint + "/chat/completions", data=payload,
                           headers={"Content-Type": "application/json", "Accept": "application/json",
@@ -289,6 +329,110 @@ class OpenAICompatibleProvider(ChatProvider):
                 self.last_metrics.update({name: usage[name] for name in ("prompt_tokens", "completion_tokens")
                                           if type(usage.get(name)) is int})
             return content, self.model
+        except InterpretationError:
+            raise
+        except HTTPError as error:
+            raise InterpretationError(_http_failure_code(error.code),
+                                      retry_after=_retry_after_seconds(error.headers) if error.code == 429 else None) from None
+        except (URLError, TimeoutError, OSError):
+            raise InterpretationError("transport_unavailable") from None
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+            raise InterpretationError("provider_envelope_invalid_shape") from None
+
+
+class OpenAIResponsesProvider(ChatProvider):
+    """Official OpenAI Responses API transport with the same semantic contract."""
+
+    name = "openai_responses"
+
+    def __init__(self, endpoint: str, model: str, api_key: str, timeout: int = MAX_SECONDS,
+                 capabilities: ProviderCapabilities | None = None):
+        if not IDENTIFIER.fullmatch(model) or not api_key:
+            raise InterpretationError("provider_not_configured")
+        if urlsplit(endpoint).scheme != "https":
+            raise InterpretationError("external_endpoint_requires_https")
+        self.endpoint = endpoint.rstrip("/")
+        self.model = model
+        self.api_key = api_key
+        self.timeout = min(max(int(timeout), 1), MAX_SECONDS)
+        self.capabilities = capabilities or ProviderCapabilities(response_format="json_schema")
+        _validate_provider_capabilities(self.capabilities)
+        self.last_metrics = {}
+
+    def complete(self, *, system: str, user: dict, schema: dict) -> tuple[str, str]:
+        self.last_metrics = {}
+        if self.capabilities.response_format == "json_schema":
+            output_format = {"type": "json_schema", "name": "answer_interpretation",
+                             "strict": True, "schema": schema}
+        else:
+            output_format = {"type": "json_object"}
+            system = system + "\nRetorne JSON conforme este schema; o backend valida tudo: " + json.dumps(schema)
+        payload = {
+            "model": self.model,
+            "instructions": system,
+            "input": json.dumps(user, ensure_ascii=False),
+            "text": {"format": output_format},
+        }
+        if self.capabilities.reasoning_effort is not None:
+            payload["reasoning"] = {"effort": self.capabilities.reasoning_effort}
+        if self.capabilities.temperature is not None:
+            payload["temperature"] = self.capabilities.temperature
+        if self.capabilities.max_output_tokens is not None:
+            payload["max_output_tokens"] = self.capabilities.max_output_tokens
+        request = Request(self.endpoint + "/responses", data=json.dumps(payload).encode("utf-8"),
+                          headers={"Content-Type": "application/json", "Accept": "application/json",
+                                   "User-Agent": "LumePreConsulta/1.0",
+                                   "Authorization": "Bearer " + self.api_key}, method="POST")
+        started = monotonic()
+        rate_limit_retries = 0
+        try:
+            while True:
+                try:
+                    with build_opener(ProxyHandler({}), _NoRedirect()).open(
+                            request, timeout=max(1, self.timeout - int(monotonic() - started))) as response:
+                        raw = response.read(MAX_RESPONSE_BYTES + 1)
+                    break
+                except HTTPError as error:
+                    delay = _retry_after_seconds(error.headers)
+                    remaining = self.timeout - (monotonic() - started)
+                    if error.code != 429:
+                        raise
+                    if (rate_limit_retries or delay is None or delay > MAX_RATE_LIMIT_RETRY_WAIT_SECONDS
+                            or delay + 1 > remaining):
+                        raise InterpretationError("provider_rate_limited", retry_after=delay) from None
+                    rate_limit_retries += 1
+                    sleep(delay)
+            self.last_metrics["rate_limit_retries"] = rate_limit_retries
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise InterpretationError("response_too_large")
+            try:
+                result = _strict_json(raw)
+            except (ValueError, RecursionError):
+                raise InterpretationError("provider_envelope_invalid_json") from None
+            if type(result) is not dict:
+                raise InterpretationError("provider_envelope_invalid_shape")
+            if result.get("status") != "completed":
+                raise InterpretationError("incomplete_response")
+            content_parts = []
+            for item in result.get("output", []):
+                if type(item) is not dict or item.get("type") != "message":
+                    continue
+                for part in item.get("content", []):
+                    if type(part) is not dict:
+                        raise InterpretationError("provider_envelope_invalid_shape")
+                    if part.get("type") == "refusal":
+                        raise InterpretationError("provider_refusal")
+                    if part.get("type") == "output_text" and isinstance(part.get("text"), str):
+                        content_parts.append(part["text"])
+            if not content_parts:
+                raise InterpretationError("provider_envelope_invalid_shape")
+            usage = result.get("usage")
+            if isinstance(usage, dict):
+                if type(usage.get("input_tokens")) is int:
+                    self.last_metrics["prompt_tokens"] = usage["input_tokens"]
+                if type(usage.get("output_tokens")) is int:
+                    self.last_metrics["completion_tokens"] = usage["output_tokens"]
+            return "".join(content_parts), self.model
         except InterpretationError:
             raise
         except HTTPError as error:
@@ -353,13 +497,11 @@ def _schema(allowed_fields, prior_turns=()):
             "classification": {"type": "string", "enum": ["sufficient", "partial", "ambiguous", "contradictory", "off_topic"]},
             "extracted": {"type": "array", "items": {
                 "type": "object", "additionalProperties": False,
-                # Keep provider schemas to the common JSON Schema subset;
-                # the omitted length/count limits remain enforced in Python.
+                # Keep remote schemas to a portable JSON Schema subset; limits
+                # omitted here remain enforced by Python after the response.
                 "properties": {
                     "key": {"type": "string", "enum": list(allowed_fields)},
                     "value": {"type": "string"},
-                    # Groq's strict-schema subset does not document minItems;
-                    # validate non-empty evidence in Python below instead.
                     "evidence": {"type": "array", "items": {
                         "type": "object", "additionalProperties": False,
                         "properties": {"turn": {"type": "string", "enum": turn_names},
@@ -372,29 +514,60 @@ def _schema(allowed_fields, prior_turns=()):
     }
 
 
-def _configured_provider():
-    if os.getenv("PRECONSULTA_CONVERSATIONAL_AI_ENABLED", "false").casefold() != "true":
-        return None
-    kind = os.getenv("PRECONSULTA_CONVERSATIONAL_AI_PROVIDER", "ollama").casefold()
+def _environment_provider_config():
+    """Read deployment configuration without coupling it to the E3 contract."""
+    kind = os.getenv("PRECONSULTA_CONVERSATIONAL_AI_PROVIDER", "ollama").strip().casefold()
+    model = os.getenv("PRECONSULTA_AI_MODEL", "").strip()
+    endpoint = os.getenv("PRECONSULTA_AI_BASE_URL", "").strip()
+    credential = os.getenv("PRECONSULTA_AI_API_KEY", "")
     if kind == "ollama":
-        endpoint = os.getenv("PRECONSULTA_OLLAMA_URL", "").strip()
         model = os.getenv("PRECONSULTA_OLLAMA_MODEL", "").strip()
+        endpoint = os.getenv("PRECONSULTA_OLLAMA_URL", "").strip()
         if not endpoint or not model:
             raise InterpretationError("provider_not_configured")
-        return OllamaProvider(endpoint, model)
-    if kind == "openai_compatible":
-        if os.getenv("PRECONSULTA_AI_ALLOW_EXTERNAL_DATA", "false").casefold() != "true":
-            raise InterpretationError("external_data_not_authorized")
-        endpoint = os.getenv("PRECONSULTA_AI_BASE_URL", "").strip()
-        model = os.getenv("PRECONSULTA_AI_MODEL", "").strip()
-        api_key = os.getenv("PRECONSULTA_AI_API_KEY", "")
-        if not endpoint or not model or not api_key:
-            raise InterpretationError("provider_not_configured")
-        response_format = os.getenv("PRECONSULTA_AI_RESPONSE_FORMAT", "json_schema").casefold()
-        reasoning_effort = os.getenv("PRECONSULTA_AI_REASONING_EFFORT", "").strip().casefold() or None
-        return OpenAICompatibleProvider(endpoint, model, api_key, response_format=response_format,
-                                        reasoning_effort=reasoning_effort)
+        return ProviderConfig(kind=kind, model=model, endpoint=endpoint, credential="")
+    if kind not in {"openai_compatible", "openai_responses"}:
+        raise InterpretationError("unsupported_provider")
+    if os.getenv("PRECONSULTA_AI_ALLOW_EXTERNAL_DATA", "false").strip().casefold() != "true":
+        raise InterpretationError("external_data_not_authorized")
+    if kind == "openai_responses" and not endpoint:
+        endpoint = "https://api.openai.com/v1"
+    if not endpoint or not model or not credential:
+        raise InterpretationError("provider_not_configured")
+    response_format = os.getenv("PRECONSULTA_AI_RESPONSE_FORMAT", "json_schema").strip().casefold()
+    reasoning_effort = os.getenv("PRECONSULTA_AI_REASONING_EFFORT", "").strip().casefold() or None
+    default_temperature = "0" if kind == "openai_compatible" else ""
+    raw_temperature = os.getenv("PRECONSULTA_AI_TEMPERATURE", default_temperature).strip()
+    try:
+        temperature = float(raw_temperature) if raw_temperature else None
+        raw_limit = os.getenv("PRECONSULTA_AI_MAX_OUTPUT_TOKENS", "").strip()
+        max_output_tokens = int(raw_limit) if raw_limit else None
+    except ValueError:
+        raise InterpretationError("invalid_provider_capabilities") from None
+    capabilities = ProviderCapabilities(response_format, reasoning_effort, temperature, max_output_tokens)
+    _validate_provider_capabilities(capabilities)
+    return ProviderConfig(kind=kind, model=model, endpoint=endpoint, credential=credential,
+                          capabilities=capabilities)
+
+
+def _build_provider(config: ProviderConfig):
+    if not isinstance(config, ProviderConfig):
+        raise InterpretationError("invalid_provider_config")
+    if config.kind == "ollama":
+        return OllamaProvider(config.endpoint, config.model)
+    if config.kind == "openai_compatible":
+        return OpenAICompatibleProvider(config.endpoint, config.model, config.credential,
+                                        capabilities=config.capabilities)
+    if config.kind == "openai_responses":
+        return OpenAIResponsesProvider(config.endpoint, config.model, config.credential,
+                                       capabilities=config.capabilities)
     raise InterpretationError("unsupported_provider")
+
+
+def _configured_provider():
+    if os.getenv("PRECONSULTA_CONVERSATIONAL_AI_ENABLED", "false").strip().casefold() != "true":
+        return None
+    return _build_provider(_environment_provider_config())
 
 
 _STOPWORDS = {

@@ -3143,3 +3143,27 @@ nenhum container operacional foi atualizado. A homologação permanece na releas
 `i72c1-d367f4b`, com a configuração atual preservada. Para retomar a validação de
 20 entrevistas, é necessário aguardar ou obter uma janela de quota que comporte
 o lote; até lá, manter a PR aberta e não implantar.
+
+## I7.2C.2 — mudança de estratégia para gateway conversacional
+
+A orientação da homologação foi atualizada: Groq é provedor temporário; a API
+oficial OpenAI será o destino antes de qualquer piloto com cliente. O código
+mantém memória, contrato estruturado, evidência e validação independentes do
+transporte, adicionando o adaptador oficial Responses ao adaptador Chat
+Completions já existente. Não há dependência da Groq no E3; o gate de dados
+externos reconhece ambos os transportes, sem relaxar consentimento ou identidade.
+
+Erro de provedor deixa o evento autenticado pendente, com retry/backoff limitado.
+Eventos posteriores da mesma entrevista aguardam o anterior; falha de API não é
+transformada em esclarecimento atribuído ao paciente. O E5 permanece disponível
+quando a IA externa está desligada. Foi suspensa a exigência de 20 entrevistas
+reais com Groq; realizar uma entrevista sintética completa por incremento quando
+há disponibilidade, usando Evolution simulada e banco isolado. A CI anterior da
+PR passou, mas esta revisão do gateway ainda precisa das regressões locais,
+PostgreSQL/Redis e CI do novo HEAD. A homologação atual segue na release
+`i72c1-d367f4b`; não implantar antes dessas validações.
+
+Próximo passo: validar a interface Responses com respostas de contrato/erro,
+executar regressões e uma entrevista completa com Groq real se a quota permitir;
+submeter a PR atualizada à CI. Depois, preparar a primeira configuração OpenAI
+somente com autorização explícita dos dados e credencial operacional.

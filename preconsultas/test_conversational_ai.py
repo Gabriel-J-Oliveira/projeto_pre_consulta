@@ -5,6 +5,8 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from .conversational_ai import (InterpretationError, OllamaProvider, OpenAICompatibleProvider,
+                                OpenAIResponsesProvider, ProviderCapabilities,
+                                _configured_provider,
                                 _http_failure_code, _validate_value_against_evidence,
                                 _schema, interpret_answer)
 from .pilot_contracts.roster import question
@@ -26,6 +28,68 @@ class FakeProvider:
 
 
 class ConversationalAIContractTests(TestCase):
+    def test_official_openai_responses_transport_uses_deployment_owned_capabilities(self):
+        provider = OpenAIResponsesProvider(
+            "https://api.openai.com/v1", "gpt-test", "fictional-key",
+            capabilities=ProviderCapabilities(reasoning_effort="low", max_output_tokens=640),
+        )
+        response = BytesIO(json.dumps({
+            "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "{}"}]}],
+            "usage": {"input_tokens": 112, "output_tokens": 21},
+        }).encode())
+        with patch("preconsultas.conversational_ai.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value = response
+            content, model = provider.complete(system="instructions", user={"fictional": True},
+                                                schema=_schema(["onset"]))
+        request = opener.return_value.open.call_args.args[0]
+        sent = json.loads(request.data)
+        self.assertTrue(request.full_url.endswith("/v1/responses"))
+        self.assertEqual(request.get_header("Authorization"), "Bearer fictional-key")
+        self.assertEqual(sent["instructions"], "instructions")
+        self.assertEqual(sent["text"]["format"]["type"], "json_schema")
+        self.assertTrue(sent["text"]["format"]["strict"])
+        self.assertEqual(sent["reasoning"], {"effort": "low"})
+        self.assertEqual(sent["max_output_tokens"], 640)
+        self.assertNotIn("temperature", sent)
+        self.assertEqual((content, model), ("{}", "gpt-test"))
+        self.assertEqual(provider.last_metrics, {"rate_limit_retries": 0,
+                                                "prompt_tokens": 112, "completion_tokens": 21})
+        self.assertNotIn("fictional-key", repr(provider.capabilities))
+
+    def test_official_openai_responses_refusal_and_incomplete_status_fail_closed(self):
+        provider = OpenAIResponsesProvider("https://api.openai.com/v1", "gpt-test", "fictional-key")
+        cases = [
+            ({"status": "completed", "output": [{"type": "message", "content": [
+                {"type": "refusal", "refusal": "redacted"}]}]}, "provider_refusal"),
+            ({"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"},
+              "output": []}, "incomplete_response"),
+        ]
+        for payload, expected in cases:
+            with self.subTest(expected=expected), patch("preconsultas.conversational_ai.build_opener") as opener:
+                opener.return_value.open.return_value.__enter__.return_value = BytesIO(json.dumps(payload).encode())
+                with self.assertRaises(InterpretationError) as error:
+                    provider.complete(system="fictitious", user={}, schema=_schema(["onset"]))
+            self.assertEqual(error.exception.code, expected)
+
+    def test_provider_factory_keeps_openai_endpoint_model_and_capabilities_out_of_e3(self):
+        flags = {
+            "PRECONSULTA_CONVERSATIONAL_AI_ENABLED": "true",
+            "PRECONSULTA_CONVERSATIONAL_AI_PROVIDER": "openai_responses",
+            "PRECONSULTA_AI_ALLOW_EXTERNAL_DATA": "true",
+            "PRECONSULTA_AI_MODEL": "gpt-test",
+            "PRECONSULTA_AI_API_KEY": "fictional-key",
+            "PRECONSULTA_AI_REASONING_EFFORT": "low",
+            "PRECONSULTA_AI_MAX_OUTPUT_TOKENS": "640",
+        }
+        with patch.dict("os.environ", flags, clear=True):
+            provider = _configured_provider()
+        self.assertIsInstance(provider, OpenAIResponsesProvider)
+        self.assertEqual(provider.endpoint, "https://api.openai.com/v1")
+        self.assertEqual(provider.model, "gpt-test")
+        self.assertEqual(provider.capabilities.reasoning_effort, "low")
+        self.assertEqual(provider.capabilities.max_output_tokens, 640)
+
     def test_natural_p2_answer_accepts_normalized_values_with_literal_anchors(self):
         provider = FakeProvider({
             "classification": "partial",
@@ -220,7 +284,7 @@ class ConversationalAIContractTests(TestCase):
         sent = json.loads(opener.return_value.open.call_args.args[0].data)
         self.assertEqual(sent["reasoning_effort"], "none")
 
-    def test_openai_compatible_groq_strict_schema_uses_supported_subset(self):
+    def test_openai_compatible_strict_schema_uses_portable_subset(self):
         provider = OpenAICompatibleProvider("https://api.example.test/v1", "qwen/qwen3.8-27b", "test-key",
                                             reasoning_effort="none")
         response = BytesIO(json.dumps({"choices": [{"finish_reason": "stop", "message": {

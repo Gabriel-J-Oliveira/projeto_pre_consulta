@@ -1606,3 +1606,35 @@ horas. O worker reavalia eventos marcados como rota ambígua depois que o confli
 desaparece. Ao atingir o TTL, a limpeza zera `encrypted_payload` e marca eventos
 pendentes como `expired`, preservando a linha e os FKs de auditoria. Não apague
 eventos nem remova constraints para contornar a proteção de auditoria.
+
+## 31. Gateway conversacional I7.2C.2 — configuração de transporte
+
+O gateway não exige dependência Python ou configuração permanente específica da
+Groq. `PRECONSULTA_CONVERSATIONAL_AI_PROVIDER` seleciona `ollama`,
+`openai_compatible` (Chat Completions) ou `openai_responses` (API oficial OpenAI
+Responses). O modelo e a chave ficam em `PRECONSULTA_AI_MODEL` e
+`PRECONSULTA_AI_API_KEY`; o endpoint é `PRECONSULTA_AI_BASE_URL`. Em
+`openai_responses`, o endpoint oficial `https://api.openai.com/v1` é o padrão se
+a variável não estiver definida. Credenciais devem permanecer no segredo/override
+privado do worker e nunca em `.env` versionado, logs ou fixtures.
+
+As capacidades do modelo são configuráveis fora do contrato clínico:
+`PRECONSULTA_AI_RESPONSE_FORMAT` (`json_schema` por padrão ou `json_object`),
+`PRECONSULTA_AI_REASONING_EFFORT`, `PRECONSULTA_AI_TEMPERATURE` e
+`PRECONSULTA_AI_MAX_OUTPUT_TOKENS`. O adaptador envia apenas os parâmetros
+configurados e normaliza respostas/refusals/erros para o contrato comum; Python
+continua validando JSON, campos, evidências e segurança. O Chat Completions
+compatível e a Responses API têm envelopes separados, sem diferenças no E3.
+
+A política de dados externos, homologação, gate individual, identidade validada
+e aprovação fictícia existentes permanecem obrigatórios. Não habilite OpenAI
+antes de configurar o endpoint/modelo/chave, aprovar explicitamente o envio da
+classe de dados autorizada e executar uma entrevista sintética completa pelo
+pipeline. Nenhuma chamada ou chave OpenAI está configurada neste incremento.
+
+Indisponibilidade do provedor mantém o evento autenticado no inbox com backoff
+limitado e ordenação por entrevista; não aciona o E5 para fingir que o paciente
+não foi entendido. E5 continua sendo o caminho normal quando o gateway está
+desligado. Não altere migrações nem reinicie Evolution para configurar IA; após
+aprovação, publique somente os serviços Django/Celery que contêm o gateway e
+confirme flags e gate antes do teste.
