@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 
 from . import conversation_media, whatsapp
@@ -18,12 +18,48 @@ from .conversation_media import MediaProcessingError
 from .models import Consultation, InterviewSession, Patient, PilotConversationMedia, PilotWhatsAppIncoming
 from .test_pilot_whatsapp_e9 import WhatsAppE9Fixture
 from .conversational_ai import Interpretation
-from .whatsapp_evolution import EvolutionClient, TransportError
+from .whatsapp_evolution import EvolutionClient, EvolutionConfig, TransportError
 
 
 def opus_ogg():
     # Minimal deterministic container signature used only to exercise sniffing.
     return b"OggS" + b"\x00" * 20 + b"OpusHead" + b"\x00" * 64
+
+
+class EvolutionMediaWorkerConfigTests(SimpleTestCase):
+    def test_media_config_needs_api_access_but_not_webhook_secret(self):
+        with patch.dict(os.environ, {
+            "PILOT_WA_ENABLED": "1",
+            "PILOT_WA_INSTANCE": "preconsulta-piloto-e4",
+            "PILOT_WA_API_KEY": "a" * 64,
+        }, clear=True):
+            config = EvolutionConfig.load_for_media()
+        self.assertEqual(config.instance, "preconsulta-piloto-e4")
+        self.assertEqual(config.api_key, "a" * 64)
+        self.assertEqual(config.webhook_secret, "")
+
+    def test_media_worker_uses_the_scoped_evolution_config(self):
+        config = EvolutionConfig("preconsulta-piloto-e4", "a" * 64, "")
+        with patch.dict(os.environ, {"CELERY_BROKER_URL": "memory://"}, clear=False):
+            from infra.e2 import worker
+
+            with (patch("preconsultas.whatsapp_evolution.EvolutionConfig.load_for_media", return_value=config),
+                  patch("preconsultas.whatsapp_evolution.EvolutionClient") as client_type,
+                  patch("preconsultas.audio_transcription.configured_transcriber", return_value=None),
+                  patch("preconsultas.conversation_media.drain_media") as drain):
+                worker.drain_conversation_media()
+        drain.assert_called_once_with(media_client=client_type.return_value, transcriber=None)
+
+    def test_e4_compose_gives_document_worker_scoped_channel_and_transcription_config(self):
+        compose = Path(__file__).resolve().parents[1] / "compose.e4.yaml"
+        source = compose.read_text(encoding="utf-8")
+        media_anchor = source.split("x-wa-media:", 1)[1].split("services:", 1)[0]
+        service = source.split("  document-worker:", 1)[1].split("  evolution:", 1)[0]
+        self.assertIn("networks: [app, channel]", service)
+        self.assertIn("PILOT_WA_API_KEY:", media_anchor)
+        self.assertIn("PRECONSULTA_TRANSCRIPTION_API_KEY:", service)
+        self.assertNotIn("PILOT_WA_WEBHOOK_SECRET:", media_anchor)
+        self.assertNotIn("PILOT_WA_WEBHOOK_SECRET:", service)
 
 
 class I8BAudioTests(WhatsAppE9Fixture, TestCase):

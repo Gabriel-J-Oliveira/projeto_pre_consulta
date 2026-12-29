@@ -5,6 +5,12 @@ x-wa: &wa
   PILOT_WA_API_KEY: ${E2_EVOLUTION_API_KEY:?Execute infra/e2/pilot.ps1}
   PILOT_WA_WEBHOOK_SECRET: ${E2_WA_WEBHOOK_SECRET:?Execute infra/e2/pilot.ps1}
 
+# The document worker can fetch authenticated media, but does not handle webhooks.
+x-wa-media: &wa-media
+  PILOT_WA_ENABLED: "1"
+  PILOT_WA_INSTANCE: preconsulta-piloto-e4
+  PILOT_WA_API_KEY: ${E2_EVOLUTION_API_KEY:?Execute infra/e2/pilot.ps1}
+
 services:
   web:
     networks: [app, channel]
@@ -16,6 +22,16 @@ services:
     environment:
       <<: *wa
     command: ["celery", "-A", "infra.e2.worker:app", "worker", "--beat", "--schedule=/tmp/preconsulta-e4-beat", "--loglevel=WARNING", "--concurrency=1", "--hostname=e2@localhost", "--without-gossip", "--without-mingle"]
+  document-worker:
+    networks: [app, channel]
+    environment:
+      <<: *wa-media
+      PRECONSULTA_TRANSCRIPTION_ENABLED: ${PRECONSULTA_TRANSCRIPTION_ENABLED:-false}
+      PRECONSULTA_TRANSCRIPTION_ALLOW_EXTERNAL_DATA: ${PRECONSULTA_TRANSCRIPTION_ALLOW_EXTERNAL_DATA:-false}
+      PRECONSULTA_TRANSCRIPTION_PROVIDER: ${PRECONSULTA_TRANSCRIPTION_PROVIDER:-openai}
+      PRECONSULTA_TRANSCRIPTION_BASE_URL: ${PRECONSULTA_TRANSCRIPTION_BASE_URL:-https://api.openai.com/v1}
+      PRECONSULTA_TRANSCRIPTION_MODEL: ${PRECONSULTA_TRANSCRIPTION_MODEL:-gpt-transcribe}
+      PRECONSULTA_TRANSCRIPTION_API_KEY: ${PRECONSULTA_TRANSCRIPTION_API_KEY:-}
   evolution:
     logging:
       driver: none

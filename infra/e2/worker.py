@@ -78,6 +78,6 @@ def drain_conversation_media():
     from preconsultas.conversation_media import drain_media
     from preconsultas.whatsapp_evolution import EvolutionClient, EvolutionConfig
 
-    config = EvolutionConfig.load()
+    config = EvolutionConfig.load_for_media()
     media_client = EvolutionClient(config) if config is not None else None
     drain_media(media_client=media_client, transcriber=audio_transcription.configured_transcriber())

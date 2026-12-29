@@ -56,6 +56,23 @@ class EvolutionConfig:
             raise TransportError("invalid_configuration")
         return cls(instance, api_key, webhook_secret)
 
+    @classmethod
+    def load_for_media(cls):
+        """Load the least-privileged Evolution credentials needed by media workers.
+
+        A document worker can download media through the Evolution API, but it
+        never authenticates inbound webhooks. Do not require or pass the webhook
+        secret to that worker.
+        """
+        if os.environ.get("PILOT_WA_ENABLED") != "1":
+            return None
+        instance = os.environ.get("PILOT_WA_INSTANCE", "")
+        api_key = os.environ.get("PILOT_WA_API_KEY", "")
+        if (not re.fullmatch(r"[a-z0-9-]{3,64}", instance)
+                or not re.fullmatch(r"[a-f0-9]{64}", api_key)):
+            raise TransportError("invalid_configuration")
+        return cls(instance, api_key, "")
+
 
 class EvolutionClient:
     base_url = "http://evolution:8080"

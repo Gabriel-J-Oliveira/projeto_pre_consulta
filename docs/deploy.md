@@ -1711,8 +1711,8 @@ aplicar; mantenha a release anterior para rollback de código, preservando o
 schema aditivo e o volume privado.
 
 Transcrição externa fica desligada por padrão. Para homologar explicitamente,
-configure no ambiente privado da release; o Compose injeta essas variáveis
-somente no `worker`:
+configure no ambiente privado da release; o Compose injeta essas variáveis no
+`worker` e no `document-worker`, que executa `pilot.media.drain`:
 
 ```text
 PRECONSULTA_TRANSCRIPTION_ENABLED=true
@@ -1725,6 +1725,11 @@ PRECONSULTA_TRANSCRIPTION_API_KEY=<secret operacional>
 
 A chave pode reutilizar a credencial Groq já configurada para inferência textual,
 sem duplicá-la no Git. Mantenha o arquivo de ambiente com permissões restritas.
+No overlay E4, o `document-worker` também recebe acesso à rede privada `channel`
+e somente `PILOT_WA_INSTANCE`, `PILOT_WA_ENABLED` e `PILOT_WA_API_KEY` para obter
+mídia da Evolution. Ele não recebe o segredo de autenticação do webhook. A
+configuração de mídia valida somente os dados necessários a essa chamada; o
+`web` continua responsável por validar o segredo do webhook.
 A habilitação também exige gate externo ativo para a sessão; sem ele, o arquivo
 permanece preservado e a tentativa registra `external_data_not_authorized`.
 Falhas transitórias recebem retry limitado; áudio incompreensível e falhas finais

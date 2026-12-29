@@ -3353,3 +3353,34 @@ autorização por semelhança de telefone. O túnel SSH local encaminha
 `127.0.0.1:18000` para a porta local da VM; login respondeu HTTP 200. Aurora de
 recepção e painel médico exigem autenticação. Nenhuma mensagem externa foi
 enviada.
+
+### I8E — bloqueio multimodal WhatsApp observado (29/12/2026)
+
+No release efetivamente ativo `/opt/preconsulta/releases/i8e-d0017ae`, imagem
+`preconsulta-e2-app:i8e-d0017ae` (commit funcional `d0017aeb07c0215eccac2f6ebf09290e14feb119`),
+o CONFIRMO da sessão 13 foi aplicado, a sessão permaneceu em P1 e a saída da
+primeira pergunta foi aceita pela Evolution. Depois disso, o inbox preservou duas
+entradas de áudio de 7 segundos em `media_pending`/`download_pending`, seguidas
+por uma entrada textual em `pending`. As mídias tinham zero tentativas e nenhum
+blob privado; não houve erro HTTP da Evolution nem chamada à transcrição Groq.
+
+O `pilot.media.drain` e o `document-worker` estavam saudáveis e executaram a fila
+`pilot_documents`. A configuração do worker principal tinha Evolution e Groq
+disponíveis; o `document-worker`, porém, não recebia configuração Evolution,
+credencial de API, rede privada `channel` nem as variáveis do adapter de
+transcrição. Assim, `EvolutionConfig.load()` retornava `None`, e o dreno ignorava
+itens em `download_pending`. A barreira de ordenação em `whatsapp.apply_reply`
+corretamente reteve o texto posterior enquanto as mídias anteriores continuavam
+`media_pending`; isso preservou a ordem, mas tornou o bloqueio permanente por
+configuração incompleta do consumidor.
+
+A inspeção também encontrou duas entradas de áudio distintas de 7 segundos,
+embora a descrição do teste mencionasse uma. A primeira tinha `occurred_at`
+anterior à saída P1, mas `recorded_at` posterior; essa discrepância do timestamp
+do evento permanece registrada para validar no processamento recuperado, sem
+reordenar nem editar a evidência recebida. Nenhuma identidade foi colocada em
+quarentena. A correção em andamento fornece ao `document-worker` somente o
+acesso Evolution necessário para baixar mídia (sem o segredo do webhook), injeta
+as configurações de transcrição já existentes sob seus gates e mantém o worker
+na rede privada `channel`. Regressões e publicação ainda pendentes nesta
+anotação; nenhuma sessão ou mensagem foi alterada manualmente.
