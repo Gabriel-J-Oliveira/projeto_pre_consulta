@@ -3421,3 +3421,26 @@ I8B/I8C e 602 totais (26 skips), `check`, `makemigrations --check`, `compileall`
 e `git diff --check` aprovados. Nenhum teste usou o PostgreSQL compartilhado;
 CI PostgreSQL/Redis ainda pendente. Código, migration e recuperação da sessão 13
 continuam pendentes de publicação em homologação.
+
+#### Fechamento operacional da sessão 13 (29/12/2026)
+
+Na release isolada `i8e-media-6ba84fb`, a mensagem textual preservada foi
+processada pela fila principal e a sessão avançou de P1 para P2; as saídas P1
+e P2 foram aceitas pelo provedor. As duas entradas de áudio ficaram sem bytes
+recuperáveis. A tentativa autenticada de download na Evolution respondeu
+`message not found`, e `findMessages` não encontrou registros; como a instância
+não persiste mensagens novas, não é possível reconstruir esses áudios nem
+inventar transcrições. A reconciliação auditada fecha essas barreiras como
+`provider_message_unavailable`, preservando inbox e tentativas, e permite que
+o texto posterior siga na ordem original.
+
+Também foi encontrado um segundo defeito de configuração no `document-worker`:
+ele recebia defaults de provedor local e ambiente `production`, ao contrário
+do worker principal, que opera em homologação com o gate Groq. A configuração
+versionada foi corrigida para usar o provider/modelo e gates não secretos de
+homologação; operador, contatos autorizados e pacientes elegíveis continuam
+copiados somente do overlay privado com permissão `0600`. A correção não amplia
+autorizações por sessão. Migration `0036` e código I8E estão implantados; a
+verificação final do gate no document-worker e o smoke test controlado da
+transcrição dependem de aplicar esse overlay corrigido. Nenhuma mensagem nova
+foi enviada e nenhum áudio histórico foi encaminhado externamente.

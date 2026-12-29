@@ -60,9 +60,21 @@ class EvolutionMediaWorkerConfigTests(SimpleTestCase):
         self.assertIn("PRECONSULTA_TRANSCRIPTION_API_KEY:", service)
         self.assertNotIn("PILOT_WA_WEBHOOK_SECRET:", media_anchor)
         self.assertNotIn("PILOT_WA_WEBHOOK_SECRET:", service)
-        for variable in ("PRECONSULTA_AI_SESSION_GATE_ENABLED", "PRECONSULTA_AI_API_KEY",
-                         "PRECONSULTA_AI_DEMO_POLICY_OPERATOR", "PRECONSULTA_AI_DEMO_APPROVED_CONTACTS"):
+        for variable in ("PRECONSULTA_AI_SESSION_GATE_ENABLED", "PRECONSULTA_AI_API_KEY"):
             self.assertIn(variable, service)
+        self.assertIn('PRECONSULTA_CONVERSATIONAL_AI_ENABLED: "true"', service)
+        self.assertIn("PRECONSULTA_CONVERSATIONAL_AI_PROVIDER: openai_compatible", service)
+        self.assertIn('PRECONSULTA_AI_ALLOW_EXTERNAL_DATA: "true"', service)
+        self.assertIn('PRECONSULTA_AI_SESSION_GATE_ENABLED: "true"', service)
+        self.assertIn("PRECONSULTA_DEPLOYMENT_ENV: homologation", service)
+        self.assertIn("PRECONSULTA_AI_BASE_URL: https://api.groq.com/openai/v1", service)
+        self.assertIn("PRECONSULTA_AI_MODEL: qwen/qwen3.8-27b", service)
+        self.assertNotIn("PRECONSULTA_DEPLOYMENT_ENV: ${", service)
+        self.assertNotIn("PRECONSULTA_AI_MODEL: ${", service)
+        # Contact/policy values remain sourced from the permission-restricted
+        # compose-i66-private overlay, never from this versioned file.
+        self.assertNotIn("PRECONSULTA_AI_DEMO_POLICY_OPERATOR:", service)
+        self.assertNotIn("PRECONSULTA_AI_DEMO_APPROVED_CONTACTS:", service)
         release_override = Path(__file__).resolve().parents[1] / "infra/e2/compose-i8e-media-worker.yaml"
         override_source = release_override.read_text(encoding="utf-8")
         for name in ("web", "worker", "document-worker"):
@@ -427,7 +439,9 @@ class TranscriptionAdapterTests(TestCase):
 
         source = Path("compose.e4.yaml").read_text(encoding="utf-8")
         service = source.split("  document-worker:", 1)[1].split("  evolution:", 1)[0]
-        self.assertIn("PRECONSULTA_AI_SESSION_GATE_ENABLED", service)
-        self.assertIn("PRECONSULTA_AI_API_KEY", service)
-        self.assertIn("PRECONSULTA_AI_DEMO_POLICY_OPERATOR", service)
+        self.assertIn('PRECONSULTA_AI_SESSION_GATE_ENABLED: "true"', service)
+        self.assertIn("PRECONSULTA_CONVERSATIONAL_AI_PROVIDER: openai_compatible", service)
+        self.assertIn("PRECONSULTA_DEPLOYMENT_ENV: homologation", service)
+        self.assertIn("PRECONSULTA_AI_MODEL: qwen/qwen3.8-27b", service)
+        self.assertNotIn("PRECONSULTA_AI_DEMO_POLICY_OPERATOR:", service)
         self.assertNotIn("PILOT_WA_WEBHOOK_SECRET", service)

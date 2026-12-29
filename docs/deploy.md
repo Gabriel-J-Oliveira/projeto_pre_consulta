@@ -1747,6 +1747,25 @@ permanecem registradas sem virar resposta.
 O resultado `transcription.v1` fica privado e ligado à versão original; não entra
 na conversa, memória ou E3 até a I8D.
 
+#### Verificação de áudio da sessão 13 e configuração do worker (29/12/2026)
+
+O worker documental precisa receber o `WebMessageInfo` completo, original e
+cifrado por até 24 horas para que a Evolution consiga baixar a mídia pelo
+endpoint autenticado. O envio de apenas `message.key.id` não é suficiente. Se a
+instância não persistiu mensagens e esse envelope não está mais disponível, a
+mídia antiga fica irrecuperável: preserve a entrada e a trilha de tentativas,
+registre `provider_message_unavailable` e libere a barreira de ordenação sem
+criar transcrição.
+
+Em homologação, a configuração não secreta de interpretação do
+`document-worker` deve coincidir com o worker principal (`openai_compatible`,
+base Groq, modelo homologado, `PRECONSULTA_DEPLOYMENT_ENV=homologation`, gates
+externos habilitados). Chave, operador, contatos aprovados e IDs elegíveis não
+devem ser copiados para arquivos versionados ou logs: os valores privados vêm
+do overlay Compose protegido da release. O worker de mídia ainda verifica o
+gate externo por sessão antes de cada chamada. Valide a configuração efetiva
+no container sem imprimir chave, lista de contatos ou identificadores.
+
 Se uma mídia de releases antigas não tiver o objeto original cifrado e a
 Evolution não tiver uma cópia persistida, o worker registra
 `provider_message_unavailable`, preserva o inbox/tentativas e libera a barreira
