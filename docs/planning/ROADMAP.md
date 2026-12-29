@@ -3444,3 +3444,15 @@ autorizações por sessão. Migration `0036` e código I8E estão implantados; a
 verificação final do gate no document-worker e o smoke test controlado da
 transcrição dependem de aplicar esse overlay corrigido. Nenhuma mensagem nova
 foi enviada e nenhum áudio histórico foi encaminhado externamente.
+
+**Verificação concluída:** após a correção do overlay, o gate da sessão 13 e a
+configuração do transcriber foram confirmados ativos no document-worker; Celery
+respondeu `pong` e consome `pilot_documents`. Não foi possível executar uma
+transcrição real porque os bytes dos áudios já não existem. Web, worker e
+Evolution permaneceram saudáveis; Evolution segue `open`. O texto preservado
+avançou a sessão para P2 (`in_progress`/`awaiting_answer`). As mensagens P1/P2
+estão `accepted` pelo provider, sem afirmar entrega ou leitura. As duas mídias
+estão `provider_message_unavailable`; as duas entradas textuais estão
+`applied`. A configuração/documentação/regressão adicional foi consolidada no
+commit local `e14944b`; a imagem em execução mantém o código
+`6ba84fb58be9b5c93ca52b835cf4e1c9369577c4`. Não houve push nem merge.
