@@ -29,6 +29,11 @@ if os.environ.get("PILOT_DOCUMENT_ROOT"):
         "schedule": 5.0,
         "options": {"expires": 5},
     }
+    app.conf.beat_schedule["expire-pilot-media-provider-payloads"] = {
+        "task": "pilot.media.provider-payloads.expire",
+        "schedule": 300.0,
+        "options": {"expires": 300},
+    }
 if os.environ.get("PILOT_WA_ENABLED") == "1":
     app.conf.beat_schedule["poll-pilot-whatsapp"] = {
         "task": "pilot.whatsapp.drain",
@@ -81,3 +86,10 @@ def drain_conversation_media():
     config = EvolutionConfig.load_for_media()
     media_client = EvolutionClient(config) if config is not None else None
     drain_media(media_client=media_client, transcriber=audio_transcription.configured_transcriber())
+
+
+@app.task(name="pilot.media.provider-payloads.expire")
+def expire_media_provider_payloads():
+    from preconsultas.conversation_media import expire_provider_media_payloads
+
+    expire_provider_media_payloads()

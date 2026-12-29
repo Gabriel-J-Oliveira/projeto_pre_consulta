@@ -20,6 +20,7 @@ from .models import (InterviewEvent, InterviewSession, PilotConversationMedia,
                      PilotConversationMediaAttempt, PilotWhatsAppIncoming)
 from .pilot_contracts import fingerprint, validate
 from .pilot_contracts.specifications import MAX_FILE_BYTES
+from .whatsapp_identity import decrypt_payload, encrypt_payload
 
 BACKOFF_SECONDS = (5, 30)
 LEASE_SECONDS = document_extraction.DEADLINE_SECONDS + 30
@@ -58,7 +59,7 @@ class MediaReceipt:
 
 
 @transaction.atomic
-def queue_incoming_media_download(incoming_id):
+def queue_incoming_media_download(incoming_id, *, provider_message=None):
     """Queue one authenticated Evolution audio/image/PDF after its inbox event is durable."""
     incoming, session = _authorized_incoming(incoming_id, lock=True)
     content = incoming.normalized.get("data", {}).get("content", {})
@@ -92,6 +93,10 @@ def queue_incoming_media_download(incoming_id):
         incoming=incoming, kind=model_kind, blob_ref=None, source_version=source_version,
         sha256="", mime_type=mime[:40], filename=descriptor.get("filename", "whatsapp-audio.bin")[:180],
         size_bytes=size, session_revision=session.revision, metadata=metadata,
+        encrypted_provider_message=(encrypt_payload(provider_message)
+                                    if supported and isinstance(provider_message, dict) else ""),
+        provider_payload_expires_at=(timezone.now() + timedelta(hours=24)
+                                     if supported and isinstance(provider_message, dict) else None),
         state="download_pending" if supported else "rejected",
         failure_code="" if supported else "unsupported_media",
     )
@@ -103,6 +108,57 @@ def queue_incoming_media_download(incoming_id):
 def queue_audio_download(incoming_id):
     """Compatibility wrapper for the I8B service entry point."""
     return queue_incoming_media_download(incoming_id)
+
+
+def _mark_provider_message_unavailable_locked(media, incoming):
+    """Close one media barrier without deleting its inbox or attempt history."""
+    latest = media.attempts.order_by("-number").first()
+    if (media.state == "failed" and media.failure_code == "provider_message_unavailable"
+            and latest and latest.result and latest.result.get("error_code") == "provider_message_unavailable"):
+        return False
+    number = media.attempts.count() + 1
+    attempt = PilotConversationMediaAttempt.objects.create(
+        media=media, number=number, capability="download", processor_id="evolution-api-media",
+        processor_version="v2", request={"source_version": media.source_version,
+                                           "event_id": incoming.identity},
+        result={"status": "failed", "error_code": "provider_message_unavailable"},
+        lease_until=timezone.now(), state="failed",
+    )
+    attempt.result_version = fingerprint({"source_version": media.source_version, "result": attempt.result})
+    attempt.save(update_fields=["result_version"])
+    PilotConversationMedia.objects.filter(pk=media.pk).update(
+        state="failed", failure_code="provider_message_unavailable",
+        encrypted_provider_message="", provider_payload_expires_at=None,
+    )
+    PilotWhatsAppIncoming.objects.filter(pk=incoming.pk, state="media_pending").update(state="media_failed")
+    return True
+
+
+def reconcile_missing_provider_messages(session_id):
+    """Audit and unblock old rows whose original Evolution message was not retained."""
+    if type(session_id) is not int or session_id < 1:
+        raise ValueError("invalid interview session")
+    retryable_prior_codes = {"provider_unavailable", "provider_http_error", "provider_message_not_found",
+                             "provider_message_shape_error", "provider_message_unavailable"}
+    ids = list(PilotConversationMedia.objects.filter(
+        incoming__invite__session_id=session_id, metadata__transport="whatsapp_evolution",
+        encrypted_provider_message="", state__in=("download_pending", "failed"),
+    ).order_by("incoming_id").values_list("pk", flat=True))
+    reconciled = 0
+    for media_id in ids:
+        with transaction.atomic():
+            media = PilotConversationMedia.objects.select_for_update().select_related("incoming").get(pk=media_id)
+            incoming = PilotWhatsAppIncoming.objects.select_for_update().get(pk=media.incoming_id)
+            if media.state == "failed" and media.failure_code not in retryable_prior_codes:
+                continue
+            if media.state not in {"download_pending", "failed"}:
+                continue
+            try:
+                _authorized_incoming(incoming.pk)
+            except (PermissionDenied, InterviewSession.DoesNotExist):
+                continue
+            reconciled += int(_mark_provider_message_unavailable_locked(media, incoming))
+    return reconciled
 
 
 def _claim_download(media_id):
@@ -128,6 +184,17 @@ def _claim_download(media_id):
         if capability_attempt > len(BACKOFF_SECONDS) + 1:
             return None
         provider_id = incoming.normalized["data"]["provider_message_id"]
+        try:
+            provider_message = decrypt_payload(media.encrypted_provider_message)
+        except (ValueError, TypeError):
+            provider_message = None
+        provider_key = provider_message.get("key") if isinstance(provider_message, dict) else None
+        provider_body = provider_message.get("message") if isinstance(provider_message, dict) else None
+        provider_message_id = provider_key.get("id") if isinstance(provider_key, dict) else None
+        if (not isinstance(provider_body, dict) or provider_message_id != provider_id
+                or (media.provider_payload_expires_at and media.provider_payload_expires_at <= timezone.now())):
+            _mark_provider_message_unavailable_locked(media, incoming)
+            return None
         attempt = PilotConversationMediaAttempt.objects.create(
             media=media, number=number, capability="download", processor_id="evolution-api-media",
             processor_version="v2", request={"source_version": media.source_version,
@@ -136,7 +203,7 @@ def _claim_download(media_id):
             lease_until=timezone.now() + timedelta(seconds=LEASE_SECONDS),
         )
         PilotConversationMedia.objects.filter(pk=media.pk).update(state="downloading")
-        return media, attempt, provider_id
+        return media, attempt, provider_message
 
 
 def _finish_download(media_id, attempt_id, *, content=None, error_code="", transient=False):
@@ -176,7 +243,8 @@ def _finish_download(media_id, attempt_id, *, content=None, error_code="", trans
                 digest = sha256(content).hexdigest()
                 PilotConversationMedia.objects.filter(pk=media.pk, state="downloading").update(
                     blob_ref=blob_ref, sha256=digest, size_bytes=len(content), mime_type=mime,
-                    state="queued", failure_code="",
+                    state="queued", failure_code="", encrypted_provider_message="",
+                    provider_payload_expires_at=None,
                 )
                 attempt.result = {"status": "downloaded", "size_bytes": len(content), "sha256": digest}
                 attempt.result_version = fingerprint({"source_version": media.source_version, "sha256": digest})
@@ -184,7 +252,10 @@ def _finish_download(media_id, attempt_id, *, content=None, error_code="", trans
                 attempt.save(update_fields=["result", "result_version", "state"])
                 committed = True
             else:
-                if error_code not in {"provider_unavailable", "transient_failure", "invalid_media_response",
+                if error_code not in {"provider_unavailable", "provider_message_not_found",
+                                     "provider_message_shape_error", "provider_not_connected",
+                                     "provider_http_error", "provider_message_unavailable",
+                                     "transient_failure", "invalid_media_response",
                                      "invalid_media_size", "invalid_audio", "invalid_document",
                                      "interview_inactive"}:
                     error_code = "provider_unavailable"
@@ -216,17 +287,30 @@ def download_incoming_media(media_id, *, media_client):
     claimed = _claim_download(media_id)
     if claimed is None:
         return False
-    media, attempt, provider_id = claimed
+    media, attempt, provider_message = claimed
     try:
-        content = media_client.download_media(provider_id)
+        content = media_client.download_media(provider_message)
         error, transient = "", False
     except Exception as exc:
-        code = getattr(exc, "code", "")
-        error = code if code in {"provider_unavailable", "invalid_media_response", "invalid_media_size"} else "provider_unavailable"
-        transient = error == "provider_unavailable"
+        category = getattr(exc, "category", "")
+        error = category if category in {"provider_unavailable", "provider_message_not_found",
+                                         "provider_message_shape_error", "provider_not_connected",
+                                         "provider_http_error", "invalid_media_response", "invalid_media_size"} else "provider_unavailable"
+        status = getattr(exc, "status", None)
+        transient = (error in {"provider_unavailable", "provider_not_connected"}
+                     or status == 429 or isinstance(status, int) and status >= 500)
         content = None
     _finish_download(media.pk, attempt.pk, content=content, error_code=error, transient=transient)
     return True
+
+
+def expire_provider_media_payloads():
+    """Erase encrypted provider envelopes after a successful download or 24h TTL."""
+    return PilotConversationMedia.objects.filter(
+        provider_payload_expires_at__lte=timezone.now(),
+    ).exclude(encrypted_provider_message="").update(
+        encrypted_provider_message="", provider_payload_expires_at=None,
+    )
 
 
 def download_audio(media_id, *, media_client):

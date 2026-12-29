@@ -183,13 +183,21 @@ class EvolutionClient:
                                  stage="identity_lookup")
         return identity
 
-    def download_media(self, provider_message_id):
-        """Download one inbound Evolution media by opaque provider message ID."""
-        if not valid_message_id(provider_message_id):
+    def download_media(self, provider_message):
+        """Download media using the original Baileys WebMessageInfo object.
+
+        Evolution v2.3.7's DTO requires the full message object. An ID-only
+        stub can only work when Evolution has separately persisted that message.
+        """
+        key = provider_message.get("key") if isinstance(provider_message, dict) else None
+        message = provider_message.get("message") if isinstance(provider_message, dict) else None
+        provider_message_id = key.get("id") if isinstance(key, dict) else None
+        if (not valid_message_id(provider_message_id) or not isinstance(message, dict)
+                or not message or len(provider_message) > 80):
             raise TransportError("invalid_media_reference", category="invalid_media_reference", stage="media_download")
         result = self._request(
             f"/chat/getBase64FromMediaMessage/{self.config.instance}",
-            {"message": {"key": {"id": provider_message_id}}, "convertToMp4": False},
+            {"message": provider_message, "convertToMp4": False},
             timeout=20, stage="media_download", max_response_bytes=15 * 1024 * 1024,
         )
         encoded = result.get("base64") if isinstance(result, dict) else None
@@ -258,6 +266,7 @@ def _provider_error_category(status, body):
     except (UnicodeDecodeError, ValueError, RecursionError):
         payload = None
     candidates = []
+    messages = []
     if isinstance(payload, dict):
         for key in ("code", "errorCode", "statusCode"):
             value = payload.get(key)
@@ -268,9 +277,20 @@ def _provider_error_category(status, body):
             value = error.get("code")
             if isinstance(value, str) and len(value) <= 80:
                 candidates.append(value.casefold())
+        for value in (payload.get("message"), payload.get("response")):
+            if isinstance(value, str):
+                messages.append(value[:1000].casefold())
+            elif isinstance(value, (list, tuple)):
+                messages.extend(str(item)[:1000].casefold() for item in value[:4])
+            elif isinstance(value, dict):
+                messages.extend(str(item)[:1000].casefold() for item in list(value.values())[:4])
     codes = set(candidates)
     if codes & {"invalid_number", "invalid_jid", "number_not_registered"}:
         return "invalid_recipient"
     if codes & {"instance_not_connected", "connection_closed"}:
         return "provider_not_connected"
+    if any("message not found" in item or "not found in database" in item for item in messages):
+        return "provider_message_not_found"
+    if any("cannot read properties" in item for item in messages):
+        return "provider_message_shape_error"
     return "provider_http_error"

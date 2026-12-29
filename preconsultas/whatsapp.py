@@ -277,6 +277,10 @@ def _parse(raw, instance):
     return {"recipient": recipient, "identities": identities, "identity_conflict": identity_conflict,
             "text": text.strip() if text else None,
             "media": media,
+            # Keep only Baileys' message object fields needed by Evolution's
+            # media decoder; never put this envelope in the normalised event.
+            "provider_message": ({"key": data["key"], "message": data["message"],
+                                  "messageTimestamp": timestamp} if media is not None else None),
             "provider_id": provider_id, "occurred": occurred}
 
 
@@ -811,7 +815,7 @@ def receive_webhook(raw, config):
     if created:
         if parsed.get("media") is not None:
             from .conversation_media import queue_incoming_media_download
-            queue_incoming_media_download(known.pk)
+            queue_incoming_media_download(known.pk, provider_message=parsed.get("provider_message"))
         PilotWhatsAppOperationalEvent.objects.create(
             consultation_id=invite.session.consultation_id, kind="inbound_received",
         )

@@ -3388,3 +3388,36 @@ passou nos testes focados de I8B/I8C/I8D (27 testes) e na regressão completa
 `compileall` e `git diff --check`; não houve CI remota. A publicação e o replay
 idempotente das entradas preservadas ainda estão pendentes; nenhuma sessão ou
 mensagem foi alterada manualmente.
+
+#### Causa raiz confirmada e correção I8E (29/12/2026)
+
+O escopo de configuração do `document-worker` era uma causa real: ele não tinha
+credencial/rede Evolution nem o provider e os gates necessários à transcrição e
+interpretação multimodal. Corrigir somente isso não bastava. Uma consulta
+autenticada e sanitizada do endpoint `/chat/getBase64FromMediaMessage` retornou
+HTTP 400, categoria `provider_message_not_found`; uma consulta por `key.id` a
+`/chat/findMessages` retornou zero registros. A configuração da instância tinha
+`DATABASE_SAVE_DATA_NEW_MESSAGE=false`. Portanto, o adapter que enviava somente
+`{"message":{"key":{"id":...}}}` não podia recuperar mídia: a API exige o
+objeto de mensagem Baileys completo e não havia cópia armazenada pelo provedor.
+O primeiro lançamento registrou a falha genericamente como `provider_unavailable`.
+
+A correção local em `fix/i8e-media-worker-evolution-access` envia o
+`WebMessageInfo` original recebido no webhook e o guarda cifrado, fora do evento
+normalizado, com TTL de 24 horas; apaga-o após download. O document-worker recebe
+apenas as variáveis Evolution necessárias e a mesma configuração de provider/gate
+do worker principal, sem receber o segredo de autenticação do webhook. Erros
+HTTP estruturados agora viram categorias sanitizadas. Quando uma mídia de uma
+release antiga não tem o envelope e o provedor não tem a mensagem, uma tentativa
+auditada marca a origem como indisponível, preserva o inbox e libera a barreira
+de ordenação para o texto posterior. Isso não recupera os bytes nem cria
+transcrição; é a limitação histórica da sessão 13.
+
+Uma regressão sintética confirmou que mídia antiga sem envelope não é enviada ao
+provider, fica auditada como indisponível e não bloqueia o texto subsequente,
+que segue pelo fluxo normal de entrevista. A migration aditiva `0036` adiciona
+somente o envelope cifrado e o instante de expiração. Testes locais: 29 focados
+I8B/I8C e 602 totais (26 skips), `check`, `makemigrations --check`, `compileall`
+e `git diff --check` aprovados. Nenhum teste usou o PostgreSQL compartilhado;
+CI PostgreSQL/Redis ainda pendente. Código, migration e recuperação da sessão 13
+continuam pendentes de publicação em homologação.

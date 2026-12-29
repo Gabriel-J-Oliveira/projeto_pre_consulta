@@ -60,6 +60,14 @@ class EvolutionMediaWorkerConfigTests(SimpleTestCase):
         self.assertIn("PRECONSULTA_TRANSCRIPTION_API_KEY:", service)
         self.assertNotIn("PILOT_WA_WEBHOOK_SECRET:", media_anchor)
         self.assertNotIn("PILOT_WA_WEBHOOK_SECRET:", service)
+        for variable in ("PRECONSULTA_AI_SESSION_GATE_ENABLED", "PRECONSULTA_AI_API_KEY",
+                         "PRECONSULTA_AI_DEMO_POLICY_OPERATOR", "PRECONSULTA_AI_DEMO_APPROVED_CONTACTS"):
+            self.assertIn(variable, service)
+        release_override = Path(__file__).resolve().parents[1] / "infra/e2/compose-i8e-media-worker.yaml"
+        override_source = release_override.read_text(encoding="utf-8")
+        for name in ("web", "worker", "document-worker"):
+            self.assertIn(f"  {name}:\n", override_source)
+        self.assertNotIn("  evolution:\n", override_source)
 
 
 class I8BAudioTests(WhatsAppE9Fixture, TestCase):
@@ -393,10 +401,33 @@ class TranscriptionAdapterTests(TestCase):
         from .test_pilot_whatsapp import CONFIG
         client = EvolutionClient(CONFIG)
         client._request = Mock(return_value={"base64": base64.b64encode(opus_ogg()).decode("ascii")})
-        self.assertEqual(client.download_media("PROVIDER-MESSAGE-1"), opus_ogg())
+        provider_message = {"key": {"id": "PROVIDER-MESSAGE-1", "fromMe": False},
+                            "message": {"audioMessage": {"mediaKey": "synthetic-only"}},
+                            "messageTimestamp": 1}
+        self.assertEqual(client.download_media(provider_message), opus_ogg())
         self.assertEqual(client._request.call_args.args[0], f"/chat/getBase64FromMediaMessage/{CONFIG.instance}")
-        self.assertEqual(client._request.call_args.args[1]["message"]["key"]["id"], "PROVIDER-MESSAGE-1")
+        self.assertEqual(client._request.call_args.args[1]["message"], provider_message)
         client._request.return_value = {"base64": "invalid!!!"}
         with self.assertRaises(TransportError) as caught:
-            client.download_media("PROVIDER-MESSAGE-1")
+            client.download_media(provider_message)
         self.assertEqual(caught.exception.code, "invalid_media_response")
+
+    def test_evolution_media_error_is_classified_without_retaining_provider_text(self):
+        from .whatsapp_evolution import _provider_error_category
+
+        self.assertEqual(_provider_error_category(
+            400, b'{"status":400,"error":"Bad Request","response":{"message":["Message not found in database"]}}',
+        ), "provider_message_not_found")
+        self.assertEqual(_provider_error_category(
+            400, b'{"status":400,"error":"Bad Request","response":{"message":["Cannot read properties of undefined"]}}',
+        ), "provider_message_shape_error")
+
+    def test_document_worker_gets_media_ai_gate_config_but_not_webhook_secret(self):
+        from pathlib import Path
+
+        source = Path("compose.e4.yaml").read_text(encoding="utf-8")
+        service = source.split("  document-worker:", 1)[1].split("  evolution:", 1)[0]
+        self.assertIn("PRECONSULTA_AI_SESSION_GATE_ENABLED", service)
+        self.assertIn("PRECONSULTA_AI_API_KEY", service)
+        self.assertIn("PRECONSULTA_AI_DEMO_POLICY_OPERATOR", service)
+        self.assertNotIn("PILOT_WA_WEBHOOK_SECRET", service)

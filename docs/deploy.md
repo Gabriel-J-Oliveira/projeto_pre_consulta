@@ -1699,8 +1699,11 @@ recepção não recebe conteúdo clínico.
 Não há serviço ou volume Docker novo. O worker `pilot.media.drain`, já roteado
 na fila `pilot_documents`, baixa `audioMessage` da Evolution e usa o armazenamento
 privado `PILOT_DOCUMENT_ROOT`. O adapter Evolution usa
-`/chat/getBase64FromMediaMessage/{instance}`; o corpo contém somente a chave do
-evento. A resposta codificada fica limitada a 15 MiB e o arquivo decodificado a
+`/chat/getBase64FromMediaMessage/{instance}` e envia o `WebMessageInfo` original
+do webhook (não apenas a chave da mensagem), cifrado no registro de mídia antes
+da chamada. O envelope cifrado é apagado após download ou por TTL de 24 horas;
+ele não é incluído em `channel.v1`, na interface nem nos logs. A resposta
+codificada fica limitada a 15 MiB e o arquivo decodificado a
 10 MiB. O formato nativo OGG/Opus é validado pela assinatura `OggS` e pelo
 marcador `OpusHead`; bytes de áudio não ficam no PostgreSQL.
 
@@ -1725,21 +1728,30 @@ PRECONSULTA_TRANSCRIPTION_API_KEY=<secret operacional>
 
 A chave pode reutilizar a credencial Groq já configurada para inferência textual,
 sem duplicá-la no Git. Mantenha o arquivo de ambiente com permissões restritas.
-No overlay E4, o `document-worker` também recebe acesso à rede privada `channel`
-e somente `PILOT_WA_INSTANCE`, `PILOT_WA_ENABLED` e `PILOT_WA_API_KEY` para obter
-mídia da Evolution. Ele não recebe o segredo de autenticação do webhook. A
-configuração de mídia valida somente os dados necessários a essa chamada; o
-`web` continua responsável por validar o segredo do webhook.
-A atualização isolada do consumidor usa
-`infra/e2/compose-i8e-media-worker.yaml`, passando `I8E_MEDIA_WORKER_IMAGE` e
-`I8E_MEDIA_BUILD_CONTEXT` ao Compose e executando `up -d --no-deps
-document-worker`; isso não recria o `worker` scheduler, `web` nem a Evolution.
+No overlay E4, o `document-worker` recebe acesso à rede privada `channel`,
+`PILOT_WA_INSTANCE`, `PILOT_WA_ENABLED` e `PILOT_WA_API_KEY` para obter mídia da
+Evolution. Ele não recebe o segredo de autenticação do webhook. Também recebe
+as mesmas configurações de provider e gate da IA do worker principal, sem
+alterar as autorizações por sessão. A configuração de mídia valida somente os
+dados necessários a essa chamada; o `web` continua responsável por validar o
+segredo do webhook.
+A atualização isolada usa `infra/e2/compose-i8e-media-worker.yaml`, passando
+`I8E_MEDIA_WORKER_IMAGE` e `I8E_MEDIA_BUILD_CONTEXT` ao Compose. Se mudar somente
+o consumidor multimodal, atualize `document-worker`; quando mudar o recebimento
+do webhook ou a tarefa scheduler, atualize somente `web`, `worker` e
+`document-worker`. Nunca inclua Evolution, PostgreSQL ou Redis nesse `up`.
 A habilitação também exige gate externo ativo para a sessão; sem ele, o arquivo
 permanece preservado e a tentativa registra `external_data_not_authorized`.
 Falhas transitórias recebem retry limitado; áudio incompreensível e falhas finais
 permanecem registradas sem virar resposta.
 O resultado `transcription.v1` fica privado e ligado à versão original; não entra
 na conversa, memória ou E3 até a I8D.
+
+Se uma mídia de releases antigas não tiver o objeto original cifrado e a
+Evolution não tiver uma cópia persistida, o worker registra
+`provider_message_unavailable`, preserva o inbox/tentativas e libera a barreira
+para mensagens posteriores. Esse resultado não inventa uma transcrição nem
+reenvia a mensagem.
 
 ## 34. I8C — imagens e PDFs pelo WhatsApp
 
