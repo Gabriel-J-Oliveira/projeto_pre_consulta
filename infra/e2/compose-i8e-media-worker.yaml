@@ -1,0 +1,8 @@
+# One-service release override for I8E media-worker fixes.
+# It is included only when deliberately updating document-worker.
+services:
+  document-worker:
+    image: ${I8E_MEDIA_WORKER_IMAGE:?Set the versioned media-worker image tag}
+    build:
+      context: ${I8E_MEDIA_BUILD_CONTEXT:?Set the isolated release directory}
+      dockerfile: infra/e2/Dockerfile

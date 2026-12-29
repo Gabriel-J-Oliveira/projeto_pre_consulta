@@ -1730,6 +1730,10 @@ e somente `PILOT_WA_INSTANCE`, `PILOT_WA_ENABLED` e `PILOT_WA_API_KEY` para obte
 mídia da Evolution. Ele não recebe o segredo de autenticação do webhook. A
 configuração de mídia valida somente os dados necessários a essa chamada; o
 `web` continua responsável por validar o segredo do webhook.
+A atualização isolada do consumidor usa
+`infra/e2/compose-i8e-media-worker.yaml`, passando `I8E_MEDIA_WORKER_IMAGE` e
+`I8E_MEDIA_BUILD_CONTEXT` ao Compose e executando `up -d --no-deps
+document-worker`; isso não recria o `worker` scheduler, `web` nem a Evolution.
 A habilitação também exige gate externo ativo para a sessão; sem ele, o arquivo
 permanece preservado e a tentativa registra `external_data_not_authorized`.
 Falhas transitórias recebem retry limitado; áudio incompreensível e falhas finais

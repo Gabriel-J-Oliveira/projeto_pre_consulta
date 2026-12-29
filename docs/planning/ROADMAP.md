@@ -3382,5 +3382,9 @@ reordenar nem editar a evidência recebida. Nenhuma identidade foi colocada em
 quarentena. A correção em andamento fornece ao `document-worker` somente o
 acesso Evolution necessário para baixar mídia (sem o segredo do webhook), injeta
 as configurações de transcrição já existentes sob seus gates e mantém o worker
-na rede privada `channel`. Regressões e publicação ainda pendentes nesta
-anotação; nenhuma sessão ou mensagem foi alterada manualmente.
+na rede privada `channel`. O patch local `fix/i8e-media-worker-evolution-access`
+passou nos testes focados de I8B/I8C/I8D (27 testes) e na regressão completa
+`preconsultas` (597 aprovados, 26 skips), além de `check`, ausência de drift,
+`compileall` e `git diff --check`; não houve CI remota. A publicação e o replay
+idempotente das entradas preservadas ainda estão pendentes; nenhuma sessão ou
+mensagem foi alterada manualmente.
