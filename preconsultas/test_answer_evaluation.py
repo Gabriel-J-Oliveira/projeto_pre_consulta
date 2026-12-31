@@ -3,7 +3,7 @@ from django.core.exceptions import PermissionDenied
 from django.test import TestCase
 
 from . import interview
-from .models import InterviewEvent
+from .models import InterviewEvent, InterviewSession
 from .test_interview import DemoActors
 
 
@@ -37,6 +37,56 @@ class AnswerEvaluationTests(DemoActors, TestCase):
         self.evaluate("Confirmo o encerramento.", recap_version=self.current.recap_version)
         self.assertEqual(self.current.state, "completed")
         self.assertEqual(self.snapshot()["answers"][4]["outcome"], "unknown")
+
+    def _reach_p7(self, *, attach_document=False):
+        self.start()
+        for _ in range(6):
+            self.solve()
+        self.operate("present")
+        if attach_document:
+            from .pilot_contracts import fingerprint
+            self.current = interview.add_demo_document(
+                self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+                document_id=907, version=fingerprint({"fictional": "i9-document"}),
+            )
+
+    def test_p7_short_yes_records_intent_and_never_prohibits_whatsapp_files(self):
+        self._reach_p7()
+        result = self.evaluate("Sim")
+        self.assertEqual((result.classification, result.progress.question_id), ("sufficient", "P8"))
+        response = InterviewEvent.objects.get(session_id=self.current.session_id, kind="response", question_id="P7")
+        self.assertEqual(response.data["fields"], {"documents_decision": "intends"})
+        self.operate("present")
+        from .pilot_contracts.roster import PROMPTS
+        self.assertIn("pode enviar um exame ou documento", PROMPTS[7].casefold())
+        self.assertNotIn("não envie arquivos", PROMPTS[7].casefold())
+
+    def test_p7_no_is_distinct_from_unknown_and_a_received_file_can_be_closed(self):
+        self._reach_p7()
+        self.evaluate("Não")
+        response = InterviewEvent.objects.get(session_id=self.current.session_id, kind="response", question_id="P7")
+        self.assertEqual(response.data["fields"]["documents_decision"], "none")
+
+        patient = type(self.case.patient).objects.create(name="Pessoa fictícia I9 com documento")
+        case = type(self.case).objects.create(
+            slug="i9-p7-with-document", clinic=self.clinic, doctor=self.doctor, patient=patient,
+            scheduled_for=self.case.scheduled_for, status=type(self.case).STATUS_NOT_STARTED,
+        )
+        self.current = interview.create_session(case.pk, actor=self.reception_user)
+        self._reach_p7(attach_document=True)
+        self.assertIn("processado", interview.adaptive_question_prompt(
+            InterviewSession.objects.get(pk=self.current.session_id),
+        ).casefold())
+        self.evaluate("Não")
+        response = InterviewEvent.objects.get(session_id=self.current.session_id, kind="response", question_id="P7")
+        self.assertEqual(response.data["fields"]["documents_decision"], "finished")
+
+    def test_p7_unclear_reply_is_not_misrepresented_as_provider_or_patient_success(self):
+        self._reach_p7()
+        result = self.evaluate("Talvez, ainda estou vendo")
+        self.assertEqual(result.classification, "ambiguous")
+        self.assertIn("pode enviar fotos ou pdfs", result.prompt.casefold())
+        self.assertNotIn("não envie", result.prompt.casefold())
 
     def test_untimely_receipts_and_off_topic_stay_on_current_prompt(self):
         self.start()

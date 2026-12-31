@@ -123,7 +123,7 @@ Nenhuma dessas decisões é evidência de compatibilidade já executada.
 ## 6. Recorte implementado em E3
 
 A sessão persiste uma definição validada e versionada do roteiro desde a criação.
-Novas sessões usam generic-2, com redação mais clara e exemplos; sessões antigas
+Novas sessões usam generic-3, com redação mais clara e exemplos; sessões antigas
 continuam usando o snapshot original generic-1, sem alteração retroativa.
 O serviço cria uma sessão ativa por consulta e exige vínculo explícito para uma
 nova coleta após um estado terminal. O estado operacional da consulta permanece
@@ -180,8 +180,11 @@ explícita.
 O segundo recibo consome o último slot da pergunta. Se a resposta ainda for
 insuficiente, o motor entra em awaiting_decision e oferece desconhecimento,
 recusa ou pausa conforme o bloco. O ensaio confirma os recibos pelo serviço
-`interview.clarify`. Em P7, documentos já associados exigem confirmar o fim do
-envio para avançar. P0 e P9 continuam exigindo confirmação explícita.
+`interview.clarify`. P7 registra uma decisão logística (`none`, `intends` ou
+`finished`); existência, modalidade e estado de processamento dos arquivos vêm
+dos eventos multimodais persistidos. Um “sim” responde à intenção e não bloqueia
+a entrevista até que o paciente envie um arquivo. P0 e P9 continuam exigindo
+confirmação explícita.
 
 ## 9. Entrevista pelo WhatsApp — E9
 
@@ -207,9 +210,11 @@ automaticamente. A confirmação P9 pode ser apenas `CONFIRMO`; o servidor vincu
 ao prompt e à versão corrente apresentados, rejeita respostas anteriores/obsoletas
 e não depende de hash digitado pelo participante. `CORRIGIR P1` a
 `CORRIGIR P8` reabre apenas o bloco indicado e invalida a recapitulação anterior.
-P7 registra apenas a decisão clínica documental; I8C recebe imagens/PDFs como
-artefatos privados com extração independente, sem inserir seu conteúdo na
-entrevista. A influência do conteúdo em memória ou perguntas permanece para I8D.
+P7 registra a decisão logística. I8C recebe imagens/PDFs como artefatos
+privados; I8D inclui transcrições e extração documental na memória semântica
+com proveniência. Mensagens de mídia autenticadas podem chegar em qualquer
+etapa ativa P1–P8 após o consentimento; sua recepção e processamento não são
+inferidos a partir da resposta textual.
 
 Entradas e respostas clínicas permanecem no histórico privado da entrevista,
 com origem WhatsApp e vínculo ao evento recebido. O ator de auditoria desses

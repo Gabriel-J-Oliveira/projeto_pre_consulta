@@ -193,10 +193,11 @@ class PilotContractTests(unittest.TestCase):
 
     def test_generic_roster_order_and_critical_questions(self):
         script = self.sample("interview.v1/define")
-        self.assertEqual(SCRIPT["version"], "generic-2")
+        self.assertEqual(SCRIPT["version"], "generic-3")
         self.assertEqual([question(i)["question_id"] for i in range(10)], list(QUESTIONS))
         self.assertIn("Ex.: começou há três dias", PROMPTS[2])
-        self.assertIn("não envie arquivos", PROMPTS[7])
+        self.assertIn("pode enviar", PROMPTS[7])
+        self.assertIn("em qualquer momento", PROMPTS[7])
         script["data"]["questions"][0]["allow_unknown"] = True
         self.rejected(script)
         script = self.sample("interview.v1/define")

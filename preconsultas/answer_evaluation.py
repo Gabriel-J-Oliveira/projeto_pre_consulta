@@ -85,11 +85,18 @@ def assess(question, text, command, previous, *, has_documents):
     if key == "P5":
         return _medication(text, command, previous, question["prompt"])
     if key == "P7":
-        if has_documents and command in {"terminei de enviar", "terminei de enviar os documentos"}:
+        if command in {"sim", "s"}:
+            return Assessment("sufficient", fields={"documents_decision": "intends"})
+        if command in {"terminei", "terminei de enviar", "terminei de enviar os documentos"}:
             return Assessment("sufficient", fields={"documents_decision": "finished"})
-        if not has_documents and command in {"não vou enviar documentos", "não quero enviar documentos", "não"}:
-            return Assessment("sufficient", fields={"documents_decision": "none"})
-        return Assessment("ambiguous", clarification=question["prompt"])
+        if command == "não" or command in {"não vou enviar documentos", "não quero enviar documentos"}:
+            return Assessment("sufficient", fields={
+                "documents_decision": "finished" if has_documents else "none",
+            })
+        return Assessment("ambiguous", clarification=(
+            "Você pode enviar fotos ou PDFs quando quiser durante a entrevista. "
+            "Se já enviou tudo, diga que terminou; se não pretende enviar, diga isso."
+        ))
     if key == "P6" and (
         re.search(r"\btenho e não tenho\b", command)
         or ALLERGY_NEGATIVE.search(command) and re.search(r"\bmas tenho alergia\b", command)

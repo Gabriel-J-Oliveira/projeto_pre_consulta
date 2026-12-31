@@ -703,7 +703,7 @@ class PilotWhatsAppTests(DemoActors, TestCase):
         old_invite = self.invite()
         new_invite = PilotWhatsAppInvite.objects.get(pk=invite_id)
         self.assertNotEqual(session.pk, self.current.session_id)
-        self.assertEqual(session.script["script"]["version"], "generic-2")
+        self.assertEqual(session.script["script"]["version"], "generic-3")
         self.assertIsNone(session.previous_session_id)
         self.assertEqual((old_invite.active, old_invite.state), (False, "cancelled"))
         self.assertEqual((new_invite.active, new_invite.state), (True, "pending"))

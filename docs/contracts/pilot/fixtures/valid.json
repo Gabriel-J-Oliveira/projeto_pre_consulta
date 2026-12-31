@@ -156,7 +156,7 @@
     "data": {
       "script": {
         "script_id": "generic",
-        "version": "generic-2"
+        "version": "generic-3"
       },
       "scope": "project_demo",
       "questions": [
@@ -286,7 +286,7 @@
         },
         {
           "question_id": "P7",
-          "prompt": "Você pretende enviar algum exame ou documento fictício? Por este canal, responda apenas sim ou não; não envie arquivos.",
+          "prompt": "Se quiser, você pode enviar um exame ou documento por aqui, como foto ou PDF, em qualquer momento da entrevista. Se não pretende enviar, diga isso; quando terminar os envios, avise.",
           "allowed_fields": [
             "documents_decision"
           ],
@@ -294,7 +294,7 @@
             "documents_decision"
           ],
           "completion_criteria": [
-            "Registrar decisão de envio e término explícito; manifesto de arquivos é conferido pelo backend."
+            "Registrar a intenção ou a decisão de não enviar; término é explícito. Arquivos recebidos e processamento são acompanhados pelo sistema, sem depender da resposta textual."
           ],
           "clarification_limit": 2,
           "allow_unknown": true,
@@ -347,7 +347,7 @@
     "data": {
       "script": {
         "script_id": "generic",
-        "version": "generic-2"
+        "version": "generic-3"
       },
       "state": "in_progress",
       "resume_state": null,
@@ -373,7 +373,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "070b067e4e8d3819b4cfc3544d9d5c74ea373eb271c41cd7b587045d1f20ddcc",
+      "context_id": "65669914edc88b1879598d0d39f37a2cc2e3527a17796e76f27e9f7697000319",
       "participation": {
         "evidence_id": 10,
         "version": "demo-1",
@@ -382,7 +382,7 @@
       },
       "script": {
         "script_id": "generic",
-        "version": "generic-2"
+        "version": "generic-3"
       },
       "question": {
         "question_id": "P5",
@@ -429,7 +429,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "070b067e4e8d3819b4cfc3544d9d5c74ea373eb271c41cd7b587045d1f20ddcc",
+      "context_id": "65669914edc88b1879598d0d39f37a2cc2e3527a17796e76f27e9f7697000319",
       "result": {
         "classification": "sufficient",
         "intent": "answer",
@@ -465,7 +465,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "36ca199e3f717f3b5b0265b5fe87e5b91f2f1e892e54c0846eec259e5cd8b0fc",
+      "context_id": "286a676b2663ca875b79fbfb2508bf4665f9ae9592a48c5ae3689bfd9ba87f03",
       "participation": {
         "evidence_id": 10,
         "version": "demo-1",
@@ -474,7 +474,7 @@
       },
       "script": {
         "script_id": "generic",
-        "version": "generic-2"
+        "version": "generic-3"
       },
       "question": {
         "question_id": "P5",
@@ -521,7 +521,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "36ca199e3f717f3b5b0265b5fe87e5b91f2f1e892e54c0846eec259e5cd8b0fc",
+      "context_id": "286a676b2663ca875b79fbfb2508bf4665f9ae9592a48c5ae3689bfd9ba87f03",
       "result": {
         "question_id": "P5",
         "question": "Consegue informar o nome do medicamento fictício?",
@@ -541,7 +541,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "728b4a06ffbfa5b974a72d337779b2dbdbccd86fd604b93e75ce1fb2190c4d15",
+      "context_id": "9cd9a9108f78e2b119c74ba37488c80f3e7ec76b8b25ed1bc159344e592db355",
       "participation": {
         "evidence_id": 10,
         "version": "demo-1",
@@ -550,7 +550,7 @@
       },
       "script": {
         "script_id": "generic",
-        "version": "generic-2"
+        "version": "generic-3"
       },
       "question": null,
       "prior_answers": [],
@@ -578,7 +578,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "728b4a06ffbfa5b974a72d337779b2dbdbccd86fd604b93e75ce1fb2190c4d15",
+      "context_id": "9cd9a9108f78e2b119c74ba37488c80f3e7ec76b8b25ed1bc159344e592db355",
       "result": {
         "items": [
           {
@@ -603,7 +603,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "290c588ccd8559ce68afb10bd43271b252b56e86f74c260fee4efa606468fd75",
+      "context_id": "f87e5119f707dfab15e7c7e8e49f13b6539e83a0c72f16fab2797b5fc1bd1d3d",
       "participation": {
         "evidence_id": 10,
         "version": "demo-1",
@@ -612,7 +612,7 @@
       },
       "script": {
         "script_id": "generic",
-        "version": "generic-2"
+        "version": "generic-3"
       },
       "question": null,
       "prior_answers": [],
@@ -640,7 +640,7 @@
     "session_id": 123,
     "expected_revision": 4,
     "data": {
-      "context_id": "290c588ccd8559ce68afb10bd43271b252b56e86f74c260fee4efa606468fd75",
+      "context_id": "f87e5119f707dfab15e7c7e8e49f13b6539e83a0c72f16fab2797b5fc1bd1d3d",
       "result": {
         "items": [
           {
