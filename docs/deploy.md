@@ -1791,3 +1791,10 @@ erro. A regressão deve usar `TransactionTestCase` e percorrer download,
 transcrição controlada e finalização. Se a mídia ficar `queued` sem tentativa
 de transcrição, verifique o erro de claim do worker sem consultar ou registrar
 o conteúdo do áudio.
+
+Em 31/12/2026, o claim foi corrigido com `@transaction.atomic` e publicado na
+imagem `preconsulta-e2-app:i8e-media-27c2443`, atualizando apenas o
+`document-worker`. O áudio preservado da sessão 13 completou
+`download → transcribe.v1 (Groq) → multimodal_evidence → E3`, avançando P2→P3.
+O worker deve usar esse fluxo e a transação local do claim; não executar
+`select_for_update` manualmente em autocommit.

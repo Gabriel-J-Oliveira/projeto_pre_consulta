@@ -3470,3 +3470,16 @@ atômica própria. Corrigido com `@transaction.atomic` e regressão baseada em
 passaram, 26 ignorados; `check` e `makemigrations --check --dry-run` passaram.
 A correção aguarda nova imagem isolada e verificação do processamento dessa
 mídia já preservada.
+
+#### Homologação concluída do claim I8 (31/12/2026)
+
+O commit `27c244358b631842b8e3f1ea07c190919bea9a43` foi empacotado em release
+isolado e somente o `document-worker` foi atualizado para
+`preconsulta-e2-app:i8e-media-27c2443`. Sem nova migration, Evolution ou outros
+containers. A mídia preservada foi transcrita pelo adapter Groq
+`whisper-large-v3-turbo` (`transcription.v1`, estado `applied`), ligada a uma
+fonte `multimodal_evidence` e processada pelo E3; a entrevista avançou P2→P3.
+A pergunta P3 está `accepted` pelo provider; entrega/leitura não foi confirmada.
+Web/worker/document-worker/Redis/PostgreSQL permanecem saudáveis e a Evolution
+está `open`. Teste local completo: 603 aprovados, 26 ignorados; não houve CI
+PostgreSQL/Redis. Não houve push nem merge; main permaneceu intacta.
