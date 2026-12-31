@@ -454,6 +454,7 @@ def build_transcription_request(media, *, consent_event_id):
     )
 
 
+@transaction.atomic
 def _claim(media_id, *, transcriber):
     candidate = PilotConversationMedia.objects.select_related("incoming__invite__session").filter(
         pk=media_id, state="queued", available_at__lte=timezone.now(),

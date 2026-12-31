@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.utils import timezone
 
 from . import conversation_media, whatsapp
@@ -344,6 +344,49 @@ class ControlledTranscriber:
             "status": "succeeded", "transcript": "Relato fictício enviado por áudio.",
             "segments": [{"index": 0, "text": "Relato fictício enviado por áudio."}], "error_code": None,
         }
+
+
+class I8BAudioTransactionTests(WhatsAppE9Fixture, TransactionTestCase):
+    """Exercise media claiming in autocommit mode, as the PostgreSQL worker does."""
+
+    def test_queued_audio_can_be_claimed_and_transcribed_outside_testcase_transaction(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"PILOT_DOCUMENT_ROOT": str(folder)}))
+        self.boot_invitation()
+        self.answer("CONFIRMO", "IN-I8B-TRANSACTION-CONSENT")
+        self.fake.download_media = Mock(return_value=opus_ogg())
+
+        payload = {
+            "event": "messages.upsert", "instance": self.fake.config.instance,
+            "data": {
+                "key": {"id": "IN-I8B-TRANSACTION-AUDIO", "fromMe": False,
+                        "remoteJid": f"{self.invite.recipient}@s.whatsapp.net"},
+                "message": {"audioMessage": {"mimetype": "audio/ogg; codecs=opus",
+                                               "fileLength": len(opus_ogg()), "seconds": 4, "ptt": True}},
+                "messageTimestamp": int(timezone.now().timestamp()),
+            },
+        }
+        response = self.post(payload)
+        self.assertEqual(response.status_code, 202)
+        incoming = PilotWhatsAppIncoming.objects.get(
+            normalized__data__provider_message_id="IN-I8B-TRANSACTION-AUDIO",
+        )
+        media = PilotConversationMedia.objects.get(incoming=incoming)
+        self.assertTrue(conversation_media.drain_media(
+            media_client=self.fake, transcriber=ControlledTranscriber(),
+        ))
+        self.assertEqual(PilotConversationMedia.objects.get(pk=media.pk).state, "queued")
+
+        # TransactionTestCase intentionally leaves the DB connection in
+        # autocommit; PostgreSQL rejects select_for_update without _claim's
+        # own atomic boundary.
+        self.assertTrue(conversation_media.drain_media(
+            media_client=self.fake, transcriber=ControlledTranscriber(),
+        ))
+        media.refresh_from_db()
+        incoming.refresh_from_db()
+        self.assertEqual((media.state, incoming.state), ("succeeded", "media_processed"))
+        self.assertEqual(media.attempts.filter(capability="transcribe", state="applied").count(), 1)
 
 
 class TranscriptionAdapterTests(TestCase):

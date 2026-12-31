@@ -3456,3 +3456,17 @@ estão `provider_message_unavailable`; as duas entradas textuais estão
 `applied`. A configuração/documentação/regressão adicional foi consolidada no
 commit local `e14944b`; a imagem em execução mantém o código
 `6ba84fb58be9b5c93ca52b835cf4e1c9369577c4`. Não houve push nem merge.
+
+#### Regressão de processamento de áudio corrigida (31/12/2026)
+
+A próxima mensagem de áudio, recebida em 29/12 às 20:58:55 BRT, foi autenticada
+e baixada (10.937 bytes), ficando `queued`; não havia tentativa de transcrição.
+Reproduzir o claim no container documental apresentou
+`TransactionManagementError: select_for_update cannot be used outside of a
+transaction`. O log do worker repete a mesma falha no ciclo de polling após o
+download. A causa era `_claim()` usar `select_for_update` sem uma fronteira
+atômica própria. Corrigido com `@transaction.atomic` e regressão baseada em
+`TransactionTestCase`, em autocommit como o worker real. Testes locais: 603
+passaram, 26 ignorados; `check` e `makemigrations --check --dry-run` passaram.
+A correção aguarda nova imagem isolada e verificação do processamento dessa
+mídia já preservada.

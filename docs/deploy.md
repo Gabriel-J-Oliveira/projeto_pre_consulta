@@ -1781,3 +1781,13 @@ O worker `document-worker`, na fila já existente `pilot_documents`, executa `do
 A preparação OpenAI multimodal está no adapter `OpenAIResponsesProvider`: uma futura chamada `ai.v1` pode resolver fontes de imagem/PDF apenas para a consulta correspondente e enviá-las como `input_image`/`input_file`. I8C ainda não integra extração/transcrição à memória ou E3 (I8D), não realiza chamadas externas e não liga feature flags. Sem segredo, banco ou migration nova.
 
 Verificações do código: `manage.py check`, `makemigrations --check --dry-run`, testes focalizados de I8B/I8C/E7/contratos/gateway, e `preconsultas` completa. Não declarar homologação até confirmar rede/SSH e publicar uma imagem isolada após CI aprovada.
+
+#### PostgreSQL worker claim para mídia I8 (31/12/2026)
+
+`PilotConversationMedia` deve ser reivindicada em uma transação explícita antes
+de usar `select_for_update`. O worker Celery roda em autocommit, ao contrário de
+`django.test.TestCase`, que envolve cada teste em transação e pode ocultar esse
+erro. A regressão deve usar `TransactionTestCase` e percorrer download,
+transcrição controlada e finalização. Se a mídia ficar `queued` sem tentativa
+de transcrição, verifique o erro de claim do worker sem consultar ou registrar
+o conteúdo do áudio.
