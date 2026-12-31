@@ -46,7 +46,7 @@ CASES = (
 
 
 class Command(BaseCommand):
-    help = "Executa 30 casos sintéticos de decisão documental pela inferência configurada."
+    help = "Executa 32 casos sintéticos de decisão documental pela inferência configurada."
 
     def handle(self, *args, **options):
         provider = _configured_provider()
