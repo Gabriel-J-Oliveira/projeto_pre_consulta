@@ -599,8 +599,6 @@ def _prompt_text(session, *, override=None):
     prompt = interview.adaptive_question_prompt(session) or PROMPTS[index]
     if index == 9:
         return interview._patient_recap_text(session)
-    if index == 7:
-        prompt += " Nesta etapa não envie arquivos pelo WhatsApp; informe apenas sua decisão."
     return prompt
 
 
@@ -1332,7 +1330,9 @@ def _semantic_reply_candidate(reply_id):
             question, text, previous_fields=previous_fields, previous_prompts=prompt_history,
             previous_answers=previous_answers,
             field_catalog=catalog | {key: question["question_id"] for key in question["allowed_fields"]},
-            memory=memory, sources=native_sources, consultation_id=session.consultation_id,
+            memory=memory, sources=native_sources,
+            document_activity=interview._document_activity(session) if session.current_question == "P7" else None,
+            consultation_id=session.consultation_id,
         )
         if interpretation is None:
             return None

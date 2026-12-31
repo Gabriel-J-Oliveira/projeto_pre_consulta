@@ -631,7 +631,8 @@ def _publication_display(content):
         fields = []
         for key, value in answer.get("structured_fields", {}).items():
             if key == "documents_decision":
-                value = {"none": "Não enviará documentos", "finished": "Encerrou o envio"}.get(value, value)
+                value = {"none": "Não pretende enviar documentos", "intends": "Pretende enviar documentos",
+                         "finished": "Encerrou o envio"}.get(value, value)
             fields.append({"label": field_labels.get(key, "Informação registrada"), "value": value})
         answers.append({
             "label": question_labels.get(answer.get("question_id"), "Resposta do paciente"),

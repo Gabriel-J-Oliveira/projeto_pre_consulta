@@ -58,7 +58,7 @@
 <path d="M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1"></path>
 <path d="M8 15a6 6 0 0 0 12 0v-3"></path>
 <circle cx="20" cy="10" r="2"></circle>
-</svg>Motivo da consulta</b><p>“{% if item.question_id == 'P7' and item.value == 'none' %}Sem envio de documentos{% elif item.question_id == 'P7' and item.value == 'finished' %}Envio concluído{% else %}{{ item.value }}{% endif %}”</p><button class="link origin" data-origin="{{ item.source_at|date:'U.u' }}" aria-label="Ver origem de {{ item.label }}">Ver origem ↗</button><details class="source"><summary>Relato do paciente</summary><p>{{ item.source_text }}</p><small>{{ item.source_label }} · {{ item.source_at|date:"d/m/Y H:i" }}</small></details></section>{% endif %}{% endfor %}
+</svg>Motivo da consulta</b><p>“{% if item.question_id == 'P7' and item.value == 'none' %}Não pretende enviar documentos{% elif item.question_id == 'P7' and item.value == 'intends' %}Pretende enviar documentos{% elif item.question_id == 'P7' and item.value == 'finished' %}Envio concluído{% else %}{{ item.value }}{% endif %}”</p><button class="link origin" data-origin="{{ item.source_at|date:'U.u' }}" aria-label="Ver origem de {{ item.label }}">Ver origem ↗</button><details class="source"><summary>Relato do paciente</summary><p>{{ item.source_text }}</p><small>{{ item.source_label }} · {{ item.source_at|date:"d/m/Y H:i" }}</small></details></section>{% endif %}{% endfor %}
 
               <section class="story report-facts" data-panel="overview">
                 <div class="line"><strong>História relatada</strong><button class="link" data-all-sources>Ver fontes</button></div>
@@ -88,7 +88,7 @@
 <path d="M8 11h.01"></path>
 <path d="M8 16h.01"></path>
 </svg></i>{% endif %}
-                    <div><b>{{ item.label }}</b><p>{% if item.question_id == 'P7' and item.value == 'none' %}Sem envio de documentos{% elif item.question_id == 'P7' and item.value == 'finished' %}Envio concluído{% else %}{{ item.value }}{% endif %}</p>
+                    <div><b>{{ item.label }}</b><p>{% if item.question_id == 'P7' and item.value == 'none' %}Não pretende enviar documentos{% elif item.question_id == 'P7' and item.value == 'intends' %}Pretende enviar documentos{% elif item.question_id == 'P7' and item.value == 'finished' %}Envio concluído{% else %}{{ item.value }}{% endif %}</p>
                       <details class="source"><summary>Ver fonte</summary><p>{{ item.source_text }}</p><small>{{ item.source_label }} · {{ item.source_at|date:"d/m/Y H:i" }}</small></details>
                     </div>
                     <button class="link origin" data-origin="{{ item.source_at|date:'U.u' }}" aria-label="Ver origem de {{ item.label }}">Ver origem ↗</button>

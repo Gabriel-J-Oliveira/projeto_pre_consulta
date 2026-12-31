@@ -12,7 +12,7 @@ from django.db import transaction
 from .answer_evaluation import assess
 from .conversation_text import command as _command
 from . import conversational_ai
-from .models import InterviewEvent, InterviewSession
+from .models import InterviewEvent, InterviewSession, PilotConversationMedia
 from .pilot_contracts import PilotContractError, fingerprint, validate
 from .pilot_contracts.roster import SCRIPT, question
 from .pilot_contracts.specifications import QUESTIONS
@@ -327,10 +327,8 @@ def _answer_regular(session, actor, source_text, outcome, fields, routine_visit,
     else:
         raise InterviewError("Condição de resposta desconhecida.", code="invalid_input")
     if key == "P7":
-        if session.documents:
-            _require(outcome == "answered" and fields.get("documents_decision") == "finished")
-        elif outcome == "answered":
-            _require(fields.get("documents_decision") == "none")
+        if outcome == "answered":
+            _require(fields.get("documents_decision") in {"none", "intends", "finished"})
     details = {
         "source_text": source_text, "fields": fields, "outcome": outcome, "routine_visit": routine_visit,
     }
@@ -448,15 +446,42 @@ def _partial_evidence(session):
     ).order_by("-pk").first()
 
 
+def _has_document_activity(session):
+    """Whether this session has a document manifest or an authenticated file event."""
+    return bool(session.documents) or PilotConversationMedia.objects.filter(
+        incoming__invite__session=session, kind__in=("image", "pdf"),
+    ).exists()
+
+
+def _document_activity(session):
+    states = list(PilotConversationMedia.objects.filter(
+        incoming__invite__session=session, kind__in=("image", "pdf"),
+    ).values_list("state", flat=True))
+    manual = list(session.documents or [])
+    pending = {"download_pending", "downloading", "queued", "processing", "pending"}
+    failed = {"failed", "rejected"}
+    return {
+        "received": len(states) + len(manual),
+        "pending": sum(state in pending for state in states)
+                  + sum(item.get("status") in pending for item in manual if type(item) is dict),
+        "failed": sum(state in failed for state in states)
+                 + sum(item.get("status") in failed for item in manual if type(item) is dict),
+    }
+
+
 def semantic_catalog(session):
-    """Clinical fields from the session's versioned script. P7 is a channel action."""
+    """Allowlisted interview facts, including the patient's P7 document intent."""
     return {key: definition["question_id"] for definition in session.script["questions"]
-            if definition["question_id"] in {"P1", "P2", "P3", "P4", "P5", "P6", "P8"}
+            if definition["question_id"] in {"P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"}
             for key in definition["allowed_fields"]}
 
 
 def _observation_status(value):
     words = _command(value).strip(" .!?,;:")
+    if words == "unknown":
+        return "unknown"
+    if words == "declined":
+        return "declined"
     if re.search(r"\b(?:prefiro não|não quero) (?:responder|informar|dizer)\b", words):
         return "declined"
     if re.search(r"\b(?:não sei|não lembro|não me lembro)\b", words):
@@ -577,6 +602,19 @@ def _patient_recap_text(session):
             value = f"Você informou parcialmente: {text}" if text else "Você informou parcialmente este ponto."
         else:
             value = text or "Você não acrescentou detalhes neste ponto."
+        if question_id == "P7" and hasattr(session, "events"):
+            source_ids = [item.get("source_id") for item in answer.get("references", [])
+                          if type(item) is dict and type(item.get("source_id")) is int]
+            decision = next((event.data.get("fields", {}).get("documents_decision")
+                             for event in session.events.filter(pk__in=source_ids).order_by("-pk")
+                             if event.data.get("fields", {}).get("documents_decision")), None)
+            value = {
+                "none": "Você informou que não pretende enviar documentos.",
+                "intends": "Você pretende enviar documentos.",
+                "finished": "Você informou que terminou de enviar documentos.",
+                "unknown": "Você não sabe ainda se pretende enviar documentos.",
+                "declined": "Você preferiu não responder sobre o envio de documentos.",
+            }.get(decision, value)
         if question_id == "P5" and memory.get("medication_use", {}).get("status") == "known":
             optional_labels = {"medication_name": "nome", "dose": "dose", "frequency": "frequência"}
             absent = [label for key, label in optional_labels.items()
@@ -627,8 +665,6 @@ def _resolve_observed_answers(session):
     corrections = dict(session.events.filter(kind="correction_requested").order_by("pk").values_list("question_id", "pk"))
     for definition in session.script["questions"][1:9]:
         question_id = definition["question_id"]
-        if question_id == "P7":
-            continue
         answer = session.answers.get(question_id)
         if answer and answer["outcome"] != "answered":
             continue
@@ -657,6 +693,14 @@ def _resolve_observed_answers(session):
         ).in_bulk()
         fields = {key: item["value"] for key, item in observations.items()}
         text = " / ".join(dict.fromkeys(fields.values()))
+        if question_id == "P7":
+            text = {
+                "none": "Você informou que não pretende enviar documentos.",
+                "intends": "Você pretende enviar documentos.",
+                "finished": "Você informou que terminou de enviar os documentos.",
+                "unknown": "Você não sabe ainda se pretende enviar documentos.",
+                "declined": "Você preferiu não responder sobre o envio de documentos.",
+            }.get(fields.get("documents_decision"), text)
         if len(text) > 2000:
             continue
         origins = {key: item["source_event_id"] for key, item in observations.items()}
@@ -677,6 +721,16 @@ def _correction_boundary(session, question_id):
 def adaptive_question_prompt(session):
     """Ask only about an unmet part of a question the script still requires."""
     question_id = session.current_question
+    if question_id == "P7":
+        activity = _document_activity(session)
+        if activity["failed"]:
+            return "Recebi um arquivo, mas o processamento falhou. Você pode tentar enviá-lo novamente ou seguir sem ele."
+        if activity["pending"]:
+            return ("Recebi seu arquivo e ele ainda está sendo processado. Você pode enviar outros arquivos; "
+                    "quando terminar, diga que terminou.")
+        if activity["received"]:
+            return "Recebi seus arquivos. Você pode enviar outros, ou dizer que terminou de enviar."
+        return None
     if question_id not in {"P2", "P3", "P4", "P5", "P6", "P8"}:
         return None
     memory = semantic_memory(session)
@@ -705,6 +759,10 @@ def adaptive_question_prompt(session):
 def _merge_observation(memory, key, observation):
     prior = memory[key]
     if observation.get("correction") or "value" not in prior:
+        memory[key] = observation
+    elif prior.get("status") in {"unknown", "declined", "uncertain"} and observation.get("status") in {"known", "negated"}:
+        # A later direct answer can resolve an earlier non-answer. Both source
+        # events remain in the audit history; only the current projection moves.
         memory[key] = observation
     elif not conversational_ai.same_normalized_value(prior["value"], observation["value"]):
         # Only treat an explicit literal extension as a supplement. Temporal or
@@ -833,6 +891,7 @@ def interpret_multimodal_source(media_id, *, provider=None):
         question, source_event.data["source_text"], previous_answers=previous_answers,
         field_catalog=semantic_catalog(session) | {key: question["question_id"] for key in question["allowed_fields"]},
         memory=provider_memory, provider=provider, sources=sources,
+        document_activity=_document_activity(session) if question["question_id"] == "P7" else None,
         consultation_id=session.consultation_id,
         current_origin=source_event.data.get("source_kind", "patient_document"),
     )
@@ -940,10 +999,10 @@ def _distinct_clarification(session, definition, result, previous, fields):
             "P4": "O que você lembra sobre alguma condição de saúde, cirurgia ou internação anterior? Se não souber, pode registrar isso.",
             "P5": "Você usa algum medicamento atualmente? Pode responder sim, não, não sabe ou preferir não responder.",
             "P6": "Você tem alguma alergia conhecida? Se não souber ou não tiver, diga qual dessas opções descreve melhor sua resposta.",
-            "P7": "Você pretende enviar um documento fictício ou prefere não enviar? Não envie arquivos por este canal.",
+            "P7": "Você pode enviar fotos ou PDFs quando quiser durante a entrevista. Se já enviou tudo, diga que terminou; se não pretende enviar, diga isso.",
             "P8": "Que outra informação você gostaria de deixar registrada? Se não houver, pode dizer que não deseja acrescentar.",
         }
-        if session.script.get("script", {}).get("version") == "generic-2" and session.current_question in specific:
+        if session.script.get("script", {}).get("version") in {"generic-2", "generic-3"} and session.current_question in specific:
             prompt = specific[session.current_question]
         else:
             labels = {"reason": "o motivo da consulta", "impact": "o impacto na rotina", "history": "o histórico mencionado",
@@ -993,7 +1052,8 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                                    verified_channel_only=semantic_history_since is not None)
     turn_sources = {f"prior_{index + 1}": item["text"] for index, item in enumerate(prior_turns)}
     turn_sources["current"] = source_text
-    result = assess(definition, source_text, command, previous, has_documents=bool(session.documents))
+    result = assess(definition, source_text, command, previous,
+                    has_documents=_has_document_activity(session))
     negative_field = {"P5": "medication_use", "P6": "allergies"}.get(question_id)
     contextual_negative = (not previous and result.intent == "answer"
                            and conversational_ai.contextual_negative(negative_field, source_text))
@@ -1050,6 +1110,7 @@ def evaluate_response(session_id, *, actor, expected_revision, question_id, sour
                     field_evidence = {key: evidence[key]}
                     conversational_ai.validate_anchored_fields(
                         {key: value}, field_evidence, turn_sources, previous_fields=previous,
+                        document_activity=_document_activity(session) if question_id == "P7" else None,
                     )
                     conversational_ai.validate_spontaneous_fields(
                         {key: value}, field_evidence, allowed, source_text,

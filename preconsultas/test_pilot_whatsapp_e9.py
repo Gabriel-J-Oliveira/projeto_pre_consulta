@@ -78,6 +78,22 @@ class WhatsAppE9Fixture(DemoActors):
 
 
 class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
+    def test_patient_document_may_arrive_spontaneously_before_p7(self):
+        self.boot_invitation()
+        self.answer("CONFIRMO", "IN-P0-SPONTANEOUS-DOC")
+        self.assertEqual(InterviewSession.objects.get(pk=self.session_id).current_question, "P1")
+        media = self.event("", "IN-P1-SPONTANEOUS-PDF")
+        media["data"]["message"] = {"documentMessage": {"mimetype": "application/pdf"}}
+        response = self.post(media)
+        self.assertEqual(response.status_code, 202)
+        incoming = PilotWhatsAppIncoming.objects.get(
+            normalized__data__provider_message_id="IN-P1-SPONTANEOUS-PDF",
+        )
+        self.assertEqual(incoming.state, "media_pending")
+        stored = PilotConversationMedia.objects.get(incoming=incoming)
+        self.assertEqual((stored.kind, stored.state), ("pdf", "download_pending"))
+        self.assertEqual(InterviewSession.objects.get(pk=self.session_id).current_question, "P1")
+
     def test_provider_rate_limit_defers_same_authenticated_reply_then_semantic_path_applies(self):
         from django.utils import timezone
 

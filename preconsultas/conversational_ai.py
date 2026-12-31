@@ -28,6 +28,7 @@ _CONTEXT_INSTRUCTIONS = {
     "P3": "Se o impacto na rotina já foi relatado, extraia-o das falas anteriores. Use o trecho literal que contém o impacto tanto em value quanto em quote, sem paráfrase. Não peça novamente a atividade afetada. Se a fala atual corrigir informação anterior, use a declaração atual. Havendo conflito sem correção explícita, classifique contradictory.",
     "P5": "Em medication_use, value e quote devem conter o mesmo trecho literal (nunca booleanos). Exemplo: 'Tomo remédios controlados' → só medication_use, value e quote 'Tomo remédios controlados'. Expressões genéricas como remédios controlados não são nomes. Inclua medication_name só se houver um nome específico, inclusive se informado sozinho como complemento. Negativa curta como 'N tenho.' → só medication_use, value e quote 'N tenho.'. Preserve desconhecimento e recusa. Deixe clarification nulo.",
     "P6": "Uma negativa curta inequívoca à pergunta sobre existência de alergias é suficiente. Copie a resposta inteira, exatamente igual em value e quote. Não converta desconhecimento, recusa ou contradição em negativa.",
+    "P7": "P7 trata da intenção e do encerramento do envio, não proíbe anexos. A pessoa pode enviar foto ou PDF em qualquer etapa autorizada. Normalize a resposta como documents_decision: none (não pretende enviar), intends (pretende enviar ou respondeu sim à oferta), ou finished (declara que terminou os envios). Use somente a evidência literal da fala atual. Um arquivo recebido e seu processamento são estados derivados dos eventos/mídias do sistema; não os invente com base no texto. Não pergunte novamente se a resposta já expressa a intenção. Não confunda a intenção de enviar com arquivo recebido nem com término do envio.",
 }
 
 
@@ -662,16 +663,25 @@ def _fact_tokens(value):
     return tokens
 
 
-def _validate_value_against_evidence(value, anchors, key=None):
+def _validate_value_against_evidence(value, anchors, key=None, *, document_activity=None):
     if key == "documents_decision":
         source = " ".join(anchor["quote"] for anchor in anchors).casefold()
         source = "".join(char for char in unicodedata.normalize("NFKD", source)
                          if not unicodedata.combining(char))
-        if value == "none" and re.search(r"\bnao (?:vou|quero|pretendo) enviar documentos?\b", source):
+        received = (document_activity or {}).get("received", 0)
+        short = _normalize_prompt(source.strip(" .!?;:"))
+        if value not in {"none", "intends", "finished", "unknown", "declined"}:
+            raise ValueError("unsupported_normalized_value")
+        if value in {"unknown", "declined"}:
             return
-        if value == "finished" and re.search(r"\bterminei de enviar (?:os )?documentos?\b", source):
-            return
-        raise ValueError("unsupported_normalized_value")
+        if short in {"sim", "s"} and value != "intends":
+            raise ValueError("document_intent_mismatch")
+        if short == "nao" and value != ("finished" if received else "none"):
+            raise ValueError("document_intent_mismatch")
+        # For other natural language, the model may normalize spelling and
+        # intent; Python constrains the enum and the exact source anchor.
+        # Lexical rules here must not turn a clear misspelling into confusion.
+        return
     value_tokens = _fact_tokens(value)
     evidence_tokens = [token for anchor in anchors for token in _fact_tokens(anchor["quote"])]
     # Treat normalization as a conservative cleanup, not free paraphrase: every
@@ -700,7 +710,7 @@ def contextual_negative(key, answer):
     return bool(re.fullmatch(rf"(?:(?:nao|n)(?: (?:{verbs}))?|nenhum(?:a)?|nao tem)", words))
 
 
-def validate_anchored_fields(fields, evidence, turn_sources, *, previous_fields=None):
+def validate_anchored_fields(fields, evidence, turn_sources, *, previous_fields=None, document_activity=None):
     """Revalidate an internal proposal against source turns under E3's lock."""
     if type(fields) is not dict or type(evidence) is not dict or set(fields) != set(evidence):
         raise ValueError("invalid_evidence_shape")
@@ -726,7 +736,7 @@ def validate_anchored_fields(fields, evidence, turn_sources, *, previous_fields=
             canonical = {"medication_use": "Não uso medicamentos", "allergies": "Não tenho alergias conhecidas"}[key]
             if value in {canonical, current.strip()}:
                 continue
-        _validate_value_against_evidence(value, anchors, key)
+        _validate_value_against_evidence(value, anchors, key, document_activity=document_activity)
     return True
 
 
@@ -736,15 +746,24 @@ def validate_spontaneous_fields(fields, evidence, current_fields, answer, *, sou
     for key in fields.keys() - set(current_fields):
         value = fields[key]
         anchors = evidence[key]
-        current_anchor = (anchors == [{"turn": "current", "quote": value}]
-                          and value in answer)
+        current_anchor = (
+            len(anchors) == 1 and anchors[0]["turn"] == "current"
+            and anchors[0]["quote"] in answer
+            and (value in answer or key == "documents_decision"
+                 and value in {"none", "intends", "finished", "unknown", "declined"})
+        )
         documented_anchor = (len(anchors) == 1 and anchors[0]["turn"] in source_origins
                              and source_origins[anchors[0]["turn"]] in {
                                  "patient_audio_transcript", "patient_document",
                              })
+        normalized_document_decision = (
+            key == "documents_decision"
+            and value in {"none", "intends", "finished", "unknown", "declined"}
+        )
+        bare_yes_no = _normalize_prompt(value.strip(" .!?;:")) in {"sim", "s", "nao", "n"}
         if (not (current_anchor or documented_anchor)
-                or len(re.findall(r"\w+", value)) < 3 or len(_fact_tokens(value)) < 2
-                or contextual_negative(key, value)):
+                or not normalized_document_decision
+                and (bare_yes_no or contextual_negative(key, value))):
             raise ValueError("invalid_spontaneous_evidence")
 
 
@@ -771,6 +790,7 @@ def _extract_literal_item(item, fields, turn_sources):
 
 def interpret_answer(question: dict, answer: str, *, previous_fields=None, previous_prompts=(),
                      previous_answers=(), provider=None, field_catalog=None, memory=None, sources=None,
+                     document_activity=None,
                      consultation_id=None, current_origin="patient_text"):
     """Return a constrained proposal or raise; callers must use deterministic fallback.
 
@@ -821,6 +841,12 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
             "previous_answers": [{"turn": f"prior_{index + 1}", **item}
                                  for index, item in enumerate(turns)],
             "answer": answer}
+    if question["question_id"] == "P7" and document_activity is not None:
+        if (type(document_activity) is not dict
+                or set(document_activity) != {"received", "pending", "failed"}
+                or any(type(value) is not int or value < 0 for value in document_activity.values())):
+            raise InterpretationError("invalid_context")
+        user["document_activity"] = dict(document_activity)
     if sources and getattr(provider, "supports_multimodal", False):
         if type(sources) is not list or len(sources) > 6:
             raise InterpretationError("invalid_context")
@@ -879,7 +905,10 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
                         value = anchors[0]["quote"]
                     proposed = {key: value}
                     evidence = {key: anchors}
-                    validate_anchored_fields(proposed, evidence, turn_sources, previous_fields=previous_fields)
+                    validate_anchored_fields(
+                        proposed, evidence, turn_sources, previous_fields=previous_fields,
+                        document_activity=document_activity if question["question_id"] == "P7" else None,
+                    )
                     validate_spontaneous_fields(proposed, evidence, current_fields, answer,
                                                 source_origins=source_origins)
             except (TypeError, ValueError):
@@ -904,7 +933,10 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
                     and contextual_negative(key, extracted[key])
                     and evidence_by_field[key] == [{"turn": "current", "quote": answer.strip()}]):
                 extracted[key] = answer.strip()
-        validate_anchored_fields(extracted, evidence_by_field, turn_sources, previous_fields=previous_fields)
+        validate_anchored_fields(
+            extracted, evidence_by_field, turn_sources, previous_fields=previous_fields,
+            document_activity=document_activity if question["question_id"] == "P7" else None,
+        )
         if field_catalog is not None:
             validate_spontaneous_fields(extracted, evidence_by_field, current_fields, answer,
                                         source_origins=source_origins)
@@ -959,6 +991,7 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
     except (TypeError, ValueError, RecursionError) as error:
         safe_code = str(error)
         if safe_code in {"unanchored_evidence", "unsupported_normalized_value", "negation_not_preserved",
+                         "document_intent_mismatch",
                          "conflicting_extraction", "invalid_clarification",
                          "unsafe_clarification", "invalid_clarification_target", "invalid_json",
                          "invalid_shape", "invalid_classification",

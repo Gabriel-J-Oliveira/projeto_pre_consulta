@@ -8,7 +8,8 @@ from .conversational_ai import (InterpretationError, OllamaProvider, OpenAICompa
                                 OpenAIResponsesProvider, ProviderCapabilities,
                                 _configured_provider,
                                 _http_failure_code, _validate_value_against_evidence,
-                                _schema, interpret_answer, interpret_recap_correction)
+                                _schema, interpret_answer, interpret_recap_correction,
+                                validate_spontaneous_fields)
 from .pilot_contracts.roster import question
 
 
@@ -273,6 +274,75 @@ class ConversationalAIContractTests(TestCase):
                 })
                 self.assertEqual(interpret_answer(question(5), answer, provider=provider).fields,
                                  {"medication_use": answer})
+
+    def test_p7_interprets_intent_without_confusing_receipt_or_closure(self):
+        cases = (
+            ("Sim", "intends", 1),
+            ("Pretendo enviar um anexo", "intends"),
+            ("Pretendo mandá um anexu", "intends"),
+            ("Não", "none", 0),
+            ("Não", "finished", 1),
+            ("Terminei de enviar", "finished"),
+            ("Não sei ainda", "unknown"),
+            ("Prefiro não responder", "declined"),
+        )
+        for case in cases:
+            answer, value = case[:2]
+            received = case[2] if len(case) == 3 else 0
+            with self.subTest(answer=answer):
+                provider = FakeProvider({
+                    "classification": "sufficient", "extracted": [{
+                        "key": "documents_decision", "value": value,
+                        "evidence": [{"turn": "current", "quote": answer}],
+                    }], "clarification": None, "clarification_field": None,
+                })
+                result = interpret_answer(
+                    question(7), answer, field_catalog={"documents_decision": "P7"},
+                    memory={}, document_activity={"received": received, "pending": int(bool(received)), "failed": 0},
+                    provider=provider,
+                )
+                self.assertEqual(result.fields, {"documents_decision": value})
+                self.assertEqual(result.evidence["documents_decision"][0]["quote"], answer)
+                self.assertIn("P7", provider.calls[0][1]["field_catalog"]["documents_decision"])
+                self.assertIn("não proíbe anexos", provider.calls[0][0])
+                self.assertEqual(provider.calls[0][1]["document_activity"],
+                                 {"received": received, "pending": int(bool(received)), "failed": 0})
+
+    def test_p7_decision_requires_evidence_and_does_not_promote_ambivalence(self):
+        provider = FakeProvider({
+            "classification": "ambiguous", "extracted": [],
+            "clarification": "Você já decidiu se pretende enviar arquivos?",
+            "clarification_field": "documents_decision",
+        })
+        result = interpret_answer(question(7), "Ainda estou vendo.",
+                                  field_catalog={"documents_decision": "P7"}, provider=provider)
+        self.assertEqual(result.classification, "ambiguous")
+        self.assertIsNone(result.fields.get("documents_decision"))
+
+    def test_p7_short_answers_follow_the_prompt_context_of_received_files(self):
+        for received, proposed, expected_error in ((0, "finished", True), (1, "none", True)):
+            provider = FakeProvider({
+                "classification": "sufficient", "extracted": [{
+                    "key": "documents_decision", "value": proposed,
+                    "evidence": [{"turn": "current", "quote": "Não"}],
+                }], "clarification": None, "clarification_field": None,
+            })
+            with self.subTest(received=received, proposed=proposed):
+                result = interpret_answer(
+                    question(7), "Não", field_catalog={"documents_decision": "P7"},
+                    document_activity={"received": received, "pending": 0, "failed": 0},
+                    provider=provider,
+                )
+                self.assertTrue(expected_error)
+                self.assertEqual(result.classification, "ambiguous")
+                self.assertEqual(result.fields, {})
+
+    def test_spontaneous_short_fact_keeps_exact_temporal_qualifier(self):
+        self.assertIsNone(validate_spontaneous_fields(
+            {"onset": "desde ontem"},
+            {"onset": [{"turn": "current", "quote": "desde ontem"}]},
+            {"reason"}, "Consulta de rotina; desde ontem.",
+        ))
 
     def test_unknown_and_contradiction_cannot_be_reduced_to_a_short_negative(self):
         for answer in ("Não sei.", "Não quero responder.", "Não, mas tomo Alfa."):
