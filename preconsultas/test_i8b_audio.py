@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase, TransactionTestCase
 from django.utils import timezone
 
 from . import conversation_media, whatsapp
@@ -18,12 +18,68 @@ from .conversation_media import MediaProcessingError
 from .models import Consultation, InterviewSession, Patient, PilotConversationMedia, PilotWhatsAppIncoming
 from .test_pilot_whatsapp_e9 import WhatsAppE9Fixture
 from .conversational_ai import Interpretation
-from .whatsapp_evolution import EvolutionClient, TransportError
+from .whatsapp_evolution import EvolutionClient, EvolutionConfig, TransportError
 
 
 def opus_ogg():
     # Minimal deterministic container signature used only to exercise sniffing.
     return b"OggS" + b"\x00" * 20 + b"OpusHead" + b"\x00" * 64
+
+
+class EvolutionMediaWorkerConfigTests(SimpleTestCase):
+    def test_media_config_needs_api_access_but_not_webhook_secret(self):
+        with patch.dict(os.environ, {
+            "PILOT_WA_ENABLED": "1",
+            "PILOT_WA_INSTANCE": "preconsulta-piloto-e4",
+            "PILOT_WA_API_KEY": "a" * 64,
+        }, clear=True):
+            config = EvolutionConfig.load_for_media()
+        self.assertEqual(config.instance, "preconsulta-piloto-e4")
+        self.assertEqual(config.api_key, "a" * 64)
+        self.assertEqual(config.webhook_secret, "")
+
+    def test_media_worker_uses_the_scoped_evolution_config(self):
+        config = EvolutionConfig("preconsulta-piloto-e4", "a" * 64, "")
+        with patch.dict(os.environ, {"CELERY_BROKER_URL": "memory://"}, clear=False):
+            from infra.e2 import worker
+
+            with (patch("preconsultas.whatsapp_evolution.EvolutionConfig.load_for_media", return_value=config),
+                  patch("preconsultas.whatsapp_evolution.EvolutionClient") as client_type,
+                  patch("preconsultas.audio_transcription.configured_transcriber", return_value=None),
+                  patch("preconsultas.conversation_media.drain_media") as drain):
+                worker.drain_conversation_media()
+        drain.assert_called_once_with(media_client=client_type.return_value, transcriber=None)
+
+    def test_e4_compose_gives_document_worker_scoped_channel_and_transcription_config(self):
+        compose = Path(__file__).resolve().parents[1] / "compose.e4.yaml"
+        source = compose.read_text(encoding="utf-8")
+        media_anchor = source.split("x-wa-media:", 1)[1].split("services:", 1)[0]
+        service = source.split("  document-worker:", 1)[1].split("  evolution:", 1)[0]
+        self.assertIn("networks: [app, channel]", service)
+        self.assertIn("PILOT_WA_API_KEY:", media_anchor)
+        self.assertIn("PRECONSULTA_TRANSCRIPTION_API_KEY:", service)
+        self.assertNotIn("PILOT_WA_WEBHOOK_SECRET:", media_anchor)
+        self.assertNotIn("PILOT_WA_WEBHOOK_SECRET:", service)
+        for variable in ("PRECONSULTA_AI_SESSION_GATE_ENABLED", "PRECONSULTA_AI_API_KEY"):
+            self.assertIn(variable, service)
+        self.assertIn('PRECONSULTA_CONVERSATIONAL_AI_ENABLED: "true"', service)
+        self.assertIn("PRECONSULTA_CONVERSATIONAL_AI_PROVIDER: openai_compatible", service)
+        self.assertIn('PRECONSULTA_AI_ALLOW_EXTERNAL_DATA: "true"', service)
+        self.assertIn('PRECONSULTA_AI_SESSION_GATE_ENABLED: "true"', service)
+        self.assertIn("PRECONSULTA_DEPLOYMENT_ENV: homologation", service)
+        self.assertIn("PRECONSULTA_AI_BASE_URL: https://api.groq.com/openai/v1", service)
+        self.assertIn("PRECONSULTA_AI_MODEL: qwen/qwen3.8-27b", service)
+        self.assertNotIn("PRECONSULTA_DEPLOYMENT_ENV: ${", service)
+        self.assertNotIn("PRECONSULTA_AI_MODEL: ${", service)
+        # Contact/policy values remain sourced from the permission-restricted
+        # compose-i66-private overlay, never from this versioned file.
+        self.assertNotIn("PRECONSULTA_AI_DEMO_POLICY_OPERATOR:", service)
+        self.assertNotIn("PRECONSULTA_AI_DEMO_APPROVED_CONTACTS:", service)
+        release_override = Path(__file__).resolve().parents[1] / "infra/e2/compose-i8e-media-worker.yaml"
+        override_source = release_override.read_text(encoding="utf-8")
+        for name in ("web", "worker", "document-worker"):
+            self.assertIn(f"  {name}:\n", override_source)
+        self.assertNotIn("  evolution:\n", override_source)
 
 
 class I8BAudioTests(WhatsAppE9Fixture, TestCase):
@@ -290,6 +346,49 @@ class ControlledTranscriber:
         }
 
 
+class I8BAudioTransactionTests(WhatsAppE9Fixture, TransactionTestCase):
+    """Exercise media claiming in autocommit mode, as the PostgreSQL worker does."""
+
+    def test_queued_audio_can_be_claimed_and_transcribed_outside_testcase_transaction(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"PILOT_DOCUMENT_ROOT": str(folder)}))
+        self.boot_invitation()
+        self.answer("CONFIRMO", "IN-I8B-TRANSACTION-CONSENT")
+        self.fake.download_media = Mock(return_value=opus_ogg())
+
+        payload = {
+            "event": "messages.upsert", "instance": self.fake.config.instance,
+            "data": {
+                "key": {"id": "IN-I8B-TRANSACTION-AUDIO", "fromMe": False,
+                        "remoteJid": f"{self.invite.recipient}@s.whatsapp.net"},
+                "message": {"audioMessage": {"mimetype": "audio/ogg; codecs=opus",
+                                               "fileLength": len(opus_ogg()), "seconds": 4, "ptt": True}},
+                "messageTimestamp": int(timezone.now().timestamp()),
+            },
+        }
+        response = self.post(payload)
+        self.assertEqual(response.status_code, 202)
+        incoming = PilotWhatsAppIncoming.objects.get(
+            normalized__data__provider_message_id="IN-I8B-TRANSACTION-AUDIO",
+        )
+        media = PilotConversationMedia.objects.get(incoming=incoming)
+        self.assertTrue(conversation_media.drain_media(
+            media_client=self.fake, transcriber=ControlledTranscriber(),
+        ))
+        self.assertEqual(PilotConversationMedia.objects.get(pk=media.pk).state, "queued")
+
+        # TransactionTestCase intentionally leaves the DB connection in
+        # autocommit; PostgreSQL rejects select_for_update without _claim's
+        # own atomic boundary.
+        self.assertTrue(conversation_media.drain_media(
+            media_client=self.fake, transcriber=ControlledTranscriber(),
+        ))
+        media.refresh_from_db()
+        incoming.refresh_from_db()
+        self.assertEqual((media.state, incoming.state), ("succeeded", "media_processed"))
+        self.assertEqual(media.attempts.filter(capability="transcribe", state="applied").count(), 1)
+
+
 class TranscriptionAdapterTests(TestCase):
     def test_openai_compatible_adapter_sends_multipart_and_validates_transcription_v1(self):
         from .transcription_contract import make_request
@@ -357,10 +456,35 @@ class TranscriptionAdapterTests(TestCase):
         from .test_pilot_whatsapp import CONFIG
         client = EvolutionClient(CONFIG)
         client._request = Mock(return_value={"base64": base64.b64encode(opus_ogg()).decode("ascii")})
-        self.assertEqual(client.download_media("PROVIDER-MESSAGE-1"), opus_ogg())
+        provider_message = {"key": {"id": "PROVIDER-MESSAGE-1", "fromMe": False},
+                            "message": {"audioMessage": {"mediaKey": "synthetic-only"}},
+                            "messageTimestamp": 1}
+        self.assertEqual(client.download_media(provider_message), opus_ogg())
         self.assertEqual(client._request.call_args.args[0], f"/chat/getBase64FromMediaMessage/{CONFIG.instance}")
-        self.assertEqual(client._request.call_args.args[1]["message"]["key"]["id"], "PROVIDER-MESSAGE-1")
+        self.assertEqual(client._request.call_args.args[1]["message"], provider_message)
         client._request.return_value = {"base64": "invalid!!!"}
         with self.assertRaises(TransportError) as caught:
-            client.download_media("PROVIDER-MESSAGE-1")
+            client.download_media(provider_message)
         self.assertEqual(caught.exception.code, "invalid_media_response")
+
+    def test_evolution_media_error_is_classified_without_retaining_provider_text(self):
+        from .whatsapp_evolution import _provider_error_category
+
+        self.assertEqual(_provider_error_category(
+            400, b'{"status":400,"error":"Bad Request","response":{"message":["Message not found in database"]}}',
+        ), "provider_message_not_found")
+        self.assertEqual(_provider_error_category(
+            400, b'{"status":400,"error":"Bad Request","response":{"message":["Cannot read properties of undefined"]}}',
+        ), "provider_message_shape_error")
+
+    def test_document_worker_gets_media_ai_gate_config_but_not_webhook_secret(self):
+        from pathlib import Path
+
+        source = Path("compose.e4.yaml").read_text(encoding="utf-8")
+        service = source.split("  document-worker:", 1)[1].split("  evolution:", 1)[0]
+        self.assertIn('PRECONSULTA_AI_SESSION_GATE_ENABLED: "true"', service)
+        self.assertIn("PRECONSULTA_CONVERSATIONAL_AI_PROVIDER: openai_compatible", service)
+        self.assertIn("PRECONSULTA_DEPLOYMENT_ENV: homologation", service)
+        self.assertIn("PRECONSULTA_AI_MODEL: qwen/qwen3.8-27b", service)
+        self.assertNotIn("PRECONSULTA_AI_DEMO_POLICY_OPERATOR:", service)
+        self.assertNotIn("PILOT_WA_WEBHOOK_SECRET", service)

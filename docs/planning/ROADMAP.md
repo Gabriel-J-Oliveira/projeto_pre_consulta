@@ -3353,3 +3353,133 @@ autorização por semelhança de telefone. O túnel SSH local encaminha
 `127.0.0.1:18000` para a porta local da VM; login respondeu HTTP 200. Aurora de
 recepção e painel médico exigem autenticação. Nenhuma mensagem externa foi
 enviada.
+
+### I8E — bloqueio multimodal WhatsApp observado (29/12/2026)
+
+No release efetivamente ativo `/opt/preconsulta/releases/i8e-d0017ae`, imagem
+`preconsulta-e2-app:i8e-d0017ae` (commit funcional `d0017aeb07c0215eccac2f6ebf09290e14feb119`),
+o CONFIRMO da sessão 13 foi aplicado, a sessão permaneceu em P1 e a saída da
+primeira pergunta foi aceita pela Evolution. Depois disso, o inbox preservou duas
+entradas de áudio de 7 segundos em `media_pending`/`download_pending`, seguidas
+por uma entrada textual em `pending`. As mídias tinham zero tentativas e nenhum
+blob privado; não houve erro HTTP da Evolution nem chamada à transcrição Groq.
+
+O `pilot.media.drain` e o `document-worker` estavam saudáveis e executaram a fila
+`pilot_documents`. A configuração do worker principal tinha Evolution e Groq
+disponíveis; o `document-worker`, porém, não recebia configuração Evolution,
+credencial de API, rede privada `channel` nem as variáveis do adapter de
+transcrição. Assim, `EvolutionConfig.load()` retornava `None`, e o dreno ignorava
+itens em `download_pending`. A barreira de ordenação em `whatsapp.apply_reply`
+corretamente reteve o texto posterior enquanto as mídias anteriores continuavam
+`media_pending`; isso preservou a ordem, mas tornou o bloqueio permanente por
+configuração incompleta do consumidor.
+
+A inspeção também encontrou duas entradas de áudio distintas de 7 segundos,
+embora a descrição do teste mencionasse uma. A primeira tinha `occurred_at`
+anterior à saída P1, mas `recorded_at` posterior; essa discrepância do timestamp
+do evento permanece registrada para validar no processamento recuperado, sem
+reordenar nem editar a evidência recebida. Nenhuma identidade foi colocada em
+quarentena. A correção em andamento fornece ao `document-worker` somente o
+acesso Evolution necessário para baixar mídia (sem o segredo do webhook), injeta
+as configurações de transcrição já existentes sob seus gates e mantém o worker
+na rede privada `channel`. O patch local `fix/i8e-media-worker-evolution-access`
+passou nos testes focados de I8B/I8C/I8D (27 testes) e na regressão completa
+`preconsultas` (597 aprovados, 26 skips), além de `check`, ausência de drift,
+`compileall` e `git diff --check`; não houve CI remota. A publicação e o replay
+idempotente das entradas preservadas ainda estão pendentes; nenhuma sessão ou
+mensagem foi alterada manualmente.
+
+#### Causa raiz confirmada e correção I8E (29/12/2026)
+
+O escopo de configuração do `document-worker` era uma causa real: ele não tinha
+credencial/rede Evolution nem o provider e os gates necessários à transcrição e
+interpretação multimodal. Corrigir somente isso não bastava. Uma consulta
+autenticada e sanitizada do endpoint `/chat/getBase64FromMediaMessage` retornou
+HTTP 400, categoria `provider_message_not_found`; uma consulta por `key.id` a
+`/chat/findMessages` retornou zero registros. A configuração da instância tinha
+`DATABASE_SAVE_DATA_NEW_MESSAGE=false`. Portanto, o adapter que enviava somente
+`{"message":{"key":{"id":...}}}` não podia recuperar mídia: a API exige o
+objeto de mensagem Baileys completo e não havia cópia armazenada pelo provedor.
+O primeiro lançamento registrou a falha genericamente como `provider_unavailable`.
+
+A correção local em `fix/i8e-media-worker-evolution-access` envia o
+`WebMessageInfo` original recebido no webhook e o guarda cifrado, fora do evento
+normalizado, com TTL de 24 horas; apaga-o após download. O document-worker recebe
+apenas as variáveis Evolution necessárias e a mesma configuração de provider/gate
+do worker principal, sem receber o segredo de autenticação do webhook. Erros
+HTTP estruturados agora viram categorias sanitizadas. Quando uma mídia de uma
+release antiga não tem o envelope e o provedor não tem a mensagem, uma tentativa
+auditada marca a origem como indisponível, preserva o inbox e libera a barreira
+de ordenação para o texto posterior. Isso não recupera os bytes nem cria
+transcrição; é a limitação histórica da sessão 13.
+
+Uma regressão sintética confirmou que mídia antiga sem envelope não é enviada ao
+provider, fica auditada como indisponível e não bloqueia o texto subsequente,
+que segue pelo fluxo normal de entrevista. A migration aditiva `0036` adiciona
+somente o envelope cifrado e o instante de expiração. Testes locais: 29 focados
+I8B/I8C e 602 totais (26 skips), `check`, `makemigrations --check`, `compileall`
+e `git diff --check` aprovados. Nenhum teste usou o PostgreSQL compartilhado;
+CI PostgreSQL/Redis ainda pendente. Código, migration e recuperação da sessão 13
+continuam pendentes de publicação em homologação.
+
+#### Fechamento operacional da sessão 13 (29/12/2026)
+
+Na release isolada `i8e-media-6ba84fb`, a mensagem textual preservada foi
+processada pela fila principal e a sessão avançou de P1 para P2; as saídas P1
+e P2 foram aceitas pelo provedor. As duas entradas de áudio ficaram sem bytes
+recuperáveis. A tentativa autenticada de download na Evolution respondeu
+`message not found`, e `findMessages` não encontrou registros; como a instância
+não persiste mensagens novas, não é possível reconstruir esses áudios nem
+inventar transcrições. A reconciliação auditada fecha essas barreiras como
+`provider_message_unavailable`, preservando inbox e tentativas, e permite que
+o texto posterior siga na ordem original.
+
+Também foi encontrado um segundo defeito de configuração no `document-worker`:
+ele recebia defaults de provedor local e ambiente `production`, ao contrário
+do worker principal, que opera em homologação com o gate Groq. A configuração
+versionada foi corrigida para usar o provider/modelo e gates não secretos de
+homologação; operador, contatos autorizados e pacientes elegíveis continuam
+copiados somente do overlay privado com permissão `0600`. A correção não amplia
+autorizações por sessão. Migration `0036` e código I8E estão implantados; a
+verificação final do gate no document-worker e o smoke test controlado da
+transcrição dependem de aplicar esse overlay corrigido. Nenhuma mensagem nova
+foi enviada e nenhum áudio histórico foi encaminhado externamente.
+
+**Verificação concluída:** após a correção do overlay, o gate da sessão 13 e a
+configuração do transcriber foram confirmados ativos no document-worker; Celery
+respondeu `pong` e consome `pilot_documents`. Não foi possível executar uma
+transcrição real porque os bytes dos áudios já não existem. Web, worker e
+Evolution permaneceram saudáveis; Evolution segue `open`. O texto preservado
+avançou a sessão para P2 (`in_progress`/`awaiting_answer`). As mensagens P1/P2
+estão `accepted` pelo provider, sem afirmar entrega ou leitura. As duas mídias
+estão `provider_message_unavailable`; as duas entradas textuais estão
+`applied`. A configuração/documentação/regressão adicional foi consolidada no
+commit local `e14944b`; a imagem em execução mantém o código
+`6ba84fb58be9b5c93ca52b835cf4e1c9369577c4`. Não houve push nem merge.
+
+#### Regressão de processamento de áudio corrigida (31/12/2026)
+
+A próxima mensagem de áudio, recebida em 29/12 às 20:58:55 BRT, foi autenticada
+e baixada (10.937 bytes), ficando `queued`; não havia tentativa de transcrição.
+Reproduzir o claim no container documental apresentou
+`TransactionManagementError: select_for_update cannot be used outside of a
+transaction`. O log do worker repete a mesma falha no ciclo de polling após o
+download. A causa era `_claim()` usar `select_for_update` sem uma fronteira
+atômica própria. Corrigido com `@transaction.atomic` e regressão baseada em
+`TransactionTestCase`, em autocommit como o worker real. Testes locais: 603
+passaram, 26 ignorados; `check` e `makemigrations --check --dry-run` passaram.
+A correção aguarda nova imagem isolada e verificação do processamento dessa
+mídia já preservada.
+
+#### Homologação concluída do claim I8 (31/12/2026)
+
+O commit `27c244358b631842b8e3f1ea07c190919bea9a43` foi empacotado em release
+isolado e somente o `document-worker` foi atualizado para
+`preconsulta-e2-app:i8e-media-27c2443`. Sem nova migration, Evolution ou outros
+containers. A mídia preservada foi transcrita pelo adapter Groq
+`whisper-large-v3-turbo` (`transcription.v1`, estado `applied`), ligada a uma
+fonte `multimodal_evidence` e processada pelo E3; a entrevista avançou P2→P3.
+A pergunta P3 está `accepted` pelo provider; entrega/leitura não foi confirmada.
+Web/worker/document-worker/Redis/PostgreSQL permanecem saudáveis e a Evolution
+está `open`. Teste local completo: 603 aprovados, 26 ignorados; não houve CI
+PostgreSQL/Redis. Não houve push nem merge; main permaneceu intacta.

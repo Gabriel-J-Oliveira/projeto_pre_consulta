@@ -1699,8 +1699,11 @@ recepção não recebe conteúdo clínico.
 Não há serviço ou volume Docker novo. O worker `pilot.media.drain`, já roteado
 na fila `pilot_documents`, baixa `audioMessage` da Evolution e usa o armazenamento
 privado `PILOT_DOCUMENT_ROOT`. O adapter Evolution usa
-`/chat/getBase64FromMediaMessage/{instance}`; o corpo contém somente a chave do
-evento. A resposta codificada fica limitada a 15 MiB e o arquivo decodificado a
+`/chat/getBase64FromMediaMessage/{instance}` e envia o `WebMessageInfo` original
+do webhook (não apenas a chave da mensagem), cifrado no registro de mídia antes
+da chamada. O envelope cifrado é apagado após download ou por TTL de 24 horas;
+ele não é incluído em `channel.v1`, na interface nem nos logs. A resposta
+codificada fica limitada a 15 MiB e o arquivo decodificado a
 10 MiB. O formato nativo OGG/Opus é validado pela assinatura `OggS` e pelo
 marcador `OpusHead`; bytes de áudio não ficam no PostgreSQL.
 
@@ -1711,8 +1714,8 @@ aplicar; mantenha a release anterior para rollback de código, preservando o
 schema aditivo e o volume privado.
 
 Transcrição externa fica desligada por padrão. Para homologar explicitamente,
-configure no ambiente privado da release; o Compose injeta essas variáveis
-somente no `worker`:
+configure no ambiente privado da release; o Compose injeta essas variáveis no
+`worker` e no `document-worker`, que executa `pilot.media.drain`:
 
 ```text
 PRECONSULTA_TRANSCRIPTION_ENABLED=true
@@ -1725,12 +1728,49 @@ PRECONSULTA_TRANSCRIPTION_API_KEY=<secret operacional>
 
 A chave pode reutilizar a credencial Groq já configurada para inferência textual,
 sem duplicá-la no Git. Mantenha o arquivo de ambiente com permissões restritas.
+No overlay E4, o `document-worker` recebe acesso à rede privada `channel`,
+`PILOT_WA_INSTANCE`, `PILOT_WA_ENABLED` e `PILOT_WA_API_KEY` para obter mídia da
+Evolution. Ele não recebe o segredo de autenticação do webhook. Também recebe
+as mesmas configurações de provider e gate da IA do worker principal, sem
+alterar as autorizações por sessão. A configuração de mídia valida somente os
+dados necessários a essa chamada; o `web` continua responsável por validar o
+segredo do webhook.
+A atualização isolada usa `infra/e2/compose-i8e-media-worker.yaml`, passando
+`I8E_MEDIA_WORKER_IMAGE` e `I8E_MEDIA_BUILD_CONTEXT` ao Compose. Se mudar somente
+o consumidor multimodal, atualize `document-worker`; quando mudar o recebimento
+do webhook ou a tarefa scheduler, atualize somente `web`, `worker` e
+`document-worker`. Nunca inclua Evolution, PostgreSQL ou Redis nesse `up`.
 A habilitação também exige gate externo ativo para a sessão; sem ele, o arquivo
 permanece preservado e a tentativa registra `external_data_not_authorized`.
 Falhas transitórias recebem retry limitado; áudio incompreensível e falhas finais
 permanecem registradas sem virar resposta.
 O resultado `transcription.v1` fica privado e ligado à versão original; não entra
 na conversa, memória ou E3 até a I8D.
+
+#### Verificação de áudio da sessão 13 e configuração do worker (29/12/2026)
+
+O worker documental precisa receber o `WebMessageInfo` completo, original e
+cifrado por até 24 horas para que a Evolution consiga baixar a mídia pelo
+endpoint autenticado. O envio de apenas `message.key.id` não é suficiente. Se a
+instância não persistiu mensagens e esse envelope não está mais disponível, a
+mídia antiga fica irrecuperável: preserve a entrada e a trilha de tentativas,
+registre `provider_message_unavailable` e libere a barreira de ordenação sem
+criar transcrição.
+
+Em homologação, a configuração não secreta de interpretação do
+`document-worker` deve coincidir com o worker principal (`openai_compatible`,
+base Groq, modelo homologado, `PRECONSULTA_DEPLOYMENT_ENV=homologation`, gates
+externos habilitados). Chave, operador, contatos aprovados e IDs elegíveis não
+devem ser copiados para arquivos versionados ou logs: os valores privados vêm
+do overlay Compose protegido da release. O worker de mídia ainda verifica o
+gate externo por sessão antes de cada chamada. Valide a configuração efetiva
+no container sem imprimir chave, lista de contatos ou identificadores.
+
+Se uma mídia de releases antigas não tiver o objeto original cifrado e a
+Evolution não tiver uma cópia persistida, o worker registra
+`provider_message_unavailable`, preserva o inbox/tentativas e libera a barreira
+para mensagens posteriores. Esse resultado não inventa uma transcrição nem
+reenvia a mensagem.
 
 ## 34. I8C — imagens e PDFs pelo WhatsApp
 
@@ -1741,3 +1781,20 @@ O worker `document-worker`, na fila já existente `pilot_documents`, executa `do
 A preparação OpenAI multimodal está no adapter `OpenAIResponsesProvider`: uma futura chamada `ai.v1` pode resolver fontes de imagem/PDF apenas para a consulta correspondente e enviá-las como `input_image`/`input_file`. I8C ainda não integra extração/transcrição à memória ou E3 (I8D), não realiza chamadas externas e não liga feature flags. Sem segredo, banco ou migration nova.
 
 Verificações do código: `manage.py check`, `makemigrations --check --dry-run`, testes focalizados de I8B/I8C/E7/contratos/gateway, e `preconsultas` completa. Não declarar homologação até confirmar rede/SSH e publicar uma imagem isolada após CI aprovada.
+
+#### PostgreSQL worker claim para mídia I8 (31/12/2026)
+
+`PilotConversationMedia` deve ser reivindicada em uma transação explícita antes
+de usar `select_for_update`. O worker Celery roda em autocommit, ao contrário de
+`django.test.TestCase`, que envolve cada teste em transação e pode ocultar esse
+erro. A regressão deve usar `TransactionTestCase` e percorrer download,
+transcrição controlada e finalização. Se a mídia ficar `queued` sem tentativa
+de transcrição, verifique o erro de claim do worker sem consultar ou registrar
+o conteúdo do áudio.
+
+Em 31/12/2026, o claim foi corrigido com `@transaction.atomic` e publicado na
+imagem `preconsulta-e2-app:i8e-media-27c2443`, atualizando apenas o
+`document-worker`. O áudio preservado da sessão 13 completou
+`download → transcribe.v1 (Groq) → multimodal_evidence → E3`, avançando P2→P3.
+O worker deve usar esse fluxo e a transação local do claim; não executar
+`select_for_update` manualmente em autocommit.

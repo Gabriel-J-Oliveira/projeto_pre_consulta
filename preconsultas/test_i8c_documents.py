@@ -94,6 +94,14 @@ class I8CDocumentIntakeTests(WhatsAppE9Fixture, TestCase):
         media = PilotConversationMedia.objects.get(incoming=incoming)
         self.assertEqual((incoming.state, media.state, media.kind, media.mime_type),
                          ("media_pending", "download_pending", "pdf", "application/pdf"))
+        self.assertTrue(media.encrypted_provider_message)
+        self.assertNotIn("mediaKey", media.encrypted_provider_message)
+        from .whatsapp_identity import decrypt_payload
+        provider_message = decrypt_payload(media.encrypted_provider_message)
+        self.assertEqual(provider_message["key"]["id"], "I8C-PDF-001")
+        self.assertIn("documentMessage", provider_message["message"])
+        self.assertLessEqual(media.provider_payload_expires_at - media.received_at,
+                             timedelta(hours=24, seconds=2))
         channel_content = incoming.normalized["data"]["content"]
         self.assertEqual(channel_content["caption"], "Laudo fictício anexado.")
         self.assertEqual(channel_content["media"]["page_count"], 2)
@@ -110,6 +118,9 @@ class I8CDocumentIntakeTests(WhatsAppE9Fixture, TestCase):
                    {"number": 2, "text": "DOCUMENTO FICTICIO PAGINA 2", "version": "b" * 64}],
         )
         self.assertEqual((media.state, media.incoming.state), ("succeeded", "media_processed"))
+        media.refresh_from_db()
+        self.assertEqual(media.encrypted_provider_message, "")
+        self.assertIsNone(media.provider_payload_expires_at)
         self.assertEqual([page["number"] for page in result["result"]["data"]["pages"]], [1, 2])
         self.assertEqual(result["result"]["data"]["error_code"], None)
         stored = conversation_media.read_media_original(self.session_id, media.pk, actor=self.doctor_user)
@@ -121,6 +132,73 @@ class I8CDocumentIntakeTests(WhatsAppE9Fixture, TestCase):
         self.assertEqual(conversation_media.resolve_ai_media(self.case.pk, source), content)
         with self.assertRaises(conversation_media.MediaInputError):
             conversation_media.resolve_ai_media(self.case.pk + 100_000, source)
+
+    def test_old_media_without_original_provider_message_is_audited_and_releases_later_text(self):
+        _, incoming, _ = self.receive_media("I8C-OLD-ENVELOPE", "audio")
+        media = PilotConversationMedia.objects.get(incoming=incoming)
+        # Simulate the old release, which retained only the provider message ID.
+        PilotConversationMedia.objects.filter(pk=media.pk).update(
+            encrypted_provider_message="", provider_payload_expires_at=None,
+        )
+        text_response = self.post(self.event("Consulta de rotina", "I8C-AFTER-OLD-AUDIO"))
+        self.assertEqual(text_response.status_code, 202)
+        whatsapp.drain(self.fake)
+        later = PilotWhatsAppIncoming.objects.get(
+            normalized__data__provider_message_id="I8C-AFTER-OLD-AUDIO",
+        )
+        self.assertEqual(later.state, "pending")
+
+        self.assertFalse(conversation_media.drain_media(media_client=self.fake))
+        media.refresh_from_db()
+        incoming.refresh_from_db()
+        attempt = media.attempts.get(capability="download")
+        self.assertEqual((media.state, media.failure_code, incoming.state),
+                         ("failed", "provider_message_unavailable", "media_failed"))
+        self.assertEqual(attempt.result["error_code"], "provider_message_unavailable")
+        self.assertFalse(self.fake.download_media.called)
+
+        interpretation = Interpretation(
+            "sufficient", {"reason": "Consulta de rotina"}, None, "controlled", "fixture-v1", 1,
+            {"reason": [{"turn": "current", "quote": "Consulta de rotina"}]},
+        )
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer", return_value=interpretation):
+            whatsapp.drain(self.fake)
+        later.refresh_from_db()
+        session = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual((later.state, session.current_question), ("applied", "P2"))
+
+    def test_expired_encrypted_provider_payload_is_cleared_without_deleting_media_audit(self):
+        _, incoming, _ = self.receive_media("I8C-TTL-ENVELOPE", "audio")
+        media = PilotConversationMedia.objects.get(incoming=incoming)
+        PilotConversationMedia.objects.filter(pk=media.pk).update(
+            provider_payload_expires_at=timezone.now() - timedelta(seconds=1),
+        )
+        self.assertEqual(conversation_media.expire_provider_media_payloads(), 1)
+        media.refresh_from_db()
+        self.assertEqual(media.encrypted_provider_message, "")
+        self.assertEqual(media.incoming_id, incoming.pk)
+
+    def test_reconcile_missing_provider_envelope_is_audited_and_idempotent(self):
+        _, incoming, _ = self.receive_media("I8C-RECONCILE-ENVELOPE", "audio")
+        media = PilotConversationMedia.objects.get(incoming=incoming)
+        PilotConversationMediaAttempt.objects.create(
+            media=media, number=1, capability="download", processor_id="evolution-api-media",
+            processor_version="v2", request={"source_version": media.source_version},
+            result={"status": "failed", "error_code": "provider_unavailable"},
+            lease_until=timezone.now(), state="failed",
+        )
+        PilotConversationMedia.objects.filter(pk=media.pk).update(
+            state="failed", failure_code="provider_unavailable",
+            encrypted_provider_message="", provider_payload_expires_at=None,
+        )
+        PilotWhatsAppIncoming.objects.filter(pk=incoming.pk).update(state="media_failed")
+
+        self.assertEqual(conversation_media.reconcile_missing_provider_messages(self.session_id), 1)
+        self.assertEqual(conversation_media.reconcile_missing_provider_messages(self.session_id), 0)
+        media.refresh_from_db()
+        attempts = list(media.attempts.order_by("number").values_list("result__error_code", flat=True))
+        self.assertEqual((media.failure_code, attempts),
+                         ("provider_message_unavailable", ["provider_unavailable", "provider_message_unavailable"]))
 
     def test_image_and_jpeg_photo_reuse_e7_and_preserve_caption_and_dimensions(self):
         for provider_id, image, mime, caption in (

@@ -1,0 +1,18 @@
+# Isolated I8E media recovery release. It updates only the consumers that
+# changed, without touching Evolution, PostgreSQL or Redis.
+services:
+  web:
+    image: ${I8E_MEDIA_WORKER_IMAGE:?Set the versioned media-worker image tag}
+    build:
+      context: ${I8E_MEDIA_BUILD_CONTEXT:?Set the isolated release directory}
+      dockerfile: infra/e2/Dockerfile
+  worker:
+    image: ${I8E_MEDIA_WORKER_IMAGE:?Set the versioned media-worker image tag}
+    build:
+      context: ${I8E_MEDIA_BUILD_CONTEXT:?Set the isolated release directory}
+      dockerfile: infra/e2/Dockerfile
+  document-worker:
+    image: ${I8E_MEDIA_WORKER_IMAGE:?Set the versioned media-worker image tag}
+    build:
+      context: ${I8E_MEDIA_BUILD_CONTEXT:?Set the isolated release directory}
+      dockerfile: infra/e2/Dockerfile

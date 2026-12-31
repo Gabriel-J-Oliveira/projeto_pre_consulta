@@ -1233,6 +1233,10 @@ class PilotConversationMedia(models.Model):
     size_bytes = models.PositiveBigIntegerField(null=True, blank=True)
     session_revision = models.PositiveBigIntegerField()
     metadata = models.JSONField(default=dict, blank=True)
+    # Evolution needs the original WebMessageInfo to decrypt media. Keep the
+    # provider envelope encrypted only until download succeeds or its short TTL.
+    encrypted_provider_message = models.TextField(blank=True, default="")
+    provider_payload_expires_at = models.DateTimeField(null=True, blank=True)
     state = models.CharField(max_length=16, choices=STATE_CHOICES, default="queued")
     failure_code = models.CharField(max_length=48, blank=True, default="")
     available_at = models.DateTimeField(default=timezone.now)
