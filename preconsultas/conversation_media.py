@@ -1,23 +1,25 @@
 """Durable media intake and processing ports for authenticated E4 inputs.
 
 The channel adapter supplies bytes only after webhook authentication, identity
-resolution and E3 consent. Storage and processors are deliberately separate;
-this module never calls a provider or mutates interview state.
+resolution and E3 consent. Storage and preprocessing are separate; completed
+sources enter the shared semantic gateway and E3 application pipeline.
 """
 from dataclasses import dataclass
 from datetime import timedelta
 from hashlib import sha256
 import re
+import logging
 from typing import Protocol
 from uuid import uuid4
 
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from . import document_extraction, private_media_store, transcription_contract
 from .models import (InterviewEvent, InterviewSession, PilotConversationMedia,
-                     PilotConversationMediaAttempt, PilotWhatsAppIncoming)
+                     PilotConversationMediaAttempt, PilotSemanticWork, PilotWhatsAppIncoming)
 from .pilot_contracts import fingerprint, validate
 from .pilot_contracts.specifications import MAX_FILE_BYTES
 from .whatsapp_identity import decrypt_payload, encrypt_payload
@@ -25,6 +27,7 @@ from .whatsapp_identity import decrypt_payload, encrypt_payload
 BACKOFF_SECONDS = (5, 30)
 LEASE_SECONDS = document_extraction.DEADLINE_SECONDS + 30
 FILENAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,180}\Z")
+logger = logging.getLogger(__name__)
 
 
 class MediaInputError(ValueError):
@@ -667,20 +670,112 @@ def process_media(media_id, *, transcriber=None, semantic_provider=None):
     result, transient = _process(media, attempt, transcriber)
     _finish(media.pk, attempt.pk, result, transient)
     if not transient and result.get("contract_version") in {"transcription.v1", "document.v1"}:
-        try:
-            from .interview import interpret_multimodal_source
-            progress = interpret_multimodal_source(media.pk, provider=semantic_provider)
-            if progress:
-                from . import whatsapp
-                current = PilotConversationMedia.objects.select_related("incoming__invite").get(pk=media.pk)
-                whatsapp._queue_outbound(current.incoming.invite, progress,
-                                         correlation_digest=current.incoming.correlation_digest)
-        except Exception:
-            # Media processing remains durable even when semantic inference is
-            # unavailable. Its transcript/OCR source is still available to the
-            # next ordinary interview turn; do not mark the media as failed.
-            pass
+        _process_media_semantic(media.pk, provider=semantic_provider)
     return True
+
+
+def _process_media_semantic(media_id, *, provider=None):
+    """Interpret completed media through the shared durable semantic queue."""
+    from . import conversational_pipeline
+    from . import ai_session_gate
+
+    media = PilotConversationMedia.objects.select_related("incoming__invite__session").filter(
+        pk=media_id, state="succeeded", metadata__transport="whatsapp_evolution",
+    ).first()
+    if media is None:
+        return False
+    incoming = media.incoming
+    session = incoming.invite.session
+    try:
+        work = conversational_pipeline.ensure_work(incoming.pk, media=media)
+    except ValueError:
+        return False
+    claimed = conversational_pipeline.claim(work.pk)
+    if claimed is None:
+        work.refresh_from_db()
+        return work.state in {"applied", "no_fields", "obsolete", "blocked", "needs_attention"}
+    work, semantic_attempt = claimed
+    if (session.state != "in_progress" or session.current_question not in {f"P{i}" for i in range(1, 9)}
+            or incoming.state != "media_processed" or not incoming.invite.active
+            or incoming.invite.state != "accepted"):
+        conversational_pipeline.finish_attempt(
+            semantic_attempt.pk, state="obsolete", failure_code="session_not_eligible",
+        )
+        return False
+    if ai_session_gate.external_provider_selected():
+        gate = ai_session_gate.active_external_gate_event(session.pk)
+        if (not incoming.external_ai_identity_verified or gate is None or incoming.recorded_at < gate.created_at):
+            conversational_pipeline.finish_attempt(
+                semantic_attempt.pk, state="blocked", failure_code="external_ai_policy_blocked",
+            )
+            return False
+    try:
+        from .interview import interpret_multimodal_source
+        interpreted = interpret_multimodal_source(
+            media.pk, provider=provider, semantic_work_id=work.pk,
+            semantic_attempt_id=semantic_attempt.pk,
+        )
+        if interpreted is False:
+            latest = InterviewSession.objects.filter(pk=session.pk).first()
+            if (latest and latest.state == "in_progress"
+                    and latest.current_question in {f"P{i}" for i in range(1, 9)}
+                    and latest.revision != semantic_attempt.expected_revision):
+                next_work = conversational_pipeline.finish_attempt(
+                    semantic_attempt.pk, state="retrying", failure_code="obsolete_revision",
+                    retry_after=2,
+                )
+                PilotSemanticWork.objects.filter(pk=next_work.pk).update(expected_revision=latest.revision)
+            else:
+                conversational_pipeline.finish_attempt(
+                    semantic_attempt.pk, state="no_fields", failure_code="no_relevant_fields",
+                )
+            return False
+        work.refresh_from_db()
+        if work.state == "processing":
+            conversational_pipeline.finish_attempt(
+                semantic_attempt.pk, state="applied", result={"outcome": "e3_applied"},
+            )
+        return True
+    except Exception as error:
+        # The durable queue owns retry/terminal status. Log only the safe error
+        # class; provider bodies, transcript, and credentials never enter logs.
+        code, retryable = conversational_pipeline.retryable_error(error)
+        if retryable:
+            conversational_pipeline.finish_attempt(
+                semantic_attempt.pk, state="retrying", failure_code=code,
+                retry_after=getattr(error, "retry_after", None),
+            )
+            logger.warning("pilot_media stage=semantic outcome=retry_scheduled code=%s", code)
+        else:
+            conversational_pipeline.finish_attempt(
+                semantic_attempt.pk, state="failed", failure_code=code, terminal=True,
+            )
+            logger.warning("pilot_media stage=semantic outcome=needs_attention code=%s", code)
+        return False
+
+
+def reconcile_semantic_work(*, limit=100):
+    """Recover the crash window after successful transcription/extraction."""
+    from . import conversational_pipeline
+
+    candidates = PilotConversationMedia.objects.filter(
+        state="succeeded", metadata__transport="whatsapp_evolution",
+        incoming__state="media_processed", semantic_work_items__isnull=True,
+    ).select_related("incoming__invite__session").order_by("incoming_id")[:limit]
+    count = 0
+    for media in candidates:
+        if media.attempts.filter(capability__in=("transcribe", "extract"), state="applied").exists():
+            if InterviewEvent.objects.filter(
+                session_id=media.incoming.invite.session_id, kind="multimodal_interpretation",
+                data__source_version=media.source_version,
+            ).exists():
+                continue
+            try:
+                conversational_pipeline.ensure_work(media.incoming_id, media=media)
+                count += 1
+            except ValueError:
+                continue
+    return count
 
 
 def _fail_unavailable_audio(media, *, code):
@@ -715,6 +810,17 @@ def _fail_unavailable_audio(media, *, code):
 
 
 def drain_media(*, media_client=None, transcriber=None, semantic_provider=None):
+    # Reconcile media that completed preprocessing immediately before a worker
+    # restart, then process semantic work without downloading/transcribing again.
+    reconcile_semantic_work()
+    now = timezone.now()
+    semantic_due = PilotSemanticWork.objects.filter(media__isnull=False).filter(
+        Q(state__in=("queued", "retrying"), available_at__lte=now)
+        | Q(state="processing", lease_until__lte=now),
+    ).order_by("incoming_id", "pk").select_related("media")
+    for semantic_work in list(semantic_due[:20]):
+        _process_media_semantic(semantic_work.media_id, provider=semantic_provider)
+        return True
     expired = PilotConversationMediaAttempt.objects.filter(
         state="processing", lease_until__lte=timezone.now(),
     ).order_by("pk").first()

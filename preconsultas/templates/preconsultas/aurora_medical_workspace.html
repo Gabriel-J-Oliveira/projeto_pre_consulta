@@ -36,6 +36,15 @@
           <div class="row"><span class="badge forest">{{ session_label }}</span>{% if is_preliminary %}<span class="badge gold">Preliminar</span>{% endif %}{% if session.state == 'completed' %}<a class="btn go" href="{% url 'preconsultas:pilot_publication' session.pk %}">{% if publication_workspace.publication %}Revisar publicação{% elif publication_workspace.candidate %}Revisar e publicar{% else %}Publicação médica{% endif %} →</a>{% endif %}<button class="btn link" type="button" data-print-workspace>Imprimir / salvar PDF</button></div>
         </div>
         <div id="live-update" class="live-update" role="status" aria-live="polite"><span class="live-dot" aria-hidden="true"></span><span data-live-label>Atualização automática ativa</span><button type="button" class="btn link" data-refresh-page>Atualizar página</button></div>
+        {% if messages %}<div class="notice forest" role="status">{% for message in messages %}<p>{{ message }}</p>{% endfor %}</div>{% endif %}
+        {% if can_read_clinical and semantic_status.state != 'idle' %}<section class="notice {% if semantic_status.can_recover %}gold{% else %}forest{% endif %}" aria-live="polite" data-semantic-status="{{ semantic_status.state }}">
+          <strong>Processamento da entrevista</strong>
+          {% if semantic_status.state == 'processing' or semantic_status.state == 'queued' %}<p>Uma resposta está aguardando interpretação ou aplicação à entrevista.</p>
+          {% elif semantic_status.state == 'retrying' %}<p>Aguardando disponibilidade do provedor. O sistema tentará novamente sem pedir que o paciente repita a mensagem.</p>
+          {% elif semantic_status.state == 'needs_attention' %}<p>O processamento atingiu o limite de tentativas e precisa de intervenção.</p>
+            {% if semantic_status.can_recover %}<form method="post" action="{% url 'preconsultas:semantic_work_recover' semantic_status.work_id %}">{% csrf_token %}<button class="btn go" type="submit">Retomar interpretação</button></form>{% endif %}
+          {% elif semantic_status.state == 'recovered' %}<p>O processamento foi retomado e aplicado à entrevista.</p>{% endif %}
+        </section>{% endif %}
         {% if can_read_clinical %}
           <nav class="tabs workspace-tabs" aria-label="Seções da pré-consulta">
             <button data-section="overview" class="on">Visão geral</button>

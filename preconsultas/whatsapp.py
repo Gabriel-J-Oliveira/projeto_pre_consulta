@@ -17,7 +17,7 @@ from .models import (Consultation, InterviewEvent, InterviewSession, PilotConver
                      PilotWhatsAppDeliveryAttempt,
                      Patient, PilotWhatsAppIdentityBinding, PilotWhatsAppIncoming, PilotWhatsAppInvite,
                      PilotWhatsAppOperationalEvent, PilotWhatsAppOutbound,
-                     PilotWhatsAppQuarantinedEvent)
+                     PilotWhatsAppQuarantinedEvent, PilotSemanticWork)
 from .pilot_contracts import fingerprint, validate
 from .pilot_contracts.validation import event_identity
 from .phone_numbers import PhoneNumberError, normalize_phone
@@ -1357,7 +1357,8 @@ def _semantic_reply_candidate(reply_id):
         retry_after = _semantic_provider_retry_seconds(reply.semantic_attempts, error.retry_after)
         logger.warning("pilot_wa stage=semantic_interpretation outcome=deferred reason=%s retry_after_s=%s",
                        str(error), retry_after)
-        return {"_provider_retry_seconds": retry_after}
+        return {"_provider_retry_seconds": retry_after, "_provider_error_code": error.code,
+                "_retry_after": error.retry_after}
     except (KeyError, TypeError, ValueError):
         logger.warning("pilot_wa stage=semantic_interpretation outcome=fallback reason=invalid_context")
     except Exception:  # Never log exception bodies; preserve the original turn for retry.
@@ -1417,30 +1418,104 @@ def apply_reply(reply_id):
     if reply_order is None:
         return None
     earlier_pending = PilotWhatsAppIncoming.objects.filter(
-        invite_id=reply_order["invite_id"], state__in=("pending", "media_pending"),
+        invite_id=reply_order["invite_id"],
     ).filter(
         Q(occurred_at__lt=reply_order["occurred_at"])
         | Q(occurred_at=reply_order["occurred_at"], pk__lt=reply_order["pk"])
+    ).filter(
+        Q(state__in=("pending", "media_pending"))
+        | Q(state="media_processed", semantic_work__state__in=(
+            "queued", "processing", "retrying", "needs_attention",
+        ))
+        | Q(state="media_processed", private_media__state="succeeded", semantic_work__isnull=True)
     ).exists()
     if earlier_pending:
         logger.info("pilot_wa stage=inbox_worker outcome=deferred reason=earlier_reply_pending")
         return None
-    candidate = _semantic_reply_candidate(reply_id)
-    if isinstance(candidate, dict) and "_provider_retry_seconds" in candidate:
-        delay = candidate["_provider_retry_seconds"]
-        reply = PilotWhatsAppIncoming.objects.filter(pk=reply_id, state="pending").only(
-            "semantic_attempts",
-        ).first()
-        if reply is None:
-            return None
-        attempts = min(reply.semantic_attempts + 1, 32767)
-        updated = PilotWhatsAppIncoming.objects.filter(
-            pk=reply_id, state="pending", semantic_attempts=reply.semantic_attempts,
-        ).update(semantic_attempts=attempts, semantic_retry_at=timezone.now() + timedelta(seconds=delay))
-        if updated:
-            return None
+    from . import conversational_pipeline
+
+    reply = PilotWhatsAppIncoming.objects.select_related("invite__session").filter(
+        pk=reply_id, state="pending",
+    ).first()
+    if reply is None:
         return None
-    return _apply_reply_locked(reply_id, candidate)
+    session = reply.invite.session
+    use_semantic = bool(
+        session.current_question in {f"P{i}" for i in range(1, 10)}
+        and not _plain_consent_decision(reply.normalized.get("data", {}).get("content", {}).get("text", ""))
+    )
+    semantic_work = semantic_attempt = None
+    candidate = None
+    if use_semantic:
+        semantic_work = conversational_pipeline.ensure_work(reply.pk)
+        if reply.semantic_retry_at and reply.semantic_retry_at <= timezone.now():
+            PilotSemanticWork.objects.filter(pk=semantic_work.pk, state="retrying").update(
+                available_at=timezone.now(),
+            )
+        claim = conversational_pipeline.claim(semantic_work.pk)
+        if claim is not None:
+            semantic_work, semantic_attempt = claim
+            candidate = _semantic_reply_candidate(reply_id)
+            if isinstance(candidate, dict) and "_provider_retry_seconds" in candidate:
+                code = candidate.get("_provider_error_code", "provider_unavailable")
+                retryable = code in conversational_pipeline.RETRYABLE
+                work = conversational_pipeline.finish_attempt(
+                    semantic_attempt.pk, state="retrying" if retryable else "failed", failure_code=code,
+                    retry_after=candidate.get("_retry_after"), terminal=not retryable,
+                )
+                latest = PilotWhatsAppIncoming.objects.filter(pk=reply_id, state="pending").first()
+                if latest and retryable:
+                    PilotWhatsAppIncoming.objects.filter(pk=reply_id).update(
+                        semantic_attempts=min(latest.semantic_attempts + 1, 32767),
+                        semantic_retry_at=work.available_at,
+                    )
+                elif latest:
+                    PilotWhatsAppIncoming.objects.filter(pk=reply_id).update(semantic_retry_at=None)
+                return None
+        else:
+            semantic_work.refresh_from_db()
+            if semantic_work.state in {"processing", "retrying", "needs_attention"}:
+                return None
+            # A completed no-fields or blocked semantic outcome is not retried
+            # forever; E5 still gets its ordinary deterministic opportunity.
+            if semantic_work.state == "applied":
+                return None
+    try:
+        with transaction.atomic():
+            result = _apply_reply_locked(reply_id, candidate)
+            if semantic_work is not None and semantic_attempt is not None:
+                current = PilotWhatsAppIncoming.objects.select_for_update().filter(pk=reply_id).first()
+                if current and current.state == "applied":
+                    if candidate is None or not candidate.get("fields"):
+                        conversational_pipeline.finish_attempt(
+                            semantic_attempt.pk, state="no_fields", failure_code="no_semantic_fields",
+                            result=candidate,
+                            provider_id=candidate.get("provider", "") if candidate else "",
+                            model_id=candidate.get("model", "") if candidate else "",
+                            latency_ms=candidate.get("latency_ms") if candidate else None,
+                        )
+                        PilotSemanticWork.objects.filter(pk=semantic_work.pk).update(
+                            state="applied", failure_code="", lease_until=None, completed_at=timezone.now(),
+                        )
+                    else:
+                        conversational_pipeline.finish_attempt(
+                            semantic_attempt.pk, state="applied", result=candidate,
+                            provider_id=candidate.get("provider", ""), model_id=candidate.get("model", ""),
+                            latency_ms=candidate.get("latency_ms"),
+                        )
+                elif current and current.state in {"stale", "rejected", "ignored"}:
+                    conversational_pipeline.finish_attempt(
+                        semantic_attempt.pk, state="obsolete", failure_code="source_no_longer_applicable",
+                    )
+                else:
+                    conversational_pipeline.finish_attempt(
+                        semantic_attempt.pk, state="no_fields", failure_code="deterministic_fallback_or_no_fields",
+                    )
+    except Exception:
+        # Leave the leased work recoverable. Do not convert infrastructure or
+        # transaction failures into a patient-facing comprehension failure.
+        raise
+    return result
 
 
 @transaction.atomic
@@ -1913,6 +1988,9 @@ def dispatch_invite(invite_id, client=None):
 
 def drain(client=None):
     """Poll committed work; only identifiers are sent through the Celery broker."""
+    from .conversational_pipeline import recover_expired_leases
+
+    recover_expired_leases()
     if client is None:
         config = EvolutionConfig.load()
         if config is None:

@@ -183,9 +183,9 @@ class OllamaProvider(ChatProvider):
         except InterpretationError:
             raise
         except HTTPError as error:
-            # Keep the status class only. Provider response bodies can echo the
-            # prompt or contain request details and are never persisted/logged.
-            raise InterpretationError(_http_failure_code(error.code)) from None
+            # Inspect only a bounded, structured error code in memory. Never
+            # persist or log provider bodies which may echo request content.
+            raise InterpretationError(_http_failure_code(error.code, _safe_http_error_code(error))) from None
         except TimeoutError:
             raise InterpretationError("evaluation_timeout" if self.evaluation_mode else "transport_unavailable") from None
         except (URLError, OSError, ValueError, RecursionError):
@@ -346,9 +346,14 @@ class OpenAICompatibleProvider(ChatProvider):
         except InterpretationError:
             raise
         except HTTPError as error:
-            raise InterpretationError(_http_failure_code(error.code),
+            raise InterpretationError(_http_failure_code(error.code, _safe_http_error_code(error)),
                                       retry_after=_retry_after_seconds(error.headers) if error.code == 429 else None) from None
-        except (URLError, TimeoutError, OSError):
+        except TimeoutError:
+            raise InterpretationError("provider_timeout") from None
+        except URLError as error:
+            raise InterpretationError("provider_timeout" if isinstance(error.reason, TimeoutError)
+                                      else "transport_unavailable") from None
+        except OSError:
             raise InterpretationError("transport_unavailable") from None
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
             raise InterpretationError("provider_envelope_invalid_shape") from None
@@ -496,9 +501,14 @@ class OpenAIResponsesProvider(ChatProvider):
         except InterpretationError:
             raise
         except HTTPError as error:
-            raise InterpretationError(_http_failure_code(error.code),
+            raise InterpretationError(_http_failure_code(error.code, _safe_http_error_code(error)),
                                       retry_after=_retry_after_seconds(error.headers) if error.code == 429 else None) from None
-        except (URLError, TimeoutError, OSError):
+        except TimeoutError:
+            raise InterpretationError("provider_timeout") from None
+        except URLError as error:
+            raise InterpretationError("provider_timeout" if isinstance(error.reason, TimeoutError)
+                                      else "transport_unavailable") from None
+        except OSError:
             raise InterpretationError("transport_unavailable") from None
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
             raise InterpretationError("provider_envelope_invalid_shape") from None
@@ -518,12 +528,30 @@ def _retry_after_seconds(headers):
     return delay if 0 <= delay <= 60 else None
 
 
-def _http_failure_code(status):
+def _safe_http_error_code(error):
+    """Return only a provider's machine error code; discard all other response data."""
+    try:
+        body = _strict_json(error.read(8_192))
+        payload = body.get("error") if isinstance(body, dict) else None
+        if not isinstance(payload, dict):
+            return ""
+        for key in ("code", "type"):
+            value = payload.get(key)
+            if isinstance(value, str) and len(value) <= 80 and value.replace("_", "").isalnum():
+                return value.casefold()
+    except (ValueError, OSError, RecursionError, AttributeError):
+        pass
+    return ""
+
+
+def _http_failure_code(status, provider_code=""):
     if status in {400, 422}:
         return "provider_request_rejected"
     if status in {401, 403}:
         return "provider_auth_rejected"
     if status == 429:
+        if provider_code in {"insufficient_quota", "quota_exceeded", "billing_hard_limit", "insufficient_funds"}:
+            return "provider_quota_exhausted"
         return "provider_rate_limited"
     if status >= 500:
         return "provider_server_error"

@@ -1798,3 +1798,36 @@ imagem `preconsulta-e2-app:i8e-media-27c2443`, atualizando apenas o
 `download → transcribe.v1 (Groq) → multimodal_evidence → E3`, avançando P2→P3.
 O worker deve usar esse fluxo e a transação local do claim; não executar
 `select_for_update` manualmente em autocommit.
+
+## 35. I9.1 — pipeline semântico durável (02/01/2027)
+
+A CI PostgreSQL 17/Redis da PR #48 (run `53332158246`) aprovou o commit
+`d4f3dfa1f006ecf301887508990e22342e9eeb40`. O release isolado foi extraído em
+`/opt/preconsulta/releases/i91-d4f3dfa`; a imagem
+`preconsulta-e2-app:i91-d4f3dfa` tem digest
+`sha256:d2d7df83709c045d508cd78eb23accae8e4b35aef7e2e02649a74fa087a93768`.
+Antes da publicação, o plano mostrou somente `0037_durable_semantic_pipeline`.
+Um dump PostgreSQL root-only em
+`/var/backups/preconsulta/pre-i91-d4f3dfa.dump` foi validado com `pg_restore
+--list`; a migração foi aplicada sem operação destrutiva.
+
+Foram atualizados somente `web`, `worker` e `document-worker` com `--no-deps`.
+PostgreSQL, Redis, Evolution, banco Evolution, volumes e checkout
+`/opt/preconsulta` não foram recriados nem alterados. Os três containers da
+aplicação estão saudáveis na imagem versionada; `manage.py check`, o estado das
+migrations, Celery `pong` e `pilot_whatsapp status` (`open`) passaram. A rota
+Aurora respondeu redirect para autenticação (`302`).
+
+A mídia já persistida e transcrita da entrevista elegível foi reconciliada pelo
+pipeline sem novo download ou transcrição. Houve uma tentativa semântica, a
+evidência entrou em `multimodal_interpretation`, e o E3 avançou P1→P2. A outbox
+da P2 ficou `accepted` pelo Evolution; isso não comprova entrega nem leitura.
+O worker estava autorizado pela política da sessão. O provedor usado foi o
+adapter OpenAI-compatible configurado para `api.groq.com`, com o modelo
+operacional `qwen/qwen3.8-27b`; latência auditada de 685 ms. Isso não é validação
+da API oficial OpenAI. Nenhum convite ou áudio foi solicitado novamente.
+
+Validação local no commit: 634 testes aprovados e 26 ignorados em SQLite
+isolado; 58 testes focados I9.1/I8B/I8D/E9; `check`, drift de migrations e
+`git diff --check` aprovados. A suíte CI PostgreSQL 17/Redis passou antes da
+publicação.
