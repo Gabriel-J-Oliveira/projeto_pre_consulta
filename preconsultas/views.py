@@ -38,6 +38,7 @@ from .models import (
     SourceItem,
     SummaryItem,
     InterviewSession,
+    PilotSemanticWork,
 )
 from .models import PilotPublication, PilotPublicationEvent
 
@@ -790,6 +791,25 @@ def medical_workspace_status(request, slug):
     response = JsonResponse(payload)
     response["Cache-Control"] = "no-store, private"
     return response
+
+
+@login_required
+@require_POST
+def semantic_work_recover(request, work_id):
+    """Retry a failed semantic stage without retranscribing or exposing content."""
+    from . import conversational_pipeline
+
+    scoped = doctor_consultations(request.user).filter(
+        interviews__wa_invite__replies__semantic_work__pk=work_id,
+    ).exists()
+    if not scoped:
+        raise Http404
+    work = PilotSemanticWork.objects.select_related("incoming__invite__session__consultation").get(pk=work_id)
+    if not conversational_pipeline.request_recovery(work_id, actor=request.user):
+        messages.error(request, "A interpretação não pode ser retomada neste estado.")
+    else:
+        messages.success(request, "A interpretação foi colocada na fila para recuperação.")
+    return redirect("preconsultas:medical_workspace", slug=work.incoming.invite.session.consultation.slug)
 
 
 @login_required

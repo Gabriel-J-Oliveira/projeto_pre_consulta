@@ -5,10 +5,11 @@ from django.urls import reverse
 from .models import (
     Consultation, InterviewEvent, InterviewSession, PilotDocument,
     PilotConversationMedia, PilotDocumentAttempt, PilotWhatsAppDeliveryAttempt,
-    PilotWhatsAppIncoming, PilotWhatsAppInvite, PilotWhatsAppOperationalEvent,
+    PilotWhatsAppIncoming, PilotWhatsAppInvite, PilotWhatsAppOperationalEvent, PilotSemanticWork,
 )
 from .permissions import doctor_consultations
 from .interview_progress import project_interview_progress
+from .conversational_pipeline import session_queue_status
 
 
 QUESTION_TITLES = {
@@ -355,6 +356,10 @@ def consultation_workspace(slug, *, actor):
         "missing_items": missing,
         "contradictions": contradictions,
         "status_url": reverse("preconsultas:medical_workspace_status", args=[consultation.slug]),
+        "semantic_status": session_queue_status(session) if session and can_read else {
+            "state": "idle", "failure_code": "", "retry_at": None,
+            "work_id": None, "can_recover": False,
+        },
     }
 
 
@@ -378,6 +383,13 @@ def consultation_status(slug, *, actor):
     accepted = bool(session and (session.answers or {}).get("P0", {}).get("outcome") == "answered")
     if not accepted:
         progress = project_interview_progress(None)
+    semantic = session_queue_status(session) if session and accepted else {
+        "state": "idle", "failure_code": "", "retry_at": None,
+        "work_id": None, "can_recover": False,
+    }
+    semantic_updated = (PilotSemanticWork.objects.filter(incoming__invite__session=session)
+                        .order_by("-updated_at").values_list("updated_at", flat=True).first()
+                        if session else None)
     return {
         "revision": session.revision if session else 0,
         "state": session.state if session else "not_started",
@@ -386,5 +398,7 @@ def consultation_status(slug, *, actor):
         "completed_count": progress["completed_count"],
         "pending_count": progress["pending_count"],
         "total_stages": progress["total_stages"],
-        "version": ":".join([str(session.revision if session else 0), *updated]),
+        "semantic": semantic,
+        "version": ":".join([str(session.revision if session else 0), *updated,
+                             semantic_updated.isoformat() if semantic_updated else ""]),
     }

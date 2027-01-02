@@ -13,6 +13,8 @@ urlpatterns = [
     path("painel/", views.dashboard, name="dashboard"),
     path("atendimentos/<slug:slug>/", views.medical_workspace, name="medical_workspace"),
     path("atendimentos/<slug:slug>/estado/", views.medical_workspace_status, name="medical_workspace_status"),
+    path("entrevistas/interpretacao/<int:work_id>/retomar/", views.semantic_work_recover,
+         name="semantic_work_recover"),
     path("entrevistas/<int:session_id>/documentos/<int:document_id>/", views.medical_document,
          name="medical_document"),
     path("entrevistas/<int:session_id>/midias/<int:media_id>/original/",

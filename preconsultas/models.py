@@ -1276,6 +1276,85 @@ class PilotConversationMediaAttempt(models.Model):
         indexes = [models.Index(fields=["state", "lease_until"], name="pilot_media_attempt_lease")]
 
 
+class PilotSemanticWork(models.Model):
+    """Durable semantic stage for one authenticated conversation input.
+
+    Media acquisition/transcription remains owned by the I8 media pipeline. This
+    row starts only after a text input or a media transcript/extraction is ready
+    for interpretation, so a successful transcription is never mistaken for a
+    completed conversational turn.
+    """
+
+    STATE_CHOICES = [
+        ("queued", "Aguardando interpretação"),
+        ("processing", "Interpretando"),
+        ("retrying", "Aguardando provedor"),
+        ("applied", "Aplicado à entrevista"),
+        ("no_fields", "Sem novos campos relevantes"),
+        ("obsolete", "Revisão obsoleta"),
+        ("blocked", "Bloqueado por política"),
+        ("needs_attention", "Intervenção necessária"),
+    ]
+
+    incoming = models.OneToOneField(
+        PilotWhatsAppIncoming, on_delete=models.PROTECT, related_name="semantic_work",
+    )
+    media = models.ForeignKey(
+        PilotConversationMedia, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="semantic_work_items",
+    )
+    source_version = models.CharField(max_length=64)
+    expected_revision = models.PositiveBigIntegerField()
+    state = models.CharField(max_length=20, choices=STATE_CHOICES, default="queued")
+    attempt_count = models.PositiveSmallIntegerField(default=0)
+    available_at = models.DateTimeField(default=timezone.now)
+    lease_until = models.DateTimeField(null=True, blank=True)
+    failure_code = models.CharField(max_length=64, blank=True, default="")
+    provider_id = models.CharField(max_length=80, blank=True, default="")
+    model_id = models.CharField(max_length=120, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["state", "available_at", "id"], name="pilot_semantic_ready"),
+            models.Index(fields=["state", "lease_until"], name="pilot_semantic_lease"),
+        ]
+
+
+class PilotSemanticAttempt(models.Model):
+    """Append-only record of a semantic provider/validation attempt."""
+
+    STATE_CHOICES = [
+        ("processing", "Em andamento"), ("proposed", "Proposta validada"),
+        ("applied", "Aplicada"), ("retrying", "Retentativa agendada"),
+        ("no_fields", "Sem campos relevantes"), ("rejected", "Contrato rejeitado"),
+        ("obsolete", "Resultado obsoleto"), ("blocked", "Bloqueada"),
+        ("failed", "Falha terminal"),
+    ]
+
+    work = models.ForeignKey(PilotSemanticWork, on_delete=models.PROTECT, related_name="attempts")
+    number = models.PositiveSmallIntegerField()
+    source_version = models.CharField(max_length=64)
+    expected_revision = models.PositiveBigIntegerField()
+    provider_id = models.CharField(max_length=80, blank=True, default="")
+    model_id = models.CharField(max_length=120, blank=True, default="")
+    state = models.CharField(max_length=16, choices=STATE_CHOICES, default="processing")
+    failure_code = models.CharField(max_length=64, blank=True, default="")
+    result = models.JSONField(null=True, blank=True)
+    result_version = models.CharField(max_length=64, blank=True, default="")
+    latency_ms = models.PositiveIntegerField(null=True, blank=True)
+    retry_at = models.DateTimeField(null=True, blank=True)
+    started_at = models.DateTimeField(default=timezone.now)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["work", "number"],
+                                                name="pilot_semantic_attempt_unique")]
+        indexes = [models.Index(fields=["state", "started_at"], name="pilot_semantic_attempt_state")]
+
+
 class PilotEvidenceContext(models.Model):
     """Current material-evidence fingerprint, independent from interview revision."""
 

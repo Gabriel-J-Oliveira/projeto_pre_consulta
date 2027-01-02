@@ -835,7 +835,7 @@ def semantic_history(session, *, since=None, verified_channel_only=False):
     return [sources[key] for key in sorted(sources)][-12:]
 
 
-def interpret_multimodal_source(media_id, *, provider=None):
+def interpret_multimodal_source(media_id, *, provider=None, semantic_work_id=None, semantic_attempt_id=None):
     """Interpret one completed I8 source into session memory through the shared gateway.
 
     This records evidence only. It does not mark an interview answer complete or
@@ -966,8 +966,51 @@ def interpret_multimodal_source(media_id, *, provider=None):
         if active_question in locked.answers:
             _advance(locked, use_memory=True)
             _finish(locked)
-            return _progress(locked)
-    return False
+            progress = _progress(locked)
+            # E3 transition and outbox intent commit together. Delivery remains
+            # the responsibility of the existing WhatsApp outbox worker.
+            from .whatsapp import _queue_outbound
+            _queue_outbound(locked_incoming.invite, progress,
+                            correlation_digest=locked_incoming.correlation_digest)
+        else:
+            progress = True  # Evidence was accepted, although this input did not complete the active stage.
+        if semantic_work_id is not None:
+            from django.utils import timezone
+            from .models import PilotSemanticAttempt, PilotSemanticWork
+            work = PilotSemanticWork.objects.select_for_update().filter(
+                pk=semantic_work_id, incoming_id=locked_incoming.pk,
+            ).first()
+            if work is not None and work.source_version == media.source_version:
+                work.state = "applied"
+                work.failure_code = ""
+                work.lease_until = None
+                work.completed_at = timezone.now()
+                work.provider_id = interpreted.provider
+                work.model_id = interpreted.model
+                work.save(update_fields=["state", "failure_code", "lease_until", "completed_at",
+                                         "provider_id", "model_id", "updated_at"])
+                if semantic_attempt_id is not None:
+                    semantic_attempt = PilotSemanticAttempt.objects.select_for_update().filter(
+                        pk=semantic_attempt_id, work=work, state="processing",
+                    ).first()
+                    if semantic_attempt is not None:
+                        semantic_attempt.state = "applied"
+                        semantic_attempt.provider_id = interpreted.provider
+                        semantic_attempt.model_id = interpreted.model
+                        semantic_attempt.latency_ms = interpreted.latency_ms
+                        semantic_attempt.result_version = fingerprint({
+                            "source_version": media.source_version, "observations": observations,
+                            "anchors": anchors_by_field,
+                        })
+                        semantic_attempt.completed_at = timezone.now()
+                        semantic_attempt.save(update_fields=["state", "provider_id", "model_id", "latency_ms",
+                                                             "result_version", "completed_at"])
+                        if semantic_attempt.number > 1:
+                            from .models import PilotWhatsAppOperationalEvent
+                            PilotWhatsAppOperationalEvent.objects.create(
+                                consultation_id=locked.consultation_id, kind="semantic_recovered",
+                            )
+        return progress
 
 
 def _normalize_clarification(value):

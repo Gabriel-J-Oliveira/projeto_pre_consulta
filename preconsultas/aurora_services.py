@@ -662,6 +662,12 @@ def operational_timeline(consultation, *, clinics):
         if event.kind == "delivery_attention" and event.outbound_id in interaction_outbounds:
             continue
         label = dict(PilotWhatsAppOperationalEvent.KIND_CHOICES).get(event.kind, "Atualização da pré-consulta")
+        label = {
+            "semantic_processing": "Interpretação em andamento",
+            "semantic_waiting_provider": "Aguardando disponibilidade da interpretação",
+            "semantic_attention": "Interpretação requer atenção",
+            "semantic_recovered": "Interpretação recuperada",
+        }.get(event.kind, label)
         if (event.kind == "delivery_attention" and event.outbound_id is None
                 and events.filter(kind__in=("inbound_processed", "interview_started"),
                                   occurred_at__gt=event.occurred_at).exists()):
