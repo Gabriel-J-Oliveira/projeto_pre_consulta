@@ -94,10 +94,17 @@ class PublicationFixtures(DemoActors):
         self.finish_operational_consultation()
         return version, attempt
 
-    def complete_late_document(self, version, attempt):
+    def complete_late_document(self, version):
         # A terminally failed source may be published only after explicit
         # acknowledgement. Later evidence is modeled as a separately versioned
         # replacement, which must invalidate the prior publication.
+        new_version, new_attempt = self.start_late_document(version)
+        result = pilot_documents._result(new_attempt.request, pages=[{
+            "number": 1, "text": "EVIDÊNCIA DOCUMENTAL FICTÍCIA DIVERGENTE", "version": new_version.version,
+        }])
+        pilot_documents._complete(new_version.pk, new_attempt.pk, result, False)
+
+    def start_late_document(self, version):
         replacement = pilot_documents.register_document(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
             upload=BytesIO(text_pdf(3)), filename="documento-ficticio-atualizado.pdf",
@@ -107,10 +114,7 @@ class PublicationFixtures(DemoActors):
         new_version = PilotDocumentVersion.objects.get(document_id=version.document_id,
                                                        version=replacement["version"])
         new_attempt = pilot_documents._claim(new_version.pk)
-        result = pilot_documents._result(new_attempt.request, pages=[{
-            "number": 1, "text": "EVIDÊNCIA DOCUMENTAL FICTÍCIA DIVERGENTE", "version": new_version.version,
-        }])
-        pilot_documents._complete(new_version.pk, new_attempt.pk, result, False)
+        return new_version, new_attempt
 
 
 class PilotPublicationTests(PublicationFixtures, TestCase):
@@ -180,12 +184,12 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         self.assertTrue(publication.partial)
 
     def test_pub03_late_material_evidence_invalidates_and_requires_explicit_republication(self):
-        version, attempt = self.add_pending_document_then_close()
+        version, _attempt = self.add_pending_document_then_close()
         candidate = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
         publication = self.publish(candidate, candidate.gaps["failed_documents"])
-        self.complete_late_document(version, attempt)
+        self.complete_late_document(version)
         publication.refresh_from_db()
         self.assertEqual(publication.state, PilotPublication.REVALIDATION)
         with self.assertRaises(pilot_publication.PilotPublicationError):
@@ -203,7 +207,7 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         self.assertEqual(republished.revision, 2)
 
     def test_stale_read_and_review_commit_evidence_invalidation_before_rejecting(self):
-        version, attempt = self.add_pending_document_then_close()
+        version, _attempt = self.add_pending_document_then_close()
         candidate = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
@@ -252,7 +256,7 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
         self.publish(candidate, candidate.gaps["failed_documents"])
-        self.complete_late_document(version, attempt)
+        self.complete_late_document(version)
         newer = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
@@ -265,7 +269,7 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         ).exists())
 
     def test_pub05_review_is_bound_to_exact_publication_revision(self):
-        version, attempt = self.add_pending_document_then_close()
+        version, _attempt = self.add_pending_document_then_close()
         first = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
@@ -283,7 +287,7 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         )
         self.assertEqual(review1.state, "completed")
         # A late completion invalidates V1; V2 receives a fresh pending review.
-        self.complete_late_document(version, attempt)
+        self.complete_late_document(version)
         second = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
@@ -343,8 +347,8 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         self.assertEqual(len(pilot_publication.history_metadata(self.current.session_id, actor=self.doctor_user)), 1)
 
     def test_doc07_keeps_report_and_document_as_distinct_sources_for_comparison(self):
-        version, attempt = self.add_pending_document_then_close()
-        self.complete_late_document(version, attempt)
+        version, _attempt = self.add_pending_document_then_close()
+        self.complete_late_document(version)
         candidate = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
@@ -444,6 +448,7 @@ class PilotPublicationConcurrencyTests(PublicationFixtures, TransactionTestCase)
 
     def test_pub07_late_document_result_racing_publication_never_leaves_obsolete_current_readable(self):
         version, attempt = self.add_pending_document_then_close()
+        replacement, replacement_attempt = self.start_late_document(version)
         candidate = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
@@ -454,14 +459,15 @@ class PilotPublicationConcurrencyTests(PublicationFixtures, TransactionTestCase)
             return pilot_publication.publish_candidate(
                 self.current.session_id, candidate.pk, actor=actor,
                 expected_revision=self.current.revision,
-                acknowledged_documents=candidate.gaps["pending_documents"],
+                acknowledged_documents=(candidate.gaps["pending_documents"]
+                                        + candidate.gaps["failed_documents"]),
             )
 
         def finish_document():
-            result = pilot_documents._result(attempt.request, pages=[{
-                "number": 1, "text": "RESULTADO FICTÍCIO TARDIO", "version": version.version,
+            result = pilot_documents._result(replacement_attempt.request, pages=[{
+                "number": 1, "text": "RESULTADO FICTÍCIO TARDIO", "version": replacement.version,
             }])
-            return pilot_documents._complete(version.pk, attempt.pk, result, False)
+            return pilot_documents._complete(replacement.pk, replacement_attempt.pk, result, False)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             left = pool.submit(self._race, publish, barrier)
@@ -476,13 +482,15 @@ class PilotPublicationConcurrencyTests(PublicationFixtures, TransactionTestCase)
 
     def test_pub07_late_document_result_racing_review_completion_never_keeps_v1_current(self):
         version, attempt = self.add_pending_document_then_close()
+        replacement, replacement_attempt = self.start_late_document(version)
         candidate = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
         publication = pilot_publication.publish_candidate(
             self.current.session_id, candidate.pk, actor=self.doctor_user,
             expected_revision=self.current.revision,
-            acknowledged_documents=candidate.gaps["pending_documents"],
+            acknowledged_documents=(candidate.gaps["pending_documents"]
+                                    + candidate.gaps["failed_documents"]),
         )
         review = pilot_publication.review_action(
             self.current.session_id, publication.pk, actor=self.doctor_user,
@@ -501,10 +509,10 @@ class PilotPublicationConcurrencyTests(PublicationFixtures, TransactionTestCase)
             )
 
         def finish_document():
-            result = pilot_documents._result(attempt.request, pages=[{
-                "number": 1, "text": "RESULTADO FICTÍCIO TARDIO", "version": version.version,
+            result = pilot_documents._result(replacement_attempt.request, pages=[{
+                "number": 1, "text": "RESULTADO FICTÍCIO TARDIO", "version": replacement.version,
             }])
-            return pilot_documents._complete(version.pk, attempt.pk, result, False)
+            return pilot_documents._complete(replacement.pk, replacement_attempt.pk, result, False)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             left = pool.submit(self._race, complete_review, barrier)
