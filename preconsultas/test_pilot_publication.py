@@ -207,7 +207,7 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         self.assertEqual(republished.revision, 2)
 
     def test_stale_read_and_review_commit_evidence_invalidation_before_rejecting(self):
-        version, _attempt = self.add_pending_document_then_close()
+        version, attempt = self.add_pending_document_then_close()
         candidate = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
