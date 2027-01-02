@@ -249,7 +249,12 @@ class WhatsAppE9Tests(WhatsAppE9Fixture, TestCase):
                 text = "Não vou enviar documentos."
             self.answer(text, f"IN-P{index}-NATURAL-CORRECTION")
         state = InterviewSession.objects.get(pk=self.session_id)
-        self.assertEqual((state.state, state.current_question), ("awaiting_confirmation", "P9"))
+        self.assertEqual((state.state, state.current_question), ("awaiting_confirmation", "P9"), msg={
+            "documents": state.documents,
+            "media": list(PilotConversationMedia.objects.filter(incoming__invite=self.invite).values_list(
+                "state", "failure_code", "semantic_work_items__state")),
+            "answers": list(state.answers),
+        })
         corrected_text = "Na verdade, começou há três dias, não há cinco."
         with patch("preconsultas.whatsapp.conversational_ai.interpret_recap_correction", return_value=RecapCorrection(
             "correction", "P2", {"onset": "há três dias"},

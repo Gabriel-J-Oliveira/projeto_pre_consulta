@@ -122,7 +122,7 @@ services:
 
   document-worker:
     <<: *app
-    command: ["celery", "-A", "infra.e2.worker:app", "worker", "-Q", "pilot_documents", "--loglevel=WARNING", "--concurrency=1", "--hostname=documents@localhost", "--without-gossip", "--without-mingle"]
+    command: ["celery", "-A", "infra.e2.worker:app", "worker", "-Q", "pilot_documents", "--loglevel=WARNING", "--concurrency=4", "--hostname=documents@localhost", "--without-gossip", "--without-mingle"]
     depends_on:
       queue:
         condition: service_healthy

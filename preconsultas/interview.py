@@ -195,12 +195,148 @@ def _advance(session, *, use_memory=False):
             session.recap_version = None
             _set_question(session, key)
             return
+    # A confirmed P8 answer can be retained while independent WhatsApp
+    # documents finish extraction/interpretation. Do not build a definitive P9
+    # snapshot against a moving media set. The worker resumes this exact E3
+    # transition when the durable document ledger is reconciled.
+    if documents_processing_pending(session):
+        session.state = "in_progress"
+        session.recap_version = None
+        _set_question(session, "P8", "awaiting_answer")
+        return
     session.state = "awaiting_confirmation"
     _set_question(session, "P9")
     session.recap_version = fingerprint({
         "session": session.pk, "revision": session.revision + 1,
         "script": session.script["script"], "answers": session.answers, "documents": session.documents,
+        "conversation_media": _conversation_recap_context(session),
     })
+
+
+def _conversation_recap_context(session):
+    from .models import PilotConversationMedia
+
+    rows = []
+    for media in PilotConversationMedia.objects.filter(
+        incoming__invite__session_id=session.pk, kind__in=("image", "pdf"),
+    ).order_by("incoming_id", "pk"):
+        attempt = media.attempts.filter(capability="extract").order_by("-number").first()
+        work = media.semantic_work_items.order_by("-pk").first()
+        rows.append({"source_version": media.source_version, "state": media.state,
+                     "result_version": attempt.result_version if attempt else None,
+                     "semantic_state": work.state if work else None,
+                     "semantic_failure": work.failure_code if work else None})
+    return rows
+
+
+def documents_processing_pending(session):
+    """Whether WhatsApp document evidence still has a nonterminal processing step.
+
+    A terminal semantic attention/no-fields result is reconciled: the original
+    and E7 extraction remain available to the doctor. Missing semantic work for
+    nonempty extracted text is pending so a worker restart cannot publish a
+    premature recap.
+    """
+    from .models import PilotConversationMedia, PilotDocumentVersion
+
+    if any(type(item) is dict and item.get("status") in {"received", "queued", "processing"}
+           for item in session.documents):
+        return True
+
+    pending_media = PilotConversationMedia.objects.filter(
+        incoming__invite__session_id=session.pk, kind__in=("image", "pdf"),
+        state__in=("download_pending", "downloading", "queued", "processing"),
+    ).exists()
+    if pending_media:
+        return True
+    pending_work = PilotConversationMedia.objects.filter(
+        incoming__invite__session_id=session.pk, kind__in=("image", "pdf"), state="succeeded",
+        semantic_work_items__state__in=("queued", "processing", "retrying"),
+    ).exists()
+    if pending_work:
+        return True
+    for media in PilotConversationMedia.objects.filter(
+        incoming__invite__session_id=session.pk, kind__in=("image", "pdf"), state="succeeded",
+    ).select_related("incoming"):
+        source = session.events.filter(
+            kind="multimodal_evidence", data__media_id=media.pk,
+            data__source_version=media.source_version,
+        ).order_by("-pk").first()
+        if (source and source.data.get("source_text")
+                and not media.semantic_work_items.exists()):
+            return True
+    return PilotDocumentVersion.objects.filter(
+        document__session_id=session.pk, state__in=("received", "queued", "processing"),
+    ).exists()
+
+
+def document_receipt_summary(session_id):
+    """Patient-safe receipt status; receipt is never described as OCR completion."""
+    from .models import PilotConversationMedia
+
+    media = PilotConversationMedia.objects.filter(
+        incoming__invite__session_id=session_id, kind__in=("image", "pdf"),
+    )
+    total = media.count()
+    if not total:
+        return ""
+    noun = "anexo" if total == 1 else "anexos"
+    pending = media.filter(state__in=("download_pending", "downloading", "queued", "processing")).count()
+    failed = media.filter(state__in=("failed", "rejected")).count()
+    if pending:
+        return (f"Recebi {total} {noun}. O processamento continua em segundo plano; "
+                "você pode seguir com a entrevista enquanto isso.")
+    if failed:
+        failed_text = ("1 anexo não pôde ser processado" if failed == 1
+                       else f"{failed} anexos não puderam ser processados")
+        return f"Recebi {total} {noun}; {failed_text}. A falha ficará sinalizada para conferência médica."
+    return f"Recebi {total} {noun}; o processamento foi concluído."
+
+
+@transaction.atomic
+def resume_after_document_processing(session_id, *, actor):
+    """Resume the existing P8→P9 E3 transition after all document work settles."""
+    session, actor = _session(session_id, actor, lock=True)
+    if (session.state != "in_progress" or session.current_question != "P8"
+            or "P8" not in session.answers or documents_processing_pending(session)):
+        return None
+    if not all(key in session.answers for key in QUESTIONS[1:9]):
+        return None
+    from .whatsapp import PilotWhatsAppInvite, PilotWhatsAppOutbound, _queue_outbound
+    invite = PilotWhatsAppInvite.objects.select_for_update().filter(
+        session=session, state="accepted", active=True,
+    ).first()
+    if invite is None:
+        return None
+    _event(session, None, "document_reconciliation_completed", question_id="P8", late=True,
+           origin="document_worker")
+    _advance(session, use_memory=True)
+    progress = _finish(session)
+    # Supersede an obsolete wait notice before queuing the definitive recap.
+    PilotWhatsAppOutbound.objects.filter(
+        invite=invite, kind="status", state="pending",
+    ).update(state="cancelled", failure_code="document_processing_completed")
+    _queue_outbound(invite, progress, text=_patient_recap_text(session))
+    return progress
+
+
+@transaction.atomic
+def reopen_for_document_intake(session_id, *, actor, channel_incoming):
+    """Invalidate an unconfirmed P9 recap when a new document arrives."""
+    session, actor = _session(session_id, actor, lock=True)
+    _require(session.state == "awaiting_confirmation" and session.current_question == "P9"
+             and channel_incoming is not None
+             and channel_incoming.invite.session_id == session.pk
+             and channel_incoming.state == "media_pending", "stale_recap")
+    session.state = "in_progress"
+    session.recap_version = None
+    _set_question(session, "P7", "awaiting_answer")
+    _event(session, None, "document_intake_reopened", question_id="P7", late=True,
+           origin="whatsapp_evolution", channel_incoming=channel_incoming)
+    progress = _finish(session)
+    from .whatsapp import _queue_outbound
+    _queue_outbound(channel_incoming.invite, progress)
+    return progress
 
 
 @transaction.atomic
@@ -650,6 +786,9 @@ def _patient_recap_text(session):
                  if item.get("status") == "contradictory" and key in field_labels]
     if conflicts:
         summaries.append("Pontos com informações divergentes: " + ", ".join(conflicts) + ".")
+    receipt = document_receipt_summary(session.pk) if getattr(session, "pk", None) else ""
+    if receipt and ("não pôde ser processado" in receipt or "não puderam ser processados" in receipt):
+        summaries.append(receipt)
 
     return "\n".join((
         "Confira se este registro representa o que você contou:",
@@ -970,8 +1109,10 @@ def interpret_multimodal_source(media_id, *, provider=None, semantic_work_id=Non
             # E3 transition and outbox intent commit together. Delivery remains
             # the responsibility of the existing WhatsApp outbox worker.
             from .whatsapp import _queue_outbound
-            _queue_outbound(locked_incoming.invite, progress,
-                            correlation_digest=locked_incoming.correlation_digest)
+            if not (locked.current_question == "P8" and "P8" in locked.answers
+                    and documents_processing_pending(locked)):
+                _queue_outbound(locked_incoming.invite, progress,
+                                correlation_digest=locked_incoming.correlation_digest)
         else:
             progress = True  # Evidence was accepted, although this input did not complete the active stage.
         if semantic_work_id is not None:

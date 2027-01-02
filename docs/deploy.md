@@ -1831,3 +1831,11 @@ Validação local no commit: 634 testes aprovados e 26 ignorados em SQLite
 isolado; 58 testes focados I9.1/I8B/I8D/E9; `check`, drift de migrations e
 `git diff --check` aprovados. A suíte CI PostgreSQL 17/Redis passou antes da
 publicação.
+
+### I9.2 — Fila documental independente
+
+O `document-worker` usa `pilot_documents` com concorrência limitada a quatro. O poller `pilot.media.drain` reconcilia trabalho semântico durável e despacha claims independentes; cada `pilot.media.drain_once` mantém as transações e leases do pipeline I9.1. Não aumente a concorrência do worker principal nem execute processos de polling paralelos fora do Celery.
+
+Imagens e PDFs podem baixar, executar E7 e passar pelo gateway sem bloquear respostas posteriores. Texto e áudio continuam serializados por ordem da mensagem. A confirmação ao paciente significa apenas recebimento do arquivo; OCR/interpretação são estados separados. E3 aceita P8 durante o processamento, mas só cria P9 depois que os documentos e trabalhos semânticos da sessão chegam a estado terminal.
+
+Após reiniciar apenas o `document-worker`, leases vencidos são reconciliados no poll seguinte. Para validar sessão sem reenviar arquivos, consulte inbox, `PilotConversationMedia`, tentativas, `PilotSemanticWork` e outbox; não altere estados diretamente. A versão deve passar `manage.py check`, saúde do Celery e teste isolado de quatro anexos antes da atualização controlada do worker.

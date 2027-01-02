@@ -77,22 +77,40 @@ class PublicationFixtures(DemoActors):
             upload=BytesIO(text_pdf()), filename="documento-ficticio.pdf", declared_type="application/pdf",
         )
         self.current = interview.progress(self.current.session_id, actor=self.doctor_user)
+        doc = PilotDocument.objects.get(pk=registered["document_id"])
+        version = doc.current_version
+        attempt = pilot_documents._claim(version.pk)
+        failed = pilot_documents._result(
+            attempt.request, error=DocumentError("processing_failed", "Falha fictícia de extração."),
+        )
+        pilot_documents._complete(version.pk, attempt.pk, failed, False)
+        self.current = interview.progress(self.current.session_id, actor=self.doctor_user)
         self.respond("Envio fictício concluído.", fields={"documents_decision": "finished"})
         self.operate("present")
         text, fields = FIXTURE_ANSWERS["P8"]
         self.respond(text, fields=fields)
         self.operate("present")
         self.respond("Confirmo o encerramento.", recap_version=self.current.recap_version)
-        doc = PilotDocument.objects.get(pk=registered["document_id"])
-        attempt = pilot_documents._claim(doc.current_version_id)
         self.finish_operational_consultation()
-        return doc.current_version, attempt
+        return version, attempt
 
     def complete_late_document(self, version, attempt):
-        result = pilot_documents._result(attempt.request, pages=[{
-            "number": 1, "text": "EVIDÊNCIA DOCUMENTAL FICTÍCIA DIVERGENTE", "version": version.version,
+        # A terminally failed source may be published only after explicit
+        # acknowledgement. Later evidence is modeled as a separately versioned
+        # replacement, which must invalidate the prior publication.
+        replacement = pilot_documents.register_document(
+            self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
+            upload=BytesIO(text_pdf(3)), filename="documento-ficticio-atualizado.pdf",
+            declared_type="application/pdf", document_id=version.document_id,
+        )
+        from .models import PilotDocumentVersion
+        new_version = PilotDocumentVersion.objects.get(document_id=version.document_id,
+                                                       version=replacement["version"])
+        new_attempt = pilot_documents._claim(new_version.pk)
+        result = pilot_documents._result(new_attempt.request, pages=[{
+            "number": 1, "text": "EVIDÊNCIA DOCUMENTAL FICTÍCIA DIVERGENTE", "version": new_version.version,
         }])
-        pilot_documents._complete(version.pk, attempt.pk, result, False)
+        pilot_documents._complete(new_version.pk, new_attempt.pk, result, False)
 
 
 class PilotPublicationTests(PublicationFixtures, TestCase):
@@ -142,7 +160,7 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         candidate = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
-        gaps = candidate.gaps["pending_documents"] + candidate.gaps["failed_documents"]
+        gaps = candidate.gaps["failed_documents"]
         self.assertEqual(len(gaps), 1)
         with self.assertRaises(pilot_publication.PilotPublicationError):
             self.publish(candidate, [])
@@ -151,11 +169,7 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         self.assertEqual(publication.acknowledged_documents, gaps)
 
     def test_pub02_acknowledged_failed_document_remains_partial(self):
-        version, attempt = self.add_pending_document_then_close()
-        failed = pilot_documents._result(
-            attempt.request, error=DocumentError("transient_failure", "Falha fictícia documentada."),
-        )
-        pilot_documents._complete(version.pk, attempt.pk, failed, False)
+        _version, _attempt = self.add_pending_document_then_close()
         candidate = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
@@ -170,7 +184,7 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         candidate = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
-        publication = self.publish(candidate, candidate.gaps["pending_documents"])
+        publication = self.publish(candidate, candidate.gaps["failed_documents"])
         self.complete_late_document(version, attempt)
         publication.refresh_from_db()
         self.assertEqual(publication.state, PilotPublication.REVALIDATION)
@@ -193,7 +207,7 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         candidate = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
-        publication = self.publish(candidate, candidate.gaps["pending_documents"])
+        publication = self.publish(candidate, candidate.gaps["failed_documents"])
 
         # Simulate an E7 result persisted by an older worker that did not call the E8 hook.
         attempt.refresh_from_db()
@@ -237,7 +251,7 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         candidate = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
-        self.publish(candidate, candidate.gaps["pending_documents"])
+        self.publish(candidate, candidate.gaps["failed_documents"])
         self.complete_late_document(version, attempt)
         newer = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
@@ -255,7 +269,7 @@ class PilotPublicationTests(PublicationFixtures, TestCase):
         first = pilot_publication.build_candidate(
             self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
         )
-        publication1 = self.publish(first, first.gaps["pending_documents"])
+        publication1 = self.publish(first, first.gaps["failed_documents"])
         review1 = pilot_publication.review_action(
             self.current.session_id, publication1.pk, actor=self.doctor_user,
             expected_revision=self.current.revision, publication_revision=publication1.revision,

@@ -319,6 +319,19 @@ class ConversationalAIContractTests(TestCase):
         self.assertEqual(result.classification, "ambiguous")
         self.assertIsNone(result.fields.get("documents_decision"))
 
+    def test_null_clarification_ignores_nonoperative_field_target(self):
+        answer = "Consulta fictícia por desconforto no joelho."
+        provider = FakeProvider({
+            "classification": "sufficient", "extracted": [{
+                "key": "reason", "value": "desconforto no joelho",
+                "evidence": [{"turn": "current", "quote": answer}],
+            }], "clarification": None, "clarification_field": "reason",
+        })
+        result = interpret_answer(question(1), answer, provider=provider)
+        self.assertEqual(result.fields, {"reason": "desconforto no joelho"})
+        self.assertIsNone(result.clarification)
+        self.assertIsNone(result.clarification_field)
+
     def test_p7_short_answers_follow_the_prompt_context_of_received_files(self):
         for received, proposed, expected_error in ((0, "finished", True), (1, "none", True)):
             provider = FakeProvider({
