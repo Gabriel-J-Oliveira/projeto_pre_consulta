@@ -15,7 +15,8 @@ from django.utils import timezone
 from . import conversation_media, whatsapp
 from .conversational_ai import Interpretation
 from .models import (Consultation, InterviewSession, Patient, PilotConversationMedia,
-                     PilotConversationMediaAttempt, PilotWhatsAppIncoming)
+                     PilotConversationMediaAttempt, PilotSemanticWork, PilotWhatsAppIncoming,
+                     PilotWhatsAppOutbound)
 from .test_i8b_audio import ControlledTranscriber, opus_ogg
 from .test_pilot_documents import text_pdf
 from .test_pilot_whatsapp_e9 import WhatsAppE9Fixture
@@ -34,6 +35,109 @@ class I8CDocumentIntakeTests(WhatsAppE9Fixture, TestCase):
         self.jpeg = synthetic_image("JPEG")
         self.webp = synthetic_image("WEBP")
         self.fake.download_media = Mock()
+
+    def test_four_images_and_close_intent_do_not_wait_for_ocr_or_semantic_work(self):
+        """P7 closure advances while independent document work stays durable."""
+        from . import interview
+        from .test_interview import FIXTURE_ANSWERS
+
+        for question_id in ("P1", "P2", "P3", "P4", "P5", "P6"):
+            self.answer(FIXTURE_ANSWERS[question_id][0], f"I92-{question_id}")
+        session = InterviewSession.objects.get(pk=self.session_id)
+        self.assertEqual(session.current_question, "P7")
+
+        media_rows = []
+        received_at = timezone.now()
+        for index in range(4):
+            response, incoming, _ = self.receive_media(
+                f"I92-PNG-{index + 1}", "image", timestamp=received_at + timedelta(seconds=index),
+            )
+            self.assertEqual(response.status_code, 202)
+            media_rows.append(PilotConversationMedia.objects.get(incoming=incoming))
+        self.assertTrue(all(row.state == "download_pending" for row in media_rows))
+        receipt_notice = PilotWhatsAppOutbound.objects.filter(
+            invite=self.invite, kind="status", question_id="P7", state="pending",
+        ).latest("pk")
+        self.assertIn("Recebi seu anexo", receipt_notice.text)
+        self.assertIn("processamento ocorre em segundo plano", receipt_notice.text)
+
+        closing_text = "Anexos enviados, são apenas esses."
+        interpretation = Interpretation(
+            "sufficient", {"documents_decision": "finished"}, None,
+            "controlled", "i92-fixture", 1,
+            {"documents_decision": [{"turn": "current", "quote": closing_text}]},
+        )
+        response = self.post(self.event(closing_text, "I92-CLOSE"))
+        self.assertEqual(response.status_code, 202)
+        closing = PilotWhatsAppIncoming.objects.get(
+            normalized__data__provider_message_id="I92-CLOSE",
+        )
+        with patch("preconsultas.whatsapp.conversational_ai.interpret_answer", return_value=interpretation):
+            whatsapp.drain(self.fake)
+
+        closing.refresh_from_db()
+        session.refresh_from_db()
+        self.assertEqual(closing.state, "applied", msg={
+            "reply": (closing.state, closing.semantic_attempts, closing.semantic_retry_at),
+            "prior": list(PilotWhatsAppIncoming.objects.filter(invite=self.invite).order_by("pk").values_list(
+                "pk", "state", "private_media__kind", "semantic_work__state")),
+            "session": (session.current_question, session.question_state, session.documents),
+        })
+        self.assertEqual((session.current_question, session.question_state), ("P8", "awaiting_answer"))
+        p8 = PilotWhatsAppOutbound.objects.filter(
+            invite=self.invite, question_id="P8", state="accepted",
+        ).latest("pk")
+        self.assertIn("Recebi 4 anexos", p8.text)
+        self.assertIn("processamento continua em segundo plano", p8.text)
+        self.assertEqual(PilotConversationMedia.objects.filter(pk__in=[row.pk for row in media_rows],
+                                                               state="download_pending").count(), 4)
+
+        # A later P8 text is accepted while document workers are still active.
+        self.answer(FIXTURE_ANSWERS["P8"][0], "I92-P8-DURING-OCR")
+        session.refresh_from_db()
+        self.assertEqual((session.current_question, session.question_state), ("P8", "awaiting_answer"))
+        self.assertIn("P8", session.answers)
+        self.assertFalse(PilotWhatsAppOutbound.objects.filter(
+            invite=self.invite, question_id="P8", kind="question", state="pending",
+        ).exists())
+
+        # Model a slow OCR/restart, 429 semantic retry, and one partial failure.
+        for index, media in enumerate(media_rows):
+            incoming = media.incoming
+            if index == 0:
+                PilotConversationMedia.objects.filter(pk=media.pk).update(state="failed", failure_code="invalid_document")
+                PilotWhatsAppIncoming.objects.filter(pk=incoming.pk).update(state="media_failed")
+                continue
+            PilotConversationMedia.objects.filter(pk=media.pk).update(state="succeeded")
+            PilotWhatsAppIncoming.objects.filter(pk=incoming.pk).update(state="media_processed")
+            PilotSemanticWork.objects.create(
+                incoming=incoming, media=media, source_version=media.source_version,
+                expected_revision=session.revision,
+                state="processing" if index == 1 else "retrying",
+                attempt_count=1, lease_until=timezone.now() - timedelta(seconds=1) if index == 1 else None,
+                failure_code="" if index == 1 else "provider_rate_limited",
+            )
+
+        from .conversational_pipeline import recover_expired_leases
+        self.assertEqual(recover_expired_leases(), 1)
+        self.assertEqual(PilotSemanticWork.objects.filter(state="retrying").count(), 3)
+        self.assertEqual(session.current_question, "P8")
+
+        # Once each source is terminal, E3 reconciles the same session into P9.
+        PilotSemanticWork.objects.filter(incoming__in=[row.incoming for row in media_rows[1:]]).update(
+            state="no_fields", failure_code="",
+        )
+        resumed = interview.resume_after_document_processing(self.session_id, actor=self.reception_user)
+        self.assertIsNotNone(resumed)
+        session.refresh_from_db()
+        self.assertEqual((session.state, session.current_question), ("awaiting_confirmation", "P9"))
+        recap = PilotWhatsAppOutbound.objects.filter(
+            invite=self.invite, question_id="P9", state="pending",
+        ).latest("pk")
+        self.assertIn("Documentos", recap.text)
+        self.assertEqual(PilotWhatsAppIncoming.objects.filter(
+            pk__in=[row.incoming_id for row in media_rows],
+        ).count(), 4)
 
     def media_event(self, provider_id, media_kind, *, data=None, caption=None, timestamp=None,
                     filename=None, mime=None):

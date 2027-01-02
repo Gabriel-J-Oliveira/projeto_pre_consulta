@@ -154,7 +154,7 @@ class InterviewEngineTests(DemoActors, TestCase):
         self.assertEqual(InterviewSession.objects.get(pk=self.current.session_id).script["script"]["version"],
                          "generic-3")
 
-    def test_full_script_records_confirmed_recap_and_processing_document(self):
+    def test_full_script_records_confirmed_recap_after_each_answer(self):
         self.operate("invite")
         self.assertEqual(self.current.question_id, "P0")
         self.respond("Sim, aceito.")
@@ -164,10 +164,6 @@ class InterviewEngineTests(DemoActors, TestCase):
                 self.solve()
                 continue
             self.operate("present")
-            self.current = interview.add_demo_document(
-                self.current.session_id, actor=self.doctor_user, expected_revision=self.current.revision,
-                document_id=65, version=fingerprint({"demo": "documento"}),
-            )
             self.respond("Terminei de enviar.", fields={"documents_decision": "finished"})
         self.assertEqual((self.current.state, self.current.question_id), ("awaiting_confirmation", "P9"))
         recap = self.current.recap_version
@@ -177,7 +173,7 @@ class InterviewEngineTests(DemoActors, TestCase):
         result = self.snapshot()
         self.assertEqual(result["state"], "completed")
         self.assertEqual([answer["question_id"] for answer in result["answers"]], list(QUESTIONS))
-        self.assertEqual(result["documents"][0]["status"], "processing")
+        self.assertEqual(result["documents"], [])
         self.assertEqual(result["closure"]["confirmed_recap_version"], recap)
         confirmation = InterviewEvent.objects.get(pk=result["closure"]["confirmation_reference"]["source_id"])
         self.assertEqual(confirmation.kind, "confirmed")

@@ -26,7 +26,7 @@ def opus_ogg():
     return b"OggS" + b"\x00" * 20 + b"OpusHead" + b"\x00" * 64
 
 
-class EvolutionMediaWorkerConfigTests(SimpleTestCase):
+class EvolutionMediaWorkerConfigTests(TestCase):
     def test_media_config_needs_api_access_but_not_webhook_secret(self):
         with patch.dict(os.environ, {
             "PILOT_WA_ENABLED": "1",
@@ -43,11 +43,21 @@ class EvolutionMediaWorkerConfigTests(SimpleTestCase):
         with patch.dict(os.environ, {"CELERY_BROKER_URL": "memory://"}, clear=False):
             from infra.e2 import worker
 
-            with (patch("preconsultas.whatsapp_evolution.EvolutionConfig.load_for_media", return_value=config),
-                  patch("preconsultas.whatsapp_evolution.EvolutionClient") as client_type,
-                  patch("preconsultas.audio_transcription.configured_transcriber", return_value=None),
-                  patch("preconsultas.conversation_media.drain_media") as drain):
+            with (patch("preconsultas.conversation_media.reconcile_semantic_work"),
+                  patch("preconsultas.models.PilotConversationMedia.objects.filter") as media_filter,
+                  patch("preconsultas.models.PilotSemanticWork.objects.filter") as work_filter,
+                  patch("infra.e2.worker.app.send_task") as send_task):
+                media_filter.return_value.exists.return_value = True
+                work_filter.return_value.filter.return_value.exists.return_value = False
                 worker.drain_conversation_media()
+        self.assertEqual(send_task.call_count, 4)
+        self.assertTrue(all(call.kwargs.get("queue") == "pilot_documents" for call in send_task.call_args_list))
+
+        with (patch("preconsultas.whatsapp_evolution.EvolutionConfig.load_for_media", return_value=config),
+              patch("preconsultas.whatsapp_evolution.EvolutionClient") as client_type,
+              patch("preconsultas.audio_transcription.configured_transcriber", return_value=None),
+              patch("preconsultas.conversation_media.drain_media") as drain):
+            worker.drain_conversation_media_once()
         drain.assert_called_once_with(media_client=client_type.return_value, transcriber=None)
 
     def test_e4_compose_gives_document_worker_scoped_channel_and_transcription_config(self):
@@ -179,7 +189,12 @@ class I8BAudioTests(WhatsAppE9Fixture, TestCase):
         with patch("preconsultas.whatsapp.conversational_ai.interpret_answer", return_value=interpretation):
             whatsapp.drain(self.fake)
         self.assertTrue(conversation_media.drain_media(media_client=self.fake,
-                                                       transcriber=ControlledTranscriber()))
+                                                       transcriber=ControlledTranscriber()), msg={
+            "text": list(PilotWhatsAppIncoming.objects.filter(invite=self.invite).order_by("pk").values_list(
+                "pk", "state", "semantic_work__state")),
+            "media": list(PilotConversationMedia.objects.filter(incoming__invite=self.invite).values_list(
+                "state", "failure_code", "incoming__state")),
+        })
         self.assertTrue(conversation_media.drain_media(media_client=self.fake,
                                                        transcriber=ControlledTranscriber()))
         self.assertEqual(later_media.__class__.objects.get(pk=later_media.pk).state, "succeeded")

@@ -120,7 +120,7 @@ class ConversationMediaTests(WhatsAppE9Fixture, TestCase):
         self.assertEqual(result["data"]["status"], "succeeded")
         self.assertEqual(result["data"]["pages"][0]["text"], "Documento fictício")
 
-    def test_processing_is_ordered_for_assets_of_the_same_interview(self):
+    def test_documents_are_independent_but_audio_remains_ordered(self):
         first_incoming, first = self.receive()
         second_incoming = self.make_incoming("MEDIA-PDF-ORDERED")
         from .test_pilot_documents import text_pdf
@@ -128,11 +128,24 @@ class ConversationMediaTests(WhatsAppE9Fixture, TestCase):
             second_incoming.pk, content=text_pdf(), filename="ficticio.pdf", declared_mime="application/pdf",
         )
         self.assertLess(first_incoming.pk, second_incoming.pk)
-        self.assertFalse(conversation_media.process_media(second.media_id))
-        self.assertTrue(conversation_media.process_media(first.media_id, transcriber=ControlledTranscriber()))
+        # A later document is independent evidence and must not wait for OCR or
+        # transcription of an earlier audio turn.
         with patch("preconsultas.document_extraction.extract_pages", return_value=(
                 [{"number": 1, "text": "Documento fictício", "version": "b" * 64}], [])):
             self.assertTrue(conversation_media.process_media(second.media_id))
+        # Conversely, two audio turns preserve their semantic order.
+        later_incoming = self.make_incoming("MEDIA-AUDIO-LATER")
+        later = conversation_media.receive_media(
+            later_incoming.pk, content=b"ID3" + b"\x01" * 64,
+            filename="ficticio-posterior.mp3", declared_mime="audio/mpeg",
+        )
+        PilotWhatsAppIncoming.objects.filter(pk__in=(first_incoming.pk, later_incoming.pk)).update(
+            state="media_pending",
+        )
+        self.assertFalse(conversation_media.process_media(later.media_id, transcriber=ControlledTranscriber()))
+        self.assertTrue(conversation_media.process_media(first.media_id, transcriber=ControlledTranscriber()))
+        PilotWhatsAppIncoming.objects.filter(pk=first_incoming.pk).update(state="media_processed")
+        self.assertTrue(conversation_media.process_media(later.media_id, transcriber=ControlledTranscriber()))
 
     def test_rejects_mime_mismatch_and_same_event_with_different_bytes(self):
         incoming = self.make_incoming("MEDIA-CONFLICT")

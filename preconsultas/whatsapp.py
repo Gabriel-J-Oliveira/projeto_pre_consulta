@@ -812,8 +812,24 @@ def receive_webhook(raw, config):
         known.save(update_fields=["correlation_digest"])
     if created:
         if parsed.get("media") is not None:
+            if (parsed["media"].get("kind") in {"image", "pdf"}
+                    and invite.session.state == "awaiting_confirmation"
+                    and invite.session.current_question == "P9"):
+                interview.reopen_for_document_intake(
+                    invite.session_id, actor=invite.operator, channel_incoming=known,
+                )
             from .conversation_media import queue_incoming_media_download
             queue_incoming_media_download(known.pk, provider_message=parsed.get("provider_message"))
+            # Acknowledge receipt independently from download/OCR completion.
+            # The idempotency key coalesces consecutive media in the same
+            # revision into one short status message instead of four replies.
+            current_session = InterviewSession.objects.get(pk=invite.session_id)
+            if current_session.state in {"in_progress", "awaiting_confirmation"} and current_session.current_question:
+                _queue_outbound(
+                    invite, interview.progress(current_session.pk, actor=invite.operator), kind="status",
+                    text=("Recebi seu anexo. O processamento ocorre em segundo plano; "
+                          "você pode continuar a entrevista."),
+                )
         PilotWhatsAppOperationalEvent.objects.create(
             consultation_id=invite.session.consultation_id, kind="inbound_received",
         )
@@ -1245,7 +1261,7 @@ def _semantic_reply_candidate(reply_id):
                 or session.current_question not in {f"P{i}" for i in range(1, 10)}
                 or session.question_state not in {"not_presented", "awaiting_answer", "awaiting_clarification"}):
             return None
-        prompt = invite.outbound_messages.filter(question_id=session.current_question).order_by(
+        prompt = invite.outbound_messages.filter(question_id=session.current_question).exclude(kind="status").order_by(
             "-revision", "-pk",
         ).first()
         if prompt is None or prompt.state not in {"accepted", "uncertain"}:
@@ -1417,17 +1433,23 @@ def apply_reply(reply_id):
     ).first()
     if reply_order is None:
         return None
+    # Images and PDFs are durable evidence jobs, not answers in the conversational
+    # sequence. They must not hold a later text turn behind OCR or document
+    # interpretation. Keep the barrier for text and audio, whose semantic order
+    # still controls E3.
     earlier_pending = PilotWhatsAppIncoming.objects.filter(
         invite_id=reply_order["invite_id"],
     ).filter(
         Q(occurred_at__lt=reply_order["occurred_at"])
         | Q(occurred_at=reply_order["occurred_at"], pk__lt=reply_order["pk"])
     ).filter(
-        Q(state__in=("pending", "media_pending"))
-        | Q(state="media_processed", semantic_work__state__in=(
-            "queued", "processing", "retrying", "needs_attention",
+        Q(state="pending")
+        | (Q(state="media_pending") & (Q(private_media__isnull=True) | Q(private_media__kind="audio")))
+        | Q(state="media_processed", private_media__isnull=True)
+        | (Q(state="media_processed", private_media__kind="audio") & (
+            Q(semantic_work__state__in=("queued", "processing", "retrying", "needs_attention"))
+            | Q(private_media__state="succeeded", semantic_work__isnull=True)
         ))
-        | Q(state="media_processed", private_media__state="succeeded", semantic_work__isnull=True)
     ).exists()
     if earlier_pending:
         logger.info("pilot_wa stage=inbox_worker outcome=deferred reason=earlier_reply_pending")
@@ -1630,14 +1652,18 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
         return
 
     last = invite.replies.filter(state="applied").exclude(pk=reply.pk).order_by("-occurred_at", "-pk").first()
-    latest_prompt = invite.outbound_messages.filter(state="accepted").order_by("-revision", "-pk").first()
+    latest_prompt = invite.outbound_messages.filter(state="accepted").exclude(kind="status").order_by(
+        "-revision", "-pk",
+    ).first()
     sent_at = latest_prompt.started_at.replace(microsecond=0) if latest_prompt and latest_prompt.started_at else None
     if ((last and (reply.occurred_at, reply.pk) < (last.occurred_at, last.pk))
             or (sent_at and reply.occurred_at < sent_at)):
         reply.state = "stale"
         reply.save(update_fields=["state"])
         return
-    latest_prompt = invite.outbound_messages.filter(question_id=session.current_question).order_by(
+    latest_prompt = invite.outbound_messages.filter(question_id=session.current_question).exclude(
+        kind="status",
+    ).order_by(
         "-revision", "-pk",
     ).first()
     if latest_prompt is None:
@@ -1703,6 +1729,7 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
         # receipt commits the presentation transition.
         return
     try:
+        answered_question_id = session.current_question
         if session.current_question == "P9":
             natural_correction = bool(
                 semantic_candidate
@@ -1802,6 +1829,24 @@ def _apply_reply_locked(reply_id, semantic_candidate=None):
             progress = evaluated.progress
             kind = "clarification" if evaluated.prompt_kind == "clarification" else "decision" if evaluated.prompt_kind == "decision" else "question"
             override = evaluated.prompt
+            # One acknowledgement accompanies the next real question when the
+            # patient closes a batch of uploads. It reports receipt separately
+            # from processing and does not wait for OCR or semantic work.
+            current = InterviewSession.objects.get(pk=progress.session_id)
+            p7_answer = current.events.filter(kind="response", question_id="P7").order_by("-pk").first()
+            p7_decision = (p7_answer.data.get("fields", {}).get("documents_decision")
+                           if p7_answer else None)
+            if (answered_question_id == "P7" and progress.question_id == "P8" and p7_decision == "finished"):
+                receipt = interview.document_receipt_summary(session.pk)
+                if receipt:
+                    override = f"{receipt}\n\n{_prompt_text(current)}"
+            # P8 has already been answered. Keep its answer and wait for the
+            # durable media ledger to settle instead of asking it a second time.
+            if (current.current_question == "P8" and "P8" in current.answers
+                    and interview.documents_processing_pending(current)):
+                kind = "status"
+                override = ("Recebi seus anexos. O processamento continua em segundo plano; "
+                            "assim que terminar, enviarei a recapitulação para você conferir.")
     except (PermissionDenied, ValidationError):
         reply.state = "recorded"
     else:
@@ -1837,8 +1882,10 @@ def _claim_outbound(message_id, config):
     if item is None:
         return None
     session = InterviewSession.objects.filter(pk=item.invite.session_id).first()
+    stale = bool(session is None or session.revision != item.revision
+                 or session.current_question != item.question_id)
     if (not item.invite.active or item.invite.state != "accepted" or session is None
-            or session.revision != item.revision or session.current_question != item.question_id):
+            or stale and item.kind != "status"):
         item.state, item.failure_code = "cancelled", "stale_outbound"
         item.save(update_fields=["state", "failure_code"])
         return None
@@ -1947,7 +1994,8 @@ def _dispatch_outbound(message_id, client):
             attempt.provider_identity_result = identity_result
             attempt.save(update_fields=["state", "stage", "error_category", "provider_identity_result", "completed_at"])
         session = InterviewSession.objects.get(pk=item.invite.session_id)
-        if session.revision != current.revision or session.current_question != current.question_id:
+        if ((session.revision != current.revision or session.current_question != current.question_id)
+                and current.kind != "status"):
             current.state, current.failure_code = "uncertain", "session_changed_after_send"
             current.save(update_fields=["state", "failure_code"])
             PilotWhatsAppOperationalEvent.objects.create(

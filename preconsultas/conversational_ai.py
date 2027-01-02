@@ -992,7 +992,11 @@ def interpret_answer(question: dict, answer: str, *, previous_fields=None, previ
                 clarification = None
                 clarification_field = None
         elif clarification_field is not None:
-            raise ValueError("invalid_clarification_target")
+            # A field target has no operational meaning unless a question was
+            # actually proposed. Providers sometimes emit the target beside a
+            # null clarification; treat that pair as no follow-up rather than
+            # rejecting otherwise valid evidence from the same response.
+            clarification_field = None
         required = set(question["required_fields"])
         # Evidence from a prior response in the same step is part of coverage;
         # the model must not be asked to repeat facts already accepted by E3.

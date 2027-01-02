@@ -173,13 +173,18 @@ def _claim_download(media_id):
         if media is None:
             return None
         incoming, session = _authorized_incoming(media.incoming_id, lock=True)
-        earlier_message = PilotWhatsAppIncoming.objects.filter(
-            invite__session=session, pk__lt=incoming.pk, state__in=("pending", "media_pending"),
-        ).filter(private_media__isnull=True).exists()
-        prior = earlier_message or PilotConversationMedia.objects.filter(
-            incoming__invite__session=session, incoming__pk__lt=incoming.pk,
-            state__in=("download_pending", "downloading", "queued", "processing"),
-        ).exists()
+        # Documents are independent evidence and may download concurrently.
+        # Audio still waits behind earlier text/audio so the semantic stream is
+        # applied in participant order; neither stream waits for document OCR.
+        prior = False
+        if media.kind == "audio":
+            earlier_message = PilotWhatsAppIncoming.objects.filter(
+                invite__session=session, pk__lt=incoming.pk, state__in=("pending", "media_pending"),
+            ).filter(Q(private_media__isnull=True) | Q(private_media__kind="audio")).exists()
+            prior = earlier_message or PilotConversationMedia.objects.filter(
+                incoming__invite__session=session, incoming__pk__lt=incoming.pk, kind="audio",
+                state__in=("download_pending", "downloading", "queued", "processing"),
+            ).exists()
         if prior:
             return None
         capability_attempt = media.attempts.filter(capability="download").count() + 1
@@ -468,13 +473,15 @@ def _claim(media_id, *, transcriber):
     media = PilotConversationMedia.objects.select_for_update().get(pk=media_id)
     if media.state != "queued" or media.available_at > timezone.now():
         return None
-    prior = PilotConversationMedia.objects.filter(
-        incoming__invite__session=session, incoming__pk__lt=media.incoming_id,
-        state__in=("download_pending", "downloading", "queued", "processing"),
-    ).exists()
-    prior = prior or PilotWhatsAppIncoming.objects.filter(
-        invite__session=session, pk__lt=media.incoming_id, state__in=("pending", "media_pending"),
-    ).filter(private_media__isnull=True).exists()
+    prior = False
+    if media.kind == "audio":
+        prior = PilotConversationMedia.objects.filter(
+            incoming__invite__session=session, incoming__pk__lt=media.incoming_id, kind="audio",
+            state__in=("download_pending", "downloading", "queued", "processing"),
+        ).exists()
+        prior = prior or PilotWhatsAppIncoming.objects.filter(
+            invite__session=session, pk__lt=media.incoming_id, state__in=("pending", "media_pending"),
+        ).filter(Q(private_media__isnull=True) | Q(private_media__kind="audio")).exists()
     if prior:
         return None
     capability = "transcribe" if media.kind == "audio" else "extract"
@@ -671,7 +678,22 @@ def process_media(media_id, *, transcriber=None, semantic_provider=None):
     _finish(media.pk, attempt.pk, result, transient)
     if not transient and result.get("contract_version") in {"transcription.v1", "document.v1"}:
         _process_media_semantic(media.pk, provider=semantic_provider)
+    if media.kind in {"image", "pdf"}:
+        _resume_document_recap(media.incoming.invite.session_id)
     return True
+
+
+def _resume_document_recap(session_id):
+    """Let E3 finish a deferred P8→P9 transition after a document job settles."""
+    from .models import PilotWhatsAppInvite
+
+    invite = PilotWhatsAppInvite.objects.select_related("operator").filter(
+        session_id=session_id, active=True, state="accepted",
+    ).first()
+    if invite is None:
+        return None
+    from . import interview
+    return interview.resume_after_document_processing(session_id, actor=invite.operator)
 
 
 def _process_media_semantic(media_id, *, provider=None):
@@ -758,11 +780,39 @@ def reconcile_semantic_work(*, limit=100):
     """Recover the crash window after successful transcription/extraction."""
     from . import conversational_pipeline
 
+    # A previous release treated a target without a question as a terminal
+    # contract failure. The parser now safely ignores that non-operative hint;
+    # replay those preserved sources once through the corrected contract, with
+    # the existing total attempt limit and immutable attempt history intact.
+    replayed = 0
+    replay_ids = list(PilotSemanticWork.objects.filter(
+        media__kind__in=("image", "pdf"), state="needs_attention",
+        failure_code="invalid_clarification_target",
+        attempt_count__lt=conversational_pipeline.MAX_ATTEMPTS,
+        incoming__invite__session__state__in=("in_progress", "awaiting_confirmation"),
+    ).order_by("pk").values_list("pk", flat=True)[:limit])
+    for work_id in replay_ids:
+        with transaction.atomic():
+            work = PilotSemanticWork.objects.select_for_update().filter(
+                pk=work_id, state="needs_attention", failure_code="invalid_clarification_target",
+                attempt_count__lt=conversational_pipeline.MAX_ATTEMPTS,
+            ).first()
+            if work is None:
+                continue
+            work.state = "queued"
+            work.failure_code = "contract_replay_after_parser_fix"
+            work.available_at = timezone.now()
+            work.lease_until = None
+            work.completed_at = None
+            work.save(update_fields=["state", "failure_code", "available_at", "lease_until", "completed_at",
+                                     "updated_at"])
+            replayed += 1
+
     candidates = PilotConversationMedia.objects.filter(
         state="succeeded", metadata__transport="whatsapp_evolution",
         incoming__state="media_processed", semantic_work_items__isnull=True,
     ).select_related("incoming__invite__session").order_by("incoming_id")[:limit]
-    count = 0
+    count = replayed
     for media in candidates:
         if media.attempts.filter(capability__in=("transcribe", "extract"), state="applied").exists():
             if InterviewEvent.objects.filter(
@@ -820,6 +870,8 @@ def drain_media(*, media_client=None, transcriber=None, semantic_provider=None):
     ).order_by("incoming_id", "pk").select_related("media")
     for semantic_work in list(semantic_due[:20]):
         _process_media_semantic(semantic_work.media_id, provider=semantic_provider)
+        if semantic_work.media.kind in {"image", "pdf"}:
+            _resume_document_recap(semantic_work.incoming.invite.session_id)
         return True
     expired = PilotConversationMediaAttempt.objects.filter(
         state="processing", lease_until__lte=timezone.now(),
@@ -875,6 +927,8 @@ def drain_media(*, media_client=None, transcriber=None, semantic_provider=None):
     for media in candidates:
         if media.state == "download_pending":
             if media_client is not None and download_incoming_media(media.pk, media_client=media_client):
+                if media.kind in {"image", "pdf"}:
+                    _resume_document_recap(media.incoming.invite.session_id)
                 return True
             continue
         if media.kind == "audio":

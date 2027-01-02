@@ -18,6 +18,7 @@ if os.environ.get("PILOT_DOCUMENT_ROOT"):
     app.conf.task_routes = {
         "pilot.documents.drain": {"queue": "pilot_documents"},
         "pilot.media.drain": {"queue": "pilot_documents"},
+        "pilot.media.drain_once": {"queue": "pilot_documents"},
     }
     app.conf.beat_schedule["poll-pilot-documents"] = {
         "task": "pilot.documents.drain",
@@ -78,7 +79,34 @@ def drain_documents():
 
 @app.task(name="pilot.media.drain", time_limit=DEADLINE_SECONDS + 15)
 def drain_conversation_media():
-    """Process one private inbound media artifact on the existing document queue."""
+    """Fan out a bounded set of independent media drain claims."""
+    from django.db.models import Q
+    from django.utils import timezone
+    from preconsultas.models import PilotConversationMedia, PilotSemanticWork
+    from preconsultas.conversation_media import reconcile_semantic_work
+
+    reconcile_semantic_work()
+    now = timezone.now()
+    media_due = PilotConversationMedia.objects.filter(
+        state__in=("download_pending", "queued"), available_at__lte=now,
+    ).exists()
+    semantic_due = PilotSemanticWork.objects.filter(media__isnull=False).filter(
+        Q(state__in=("queued", "retrying"), available_at__lte=now)
+        | Q(state="processing", lease_until__lte=now),
+    ).exists()
+    if not media_due and not semantic_due:
+        return 0
+    # The document worker concurrency is fixed at four. Each drain_once task
+    # independently claims durable rows; row locks and leases remain the source
+    # of truth, so duplicate broker delivery cannot duplicate processing.
+    for _ in range(4):
+        app.send_task("pilot.media.drain_once", queue="pilot_documents", expires=5)
+    return 4
+
+
+@app.task(name="pilot.media.drain_once", time_limit=DEADLINE_SECONDS + 15)
+def drain_conversation_media_once():
+    """Claim and process one media artifact on the existing document queue."""
     from preconsultas import audio_transcription
     from preconsultas.conversation_media import drain_media
     from preconsultas.whatsapp_evolution import EvolutionClient, EvolutionConfig
